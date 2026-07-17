@@ -21,6 +21,9 @@ had a tagged release yet, so everything sits under Unreleased.
 - `Add` transform, the first multi-input block.
 - Spec header fields (`version`, `name`, `description`, `author`, `license`) with a crate-version check (`LoadError::VersionMismatch`).
 - Nested scope definitions with lexical (outward-walking) variable and scope lookup, plus reserved `settings` and `flows` keys on every scope.
+- `io` module with three on-disk formats (raw little-endian binary, single-column CSV, and Aether's self-describing `.dat` format with a type header), the `WireFormat` trait, and `convert` / `binary_to_csv` / `csv_to_binary` / `csv_to_aether` / `aether_to_csv` helpers.
+- File blocks `BinaryFileSource`/`Sink`, `CsvFileSource`/`Sink`, `AetherFileSource`/`Sink`, and stream blocks `StdinSource` / `StdoutSink` for piping between processes.
+- I/O examples and `generate_binary.py` for producing test input.
 
 ### Changed
 
