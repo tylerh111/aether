@@ -31,6 +31,8 @@ had a tagged release yet, so everything sits under Unreleased.
 - `Threshold` transform (passes data through and sends alerts as messages) and `MessageLog` sink.
 - Spec `message_connections`, plus a `settings.message_buffer` (per scope, overridable per block) that caps inbox size by dropping the oldest message.
 - Examples `message_pipeline` and `threshold_message`.
+- `SharedVar<T>`: a live, thread-shareable variable handle that is either mutex-backed (`Access::Safe`) or lock-free atomic (`Access::Unsafe`, `Relaxed`), via the `AtomicBacked` trait for `i32`, `f32`, and `bool`.
+- Optional spec variable `access` field (`"safe"` / `"unsafe"`), validated at load time.
 
 ### Changed
 

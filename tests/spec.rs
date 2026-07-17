@@ -877,7 +877,7 @@ fn out_of_range_scope_ref_port_is_reported() {
     assert!(matches!(err, LoadError::Scope { .. }));
 }
 
-// --- Messages and settings -------------------------------------------
+// --- Messages, variable access, and settings -------------------------
 
 #[test]
 fn message_connections_wire_a_threshold_alert_to_a_message_log() {
@@ -911,6 +911,38 @@ fn message_connections_wire_a_threshold_alert_to_a_message_log() {
         loaded.get::<VectorSink<f32>>("data").unwrap().data(),
         &[1.0, 10.0, 2.0]
     );
+}
+
+#[test]
+fn variable_access_specifier_is_validated() {
+    let spec_str = wrap(
+        r#"{
+            "id": "global",
+            "variables": [{ "id": "v", "type": "i32", "value": "1", "access": "not_a_specifier" }],
+            "blocks": [],
+            "connections": []
+        }"#,
+    );
+    let err = spec::from_json(&spec_str).unwrap_err();
+    assert!(matches!(err, LoadError::InvalidVariableAccess { .. }));
+}
+
+#[test]
+fn variable_access_specifier_defaults_to_safe_and_accepts_unsafe() {
+    // No `access` field at all, and an explicit "safe"/"unsafe" -- all
+    // three should load without error (access is validated but doesn't
+    // change how an ordinary $name param reference resolves).
+    for access_json in ["", r#", "access": "safe""#, r#", "access": "unsafe""#] {
+        let spec_str = wrap(&format!(
+            r#"{{
+                "id": "global",
+                "variables": [{{ "id": "v", "type": "f32", "value": "2.0"{access_json} }}],
+                "blocks": [{{"id":"s","type":"scale","params":{{"gain":"$v"}}}}],
+                "connections": []
+            }}"#
+        ));
+        spec::from_json(&spec_str).unwrap();
+    }
 }
 
 #[test]

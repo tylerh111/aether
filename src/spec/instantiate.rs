@@ -5,10 +5,11 @@
 //! module docs for the visibility rules this implements.
 
 use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 
 use crate::Flowgraph;
 use crate::flowgraph::BlockId;
-use crate::variable::{DataType, Value, Variable};
+use crate::variable::{Access, DataType, Value, Variable};
 
 use super::error::LoadError;
 use super::loaded::LoadedFlowgraph;
@@ -138,6 +139,15 @@ fn build_frame<'a>(
                 id: namespaced(namespace, &var_spec.id),
                 message,
             })?;
+        // Validated for schema completeness even though nothing in the
+        // snapshot-resolution path below reads it yet -- see
+        // `VariableSpec::access`'s doc comment.
+        if let Some(access) = &var_spec.access {
+            Access::from_str(access).map_err(|message| LoadError::InvalidVariableAccess {
+                id: namespaced(namespace, &var_spec.id),
+                message,
+            })?;
+        }
         let variable = Variable {
             id: var_spec.id.clone(),
             value,

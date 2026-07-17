@@ -32,6 +32,15 @@ pub struct VariableSpec {
     #[serde(rename = "type")]
     pub data_type: String,
     pub value: String,
+    /// `"safe"` (mutual exclusion, the default) or `"unsafe"` (lock-free
+    /// atomic — see [`crate::variable::Access`]). Validated wherever a
+    /// variable is declared; today it only has an observable effect if
+    /// the variable is wired into a live [`crate::variable::SharedVar`]
+    /// in code (not yet something a spec alone can do) — an ordinary
+    /// `$name` param reference still just resolves to a one-time
+    /// snapshot value regardless of this field.
+    #[serde(default)]
+    pub access: Option<String>,
 }
 
 /// Reserved for future per-scope configuration (e.g. a fuller threading

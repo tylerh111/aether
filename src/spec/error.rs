@@ -44,6 +44,9 @@ pub enum LoadError {
     /// A variable's `value` wasn't a valid literal for its declared
     /// `type`.
     InvalidVariableValue { id: String, message: String },
+    /// A variable's `access` wasn't one of [`crate::variable::Access`]'s
+    /// specifiers.
+    InvalidVariableAccess { id: String, message: String },
     /// Two variables at the same nesting level used the same `id`.
     DuplicateVariableId(String),
     /// A block param referenced (`$name`) a variable not visible from
@@ -105,6 +108,9 @@ impl fmt::Display for LoadError {
             }
             LoadError::InvalidVariableValue { id, message } => {
                 write!(f, "variable '{id}' has invalid value: {message}")
+            }
+            LoadError::InvalidVariableAccess { id, message } => {
+                write!(f, "variable '{id}' has invalid access specifier: {message}")
             }
             LoadError::DuplicateVariableId(id) => write!(f, "duplicate variable id '{id}'"),
             LoadError::UnknownVariable { id, param, name } => {
