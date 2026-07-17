@@ -42,7 +42,10 @@ impl<T: 'static> Block for VectorSource<T> {
     }
 
     fn input(&self, idx: usize) -> &Port {
-        panic!("{}: no input port {idx} (source blocks have none)", self.name)
+        panic!(
+            "{}: no input port {idx} (source blocks have none)",
+            self.name
+        )
     }
 
     fn output(&self, idx: usize) -> &Port {
@@ -51,7 +54,10 @@ impl<T: 'static> Block for VectorSource<T> {
     }
 
     fn set_input(&mut self, idx: usize, _port: Port) {
-        panic!("{}: no input port {idx} (source blocks have none)", self.name)
+        panic!(
+            "{}: no input port {idx} (source blocks have none)",
+            self.name
+        )
     }
 
     fn work(&mut self) -> WorkStatus {
@@ -127,7 +133,10 @@ impl Block for SignalSource {
     }
 
     fn input(&self, idx: usize) -> &Port {
-        panic!("{}: no input port {idx} (source blocks have none)", self.name)
+        panic!(
+            "{}: no input port {idx} (source blocks have none)",
+            self.name
+        )
     }
 
     fn output(&self, idx: usize) -> &Port {
@@ -136,7 +145,10 @@ impl Block for SignalSource {
     }
 
     fn set_input(&mut self, idx: usize, _port: Port) {
-        panic!("{}: no input port {idx} (source blocks have none)", self.name)
+        panic!(
+            "{}: no input port {idx} (source blocks have none)",
+            self.name
+        )
     }
 
     fn work(&mut self) -> WorkStatus {

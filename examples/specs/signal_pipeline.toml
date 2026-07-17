@@ -1,0 +1,36 @@
+[[blocks]]
+id = "tone"
+type = "signal_source"
+[blocks.params]
+frequency_hz = 5.0
+sample_rate_hz = 100.0
+amplitude = 1.0
+num_samples = 20
+
+[[blocks]]
+id = "gain"
+type = "scale"
+[blocks.params]
+gain = 0.5
+
+[[blocks]]
+id = "smooth"
+type = "moving_average"
+[blocks.params]
+window = 4
+
+[[blocks]]
+id = "capture"
+type = "vector_sink_f32"
+
+[[connections]]
+from_block = "tone"
+to_block = "gain"
+
+[[connections]]
+from_block = "gain"
+to_block = "smooth"
+
+[[connections]]
+from_block = "smooth"
+to_block = "capture"

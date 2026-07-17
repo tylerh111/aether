@@ -41,6 +41,17 @@ pub struct Flowgraph {
     done: Vec<bool>,
 }
 
+impl fmt::Debug for Flowgraph {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Flowgraph")
+            .field(
+                "blocks",
+                &self.blocks.iter().map(|b| b.name()).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
 impl Flowgraph {
     /// Creates an empty flowgraph.
     pub fn new() -> Self {
@@ -52,7 +63,14 @@ impl Flowgraph {
 
     /// Adds a block to the flowgraph and returns a handle to it.
     pub fn add(&mut self, block: impl Block + 'static) -> BlockId {
-        self.blocks.push(Box::new(block));
+        self.add_boxed(Box::new(block))
+    }
+
+    /// Adds an already-boxed block to the flowgraph and returns a handle
+    /// to it. Useful when the concrete block type is only known at
+    /// runtime, e.g. when building a flowgraph from [`crate::spec`].
+    pub fn add_boxed(&mut self, block: Box<dyn Block>) -> BlockId {
+        self.blocks.push(block);
         self.done.push(false);
         BlockId(self.blocks.len() - 1)
     }
@@ -129,8 +147,8 @@ impl Default for Flowgraph {
 
 #[cfg(test)]
 mod tests {
-    use crate::blocks::{Map, VectorSink, VectorSource};
     use crate::Flowgraph;
+    use crate::blocks::{Map, VectorSink, VectorSource};
 
     #[test]
     fn connect_rejects_type_mismatch() {

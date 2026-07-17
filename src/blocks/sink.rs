@@ -51,7 +51,10 @@ impl<T: 'static> Block for VectorSink<T> {
     }
 
     fn output(&self, idx: usize) -> &Port {
-        panic!("{}: no output port {idx} (sink blocks have none)", self.name)
+        panic!(
+            "{}: no output port {idx} (sink blocks have none)",
+            self.name
+        )
     }
 
     fn set_input(&mut self, idx: usize, port: Port) {
@@ -123,7 +126,10 @@ impl<T: Debug + 'static> Block for PrintSink<T> {
     }
 
     fn output(&self, idx: usize) -> &Port {
-        panic!("{}: no output port {idx} (sink blocks have none)", self.name)
+        panic!(
+            "{}: no output port {idx} (sink blocks have none)",
+            self.name
+        )
     }
 
     fn set_input(&mut self, idx: usize, port: Port) {

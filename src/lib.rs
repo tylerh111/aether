@@ -9,6 +9,10 @@
 //! A handful of sample blocks of each kind live in [`blocks`]. Build your
 //! own by implementing [`Block`] directly.
 //!
+//! Flowgraphs can also be described in a JSON, TOML, or XML file and
+//! loaded with [`spec::from_file`] instead of being wired up in code —
+//! see the [`spec`] module.
+//!
 //! # Example
 //!
 //! ```
@@ -33,6 +37,7 @@ pub mod block;
 pub mod blocks;
 pub mod flowgraph;
 pub mod port;
+pub mod spec;
 
 pub use block::{Block, WorkStatus};
 pub use flowgraph::{BlockId, ConnectError, Flowgraph};
