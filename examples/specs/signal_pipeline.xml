@@ -1,10 +1,20 @@
 <flowgraph>
+  <variables>
+    <id>sample_rate</id>
+    <type>f32</type>
+    <value>100.0</value>
+  </variables>
+  <variables>
+    <id>gain_var</id>
+    <type>f32</type>
+    <value>0.5</value>
+  </variables>
   <blocks>
     <id>tone</id>
     <type>signal_source</type>
     <params>
       <frequency_hz>5.0</frequency_hz>
-      <sample_rate_hz>100.0</sample_rate_hz>
+      <sample_rate_hz>$sample_rate</sample_rate_hz>
       <amplitude>1.0</amplitude>
       <num_samples>20</num_samples>
     </params>
@@ -13,7 +23,7 @@
     <id>gain</id>
     <type>scale</type>
     <params>
-      <gain>0.5</gain>
+      <gain>$gain_var</gain>
     </params>
   </blocks>
   <blocks>

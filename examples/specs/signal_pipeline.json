@@ -1,12 +1,21 @@
 {
+  "variables": [
+    { "id": "sample_rate", "type": "f32", "value": "100.0" },
+    { "id": "gain_var", "type": "f32", "value": "0.5" }
+  ],
   "blocks": [
     {
       "id": "tone",
       "type": "signal_source",
-      "params": { "frequency_hz": 5.0, "sample_rate_hz": 100.0, "amplitude": 1.0, "num_samples": 20 }
+      "params": {
+        "frequency_hz": "5.0",
+        "sample_rate_hz": "$sample_rate",
+        "amplitude": "1.0",
+        "num_samples": "20"
+      }
     },
-    { "id": "gain", "type": "scale", "params": { "gain": 0.5 } },
-    { "id": "smooth", "type": "moving_average", "params": { "window": 4 } },
+    { "id": "gain", "type": "scale", "params": { "gain": "$gain_var" } },
+    { "id": "smooth", "type": "moving_average", "params": { "window": "4" } },
     { "id": "capture", "type": "vector_sink_f32" }
   ],
   "connections": [

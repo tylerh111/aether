@@ -13,6 +13,8 @@ had a tagged release yet, so everything sits under Unreleased.
 - `spec` module: build a flowgraph from a JSON, TOML, or XML file (`from_json`, `from_toml`, `from_xml`, `from_file`) into a `LoadedFlowgraph` that looks blocks up by their spec `id`.
 - `Flowgraph::add_boxed` for adding blocks whose concrete type is only known at runtime, and a `Debug` impl for `Flowgraph`.
 - Example `from_spec` plus `signal_pipeline` specs in all three formats.
+- `variable` module: named `Variable`s with an explicit `DataType` (`i32`, `f32`, `bool`, `string`) and a typed `Value`.
+- Spec `variables` list; scalar block params can reference a variable with `$name`, with type-checked resolution and dedicated `LoadError` variants.
 
 ### Changed
 
