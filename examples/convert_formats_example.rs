@@ -12,7 +12,7 @@ use aether::io;
 fn main() {
     let bin_path = "examples/data/samples.bin";
     let csv_path = "examples/data/samples_from_bin.csv";
-    let aether_path = "examples/data/samples_from_csv.aether";
+    let aether_path = "examples/data/samples_from_csv.dat";
 
     if let Err(e) = io::binary_to_csv::<f32>(bin_path, csv_path) {
         eprintln!("failed to convert {bin_path}: {e}");

@@ -1,4 +1,4 @@
-//! Generates a few samples, writes them to examples/data/samples.aether
+//! Generates a few samples, writes them to examples/data/samples.dat
 //! via [`AetherFileSink`] (aether's own self-describing format -- a
 //! small header records the item type), reads them back via
 //! [`AetherFileSource`] to confirm the round trip, and shows that
@@ -13,7 +13,7 @@ use aether::Flowgraph;
 use aether::blocks::{AetherFileSink, AetherFileSource, VectorSink, VectorSource};
 
 fn main() {
-    let path = "examples/data/samples.aether";
+    let path = "examples/data/samples.dat";
 
     let mut fg = Flowgraph::new();
     let source = fg.add(VectorSource::new("src", vec![10.0f32, 20.0, 30.0]));

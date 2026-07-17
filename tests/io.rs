@@ -88,7 +88,7 @@ fn csv_without_header_still_reads_first_row() {
 
 #[test]
 fn aether_format_round_trip() {
-    let path = temp_path("round_trip.aether");
+    let path = temp_path("round_trip.dat");
     let items = vec![10.0f32, 20.0, 30.0];
     io::aether_format::write(&path, &items).unwrap();
     assert_eq!(io::aether_format::read::<f32>(&path).unwrap(), items);
@@ -97,7 +97,7 @@ fn aether_format_round_trip() {
 
 #[test]
 fn aether_format_rejects_bad_magic() {
-    let path = temp_path("bad_magic.aether");
+    let path = temp_path("bad_magic.dat");
     std::fs::write(&path, [0u8; 10]).unwrap();
     let err = io::aether_format::read::<f32>(&path).unwrap_err();
     assert!(matches!(err, IoFormatError::BadMagic { .. }));
@@ -106,7 +106,7 @@ fn aether_format_rejects_bad_magic() {
 
 #[test]
 fn aether_format_rejects_type_mismatch() {
-    let path = temp_path("type_mismatch.aether");
+    let path = temp_path("type_mismatch.dat");
     io::aether_format::write(&path, &[1.0f32, 2.0]).unwrap();
     let err = io::aether_format::read::<i32>(&path).unwrap_err();
     assert!(matches!(err, IoFormatError::TypeMismatch { .. }));
@@ -115,7 +115,7 @@ fn aether_format_rejects_type_mismatch() {
 
 #[test]
 fn aether_format_rejects_unsupported_version() {
-    let path = temp_path("bad_version.aether");
+    let path = temp_path("bad_version.dat");
     let mut bytes = io::aether_format::MAGIC.to_vec();
     bytes.push(io::aether_format::VERSION + 1);
     bytes.push(<f32 as io::WireFormat>::TAG);
@@ -131,7 +131,7 @@ fn aether_format_rejects_unsupported_version() {
 fn convert_round_trips_through_every_format() {
     let bin = temp_path("convert.bin");
     let csv = temp_path("convert.csv");
-    let aether = temp_path("convert.aether");
+    let aether = temp_path("convert.dat");
     let back = temp_path("convert_back.bin");
 
     let items = vec![1.0f32, 2.5, -3.0];
@@ -202,7 +202,7 @@ fn csv_file_source_and_sink_round_trip_through_flowgraph() {
 
 #[test]
 fn aether_file_source_and_sink_round_trip_through_flowgraph() {
-    let path = temp_path("block.aether");
+    let path = temp_path("block.dat");
 
     let mut fg = Flowgraph::new();
     let source = fg.add(VectorSource::new("src", vec![5.0f32, 6.0, 7.0]));
