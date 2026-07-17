@@ -301,12 +301,30 @@ fn instantiate_body<'a>(
             }
             _ => {
                 let full_id = namespaced(namespace, &block_spec.id);
-                let block = build_block(block_spec, &full_id, env)?;
+                let message_capacity = block_spec
+                    .settings
+                    .message_buffer
+                    .or(scope.settings.message_buffer);
+                let block = build_block(block_spec, &full_id, env, message_capacity)?;
                 let handle = fg.add_boxed(block);
                 ids.insert(block_spec.id.clone(), handle);
                 flat_ids.insert(full_id, handle);
             }
         }
+    }
+
+    // Wire up this level's own message connections. Unlike `connections`
+    // below, these don't splice through entry/exit or scope_ref
+    // boundaries -- only concrete blocks declared directly in this scope
+    // instance (see `ScopeSpec::message_connections`'s doc comment).
+    for conn in &scope.message_connections {
+        let src = *ids
+            .get(&conn.from_block)
+            .ok_or_else(|| LoadError::UnknownBlockId(namespaced(namespace, &conn.from_block)))?;
+        let dst = *ids
+            .get(&conn.to_block)
+            .ok_or_else(|| LoadError::UnknownBlockId(namespaced(namespace, &conn.to_block)))?;
+        fg.connect_message(src, conn.from_port, dst, conn.to_port)?;
     }
 
     // Wire up this level's own connections, splicing entry/exit

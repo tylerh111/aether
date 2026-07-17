@@ -3,6 +3,7 @@
 mod aether_file_sink;
 mod binary_file_sink;
 mod csv_file_sink;
+mod message_log;
 mod print_sink;
 mod stdout_sink;
 mod vector_sink;
@@ -10,6 +11,7 @@ mod vector_sink;
 pub use aether_file_sink::AetherFileSink;
 pub use binary_file_sink::BinaryFileSink;
 pub use csv_file_sink::CsvFileSink;
+pub use message_log::MessageLog;
 pub use print_sink::PrintSink;
 pub use stdout_sink::StdoutSink;
 pub use vector_sink::VectorSink;

@@ -27,6 +27,10 @@ had a tagged release yet, so everything sits under Unreleased.
 - Scalar arithmetic transforms `Subtract`, `Multiply`, `Divide`, `Max`, `Min`, built on a generic two-input `BinaryOp`.
 - Vectorized `Vec<f32>` counterparts `VecAdd`, `VecSubtract`, `VecMultiply`, `VecDivide`, `VecMax`, `VecMin`, built on `VecBinaryOp`.
 - Spec block kinds `subtract`, `multiply`, `divide`, `max`, `min`.
+- `message` module: typed `MessageInbox` / `MessageOutbox` ports, a channel separate from data ports, wired with `Flowgraph::connect_message` and handled in a separate `Block::handle_messages` pass on each scheduler round.
+- `Threshold` transform (passes data through and sends alerts as messages) and `MessageLog` sink.
+- Spec `message_connections`, plus a `settings.message_buffer` (per scope, overridable per block) that caps inbox size by dropping the oldest message.
+- Examples `message_pipeline` and `threshold_message`.
 
 ### Changed
 
@@ -36,3 +40,5 @@ had a tagged release yet, so everything sits under Unreleased.
 - Unit tests moved out of `src/` into the `tests/` integration suite (`flowgraph.rs`, `spec.rs`).
 - Split the monolithic `port`, `flowgraph`, `spec`, `variable`, and `blocks/*` modules into one file per type. The public API is unchanged.
 - `Add` moved into the shared operator module as a `BinaryOp` wrapper.
+- `Flowgraph::run` now stops only when a round makes no data progress *and* delivers no messages.
+- `Settings` gains its first field. `BlockSpec` gains its own `settings` override.

@@ -12,6 +12,11 @@
 //! [`Flowgraph::connect`]): pushing to it delivers a clone of each item
 //! to every connected input.
 //!
+//! Blocks also have a second, independent channel: [`message`]s, sent
+//! and received separately from the data flow and delivered in their
+//! own pass of [`Flowgraph::run`] (see [`Block::handle_messages`] and
+//! [`Flowgraph::connect_message`]).
+//!
 //! A handful of sample blocks of each kind live in [`blocks`]. Build your
 //! own by implementing [`Block`] directly.
 //!
@@ -51,6 +56,7 @@ pub mod block;
 pub mod blocks;
 pub mod flowgraph;
 pub mod io;
+pub mod message;
 pub mod port;
 pub mod spec;
 pub mod variable;
