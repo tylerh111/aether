@@ -143,6 +143,7 @@ pub struct Params {
     pub gain: Option<String>,
     pub window: Option<String>,
     pub threshold: Option<String>,
+    pub address: Option<String>,
     pub scope: Option<String>,
     #[serde(default)]
     pub variable_overrides: Vec<VariableOverrideSpec>,

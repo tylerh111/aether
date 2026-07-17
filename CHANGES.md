@@ -33,6 +33,9 @@ had a tagged release yet, so everything sits under Unreleased.
 - Examples `message_pipeline` and `threshold_message`.
 - `SharedVar<T>`: a live, thread-shareable variable handle that is either mutex-backed (`Access::Safe`) or lock-free atomic (`Access::Unsafe`, `Relaxed`), via the `AtomicBacked` trait for `i32`, `f32`, and `bool`.
 - Optional spec variable `access` field (`"safe"` / `"unsafe"`), validated at load time.
+- Examples `threaded_tcp_source_example` and `shared_variable_example` (a `ThreadedSource` reporting progress through a `SharedVar` under both access modes).
+- `ThreadedSource`: runs a blocking generator on a background thread and relays items to the single-threaded scheduler over an `mpsc` channel, with an optional `SharedVar` progress counter.
+- `TcpLineSource`: reads newline-delimited text from a TCP socket. Also available in specs as `tcp_line_source` with an `address` param (string variables are accepted).
 
 ### Changed
 

@@ -5,7 +5,7 @@
 use crate::Block;
 use crate::blocks::{
     Add, Divide, Max, MessageLog, Min, MovingAverage, Multiply, PrintSink, Scale, SignalSource,
-    Subtract, Threshold, VectorSink, VectorSource,
+    Subtract, TcpLineSource, Threshold, VectorSink, VectorSource,
 };
 use crate::variable::Value;
 
@@ -47,6 +47,18 @@ impl FromParamText for usize {
             Some(v) if v >= 0 => Some(v as usize),
             _ => None,
         }
+    }
+}
+
+impl FromParamText for String {
+    const TYPE_NAME: &'static str = "string";
+
+    fn from_literal(text: &str) -> Result<Self, String> {
+        Ok(text.to_string())
+    }
+
+    fn from_value(value: &Value) -> Option<Self> {
+        value.as_str().map(str::to_string)
     }
 }
 
@@ -112,12 +124,13 @@ pub(super) fn resolve<T: FromParamText>(
 /// | `print_sink_i32`       | none                                                           |
 /// | `print_sink_f32`       | none                                                           |
 /// | `message_log`           | none                                                           |
+/// | `tcp_line_source`       | `address`                                                      |
 ///
 /// `frequency_hz`, `sample_rate_hz`, `amplitude`, `gain`, `num_samples`,
-/// `window`, and `threshold` may each be a literal or a `$name`
-/// reference resolved via `env`. `full_id` (the block's dotted path) is
-/// used only for error messages; the block's own runtime name is still
-/// its plain `spec.id`. `message_capacity` bounds the inbox of
+/// `window`, `threshold`, and `address` may each be a literal or a
+/// `$name` reference resolved via `env`. `full_id` (the block's dotted
+/// path) is used only for error messages; the block's own runtime name
+/// is still its plain `spec.id`. `message_capacity` bounds the inbox of
 /// a message-capable block kind (currently just `message_log`); see
 /// [`super::schema::Settings::message_buffer`].
 pub(super) fn build_block(
@@ -176,6 +189,17 @@ pub(super) fn build_block(
                 log = log.with_message_capacity(cap);
             }
             Box::new(log)
+        }
+        "tcp_line_source" => {
+            let address = resolve::<String>(full_id, "address", &p.address, env)?;
+            Box::new(
+                TcpLineSource::connect(spec.id.clone(), address.as_str()).map_err(|e| {
+                    LoadError::BlockIo {
+                        id: full_id.to_string(),
+                        message: format!("failed to connect to '{address}': {e}"),
+                    }
+                })?,
+            )
         }
         other => {
             return Err(LoadError::UnknownBlockKind {
