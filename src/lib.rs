@@ -15,6 +15,12 @@
 //! A handful of sample blocks of each kind live in [`blocks`]. Build your
 //! own by implementing [`Block`] directly.
 //!
+//! [`blocks`] also has sources/sinks for standard I/O
+//! ([`blocks::StdinSource`]/[`blocks::StdoutSink`]) and files in three
+//! formats — raw binary, standard CSV, and aether's own self-describing
+//! format — built on [`io`], which also has functions to convert a file
+//! from one of those formats to another.
+//!
 //! Flowgraphs can also be described in a JSON, TOML, or XML file and
 //! loaded with [`spec::from_file`] instead of being wired up in code —
 //! see the [`spec`] module. Spec files can declare named, typed
@@ -44,6 +50,7 @@
 pub mod block;
 pub mod blocks;
 pub mod flowgraph;
+pub mod io;
 pub mod port;
 pub mod spec;
 pub mod variable;
