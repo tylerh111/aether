@@ -1,8 +1,8 @@
 //! A small DSP-flavored pipeline: generate a tone, scale it, smooth it
 //! with a moving average, and capture the result.
 
-use aether::blocks::{MovingAverage, Scale, SignalSource, VectorSink};
 use aether::Flowgraph;
+use aether::blocks::{MovingAverage, Scale, SignalSource, VectorSink};
 
 fn main() {
     let mut fg = Flowgraph::new();

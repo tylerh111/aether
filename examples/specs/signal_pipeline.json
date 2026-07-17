@@ -1,0 +1,17 @@
+{
+  "blocks": [
+    {
+      "id": "tone",
+      "type": "signal_source",
+      "params": { "frequency_hz": 5.0, "sample_rate_hz": 100.0, "amplitude": 1.0, "num_samples": 20 }
+    },
+    { "id": "gain", "type": "scale", "params": { "gain": 0.5 } },
+    { "id": "smooth", "type": "moving_average", "params": { "window": 4 } },
+    { "id": "capture", "type": "vector_sink_f32" }
+  ],
+  "connections": [
+    { "from_block": "tone", "to_block": "gain" },
+    { "from_block": "gain", "to_block": "smooth" },
+    { "from_block": "smooth", "to_block": "capture" }
+  ]
+}

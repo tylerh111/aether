@@ -1,7 +1,7 @@
 //! A minimal source -> transform -> sink pipeline over plain integers.
 
-use aether::blocks::{Map, PrintSink, VectorSource};
 use aether::Flowgraph;
+use aether::blocks::{Map, PrintSink, VectorSource};
 
 fn main() {
     let mut fg = Flowgraph::new();
