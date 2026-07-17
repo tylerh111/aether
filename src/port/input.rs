@@ -1,0 +1,69 @@
+use std::any::TypeId;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::queue::{AnyQueue, Queue};
+
+/// One input socket on a block: a private queue that only the owning
+/// block's [`InputPort::pop`] ever reads from.
+///
+/// Created once, at block construction, with [`InputPort::new`]; never
+/// mutated afterward. [`crate::Flowgraph::connect`] registers it as a
+/// subscriber of zero or more [`super::OutputPort`]s.
+#[derive(Clone)]
+pub struct InputPort {
+    pub(super) queue: Rc<RefCell<dyn AnyQueue>>,
+    type_id: TypeId,
+    type_name: &'static str,
+}
+
+impl InputPort {
+    /// Creates a new, empty, disconnected input port carrying items of
+    /// type `T`.
+    pub fn new<T: 'static>() -> Self {
+        InputPort {
+            queue: Rc::new(RefCell::new(Queue::<T>::new())),
+            type_id: TypeId::of::<T>(),
+            type_name: std::any::type_name::<T>(),
+        }
+    }
+
+    /// The [`TypeId`] of the items carried by this port, used by
+    /// [`crate::Flowgraph::connect`] to reject mismatched connections.
+    pub fn type_id(&self) -> TypeId {
+        self.type_id
+    }
+
+    /// A human-readable name of the item type, used in error messages.
+    pub fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+
+    /// Number of items currently buffered on this port.
+    pub fn len(&self) -> usize {
+        self.queue.borrow().len()
+    }
+
+    /// Whether this port currently has no buffered items.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Whether every [`super::OutputPort`] this input was connected to
+    /// (there may have been more than one) has closed. An input that was
+    /// never connected to anything is never closed.
+    pub fn is_closed(&self) -> bool {
+        self.queue.borrow().is_closed()
+    }
+
+    /// Pops the oldest buffered item, if any. `T` must match the type
+    /// the port was created with, or this panics.
+    pub fn pop<T: 'static>(&self) -> Option<T> {
+        let mut guard = self.queue.borrow_mut();
+        let queue = guard
+            .as_any_mut()
+            .downcast_mut::<Queue<T>>()
+            .expect("aether: port item type mismatch (should have been caught at connect time)");
+        queue.items.pop_front()
+    }
+}

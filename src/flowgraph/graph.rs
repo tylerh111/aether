@@ -1,26 +1,9 @@
-//! The [`Flowgraph`]: owns a set of blocks, wires them together, and
-//! drives them to completion.
-
 use std::fmt;
 
 use crate::block::{Block, WorkStatus};
 
-/// A handle to a block previously added to a [`Flowgraph`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BlockId(usize);
-
-/// Returned by [`Flowgraph::connect`] when the output and input port
-/// being wired together carry different item types.
-#[derive(Debug, Clone)]
-pub struct ConnectError(String);
-
-impl fmt::Display for ConnectError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for ConnectError {}
+use super::block_id::BlockId;
+use super::error::ConnectError;
 
 /// A directed graph of [`Block`]s connected through typed ports.
 ///
