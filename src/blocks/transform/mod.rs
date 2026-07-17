@@ -1,11 +1,15 @@
 //! Transform blocks: one or more inputs, one or more outputs.
 
-mod add;
 mod map;
 mod moving_average;
+mod operator;
 mod scale;
+mod vector_operator;
 
-pub use add::Add;
 pub use map::Map;
 pub use moving_average::MovingAverage;
+pub use operator::{Add, BinaryOp, Divide, Max, Min, Multiply, Subtract};
 pub use scale::Scale;
+pub use vector_operator::{
+    VecAdd, VecBinaryOp, VecDivide, VecMax, VecMin, VecMultiply, VecSubtract,
+};
