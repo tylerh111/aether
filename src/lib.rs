@@ -1,14 +1,39 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Aether is a small, single-threaded dataflow library structured after
+//! GNU Radio's block/flowgraph model: independent [`Block`]s connected
+//! through typed [`Port`]s and driven by a [`Flowgraph`] scheduler.
+//!
+//! - **Source** blocks have no inputs and produce data.
+//! - **Sink** blocks have no outputs and consume data.
+//! - **Transform** blocks have both and reshape data as it flows through.
+//!
+//! A handful of sample blocks of each kind live in [`blocks`]. Build your
+//! own by implementing [`Block`] directly.
+//!
+//! # Example
+//!
+//! ```
+//! use aether::blocks::{Map, VectorSink, VectorSource};
+//! use aether::Flowgraph;
+//!
+//! let mut fg = Flowgraph::new();
+//!
+//! let source = fg.add(VectorSource::new("numbers", vec![1, 2, 3, 4, 5]));
+//! let doubled = fg.add(Map::new("double", |x: i32| x * 2));
+//! let sink = fg.add(VectorSink::<i32>::new("collector"));
+//!
+//! fg.connect(source, 0, doubled, 0).unwrap();
+//! fg.connect(doubled, 0, sink, 0).unwrap();
+//!
+//! fg.run();
+//!
+//! assert_eq!(fg.get::<VectorSink<i32>>(sink).unwrap().data(), &[2, 4, 6, 8, 10]);
+//! ```
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod block;
+pub mod blocks;
+pub mod flowgraph;
+pub mod port;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use block::{Block, WorkStatus};
+pub use flowgraph::{BlockId, ConnectError, Flowgraph};
+pub use port::Port;
