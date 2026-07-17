@@ -1,10 +1,16 @@
 //! Aether is a small, single-threaded dataflow library structured after
 //! GNU Radio's block/flowgraph model: independent [`Block`]s connected
-//! through typed [`Port`]s and driven by a [`Flowgraph`] scheduler.
+//! through typed [`port::InputPort`]/[`port::OutputPort`] pairs and
+//! driven by a [`Flowgraph`] scheduler.
 //!
 //! - **Source** blocks have no inputs and produce data.
 //! - **Sink** blocks have no outputs and consume data.
-//! - **Transform** blocks have both and reshape data as it flows through.
+//! - **Transform** blocks have both and reshape data as it flows through
+//!   — and, like [`blocks::Add`], may have more than one input.
+//!
+//! An output may be connected to any number of inputs (see
+//! [`Flowgraph::connect`]): pushing to it delivers a clone of each item
+//! to every connected input.
 //!
 //! A handful of sample blocks of each kind live in [`blocks`]. Build your
 //! own by implementing [`Block`] directly.
@@ -44,4 +50,4 @@ pub mod variable;
 
 pub use block::{Block, WorkStatus};
 pub use flowgraph::{BlockId, ConnectError, Flowgraph};
-pub use port::Port;
+pub use port::{InputPort, OutputPort};

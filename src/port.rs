@@ -1,16 +1,18 @@
 //! Typed, type-erased connections between blocks.
 //!
-//! A [`Port`] is a small handle around a shared, single-producer /
-//! single-consumer queue. Every block creates its own ports at
-//! construction time (so it knows the concrete item type), and
-//! [`crate::Flowgraph::connect`] wires an output [`Port`] to a downstream
-//! input [`Port`] by cloning the handle — after that, both sides refer to
-//! the same underlying queue.
+//! An [`OutputPort`] broadcasts every pushed item to all of its
+//! connected [`InputPort`]s — one output may fan out to any number of
+//! downstream inputs (including zero, in which case pushed items are
+//! simply discarded). Every input a block declares owns its own
+//! private, single-producer queue, created once at construction;
+//! [`crate::Flowgraph::connect`] wires the two together by registering
+//! an [`InputPort`]'s queue as a subscriber of an [`OutputPort`] — it
+//! never mutates the [`InputPort`] itself.
 //!
-//! Closing a port (done automatically by source/transform blocks once
-//! they have no more data to emit) tells the consumer on the other end
-//! that no further items will ever arrive, similar to dropping the
-//! sending half of a channel.
+//! Closing an output (done automatically by source/transform blocks once
+//! they have no more data to emit) closes every currently-subscribed
+//! input, telling each consumer that no further items will ever arrive
+//! on that edge — similar to dropping the sending half of a channel.
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
@@ -47,23 +49,24 @@ impl<T: 'static> AnyQueue for Queue<T> {
     }
 }
 
-/// A handle to one end of a connection between two blocks.
+/// One input socket on a block: a private queue that only the owning
+/// block's [`InputPort::pop`] ever reads from.
 ///
-/// Every block owns one `Port` per input/output it declares. Before a
-/// block is connected, its ports are live but disconnected queues of the
-/// right type; [`crate::Flowgraph::connect`] makes an output and an input
-/// port refer to the same underlying queue.
+/// Created once, at block construction, with [`InputPort::new`]; never
+/// mutated afterward. [`crate::Flowgraph::connect`] registers it as a
+/// subscriber of zero or more [`OutputPort`]s.
 #[derive(Clone)]
-pub struct Port {
+pub struct InputPort {
     queue: Rc<RefCell<dyn AnyQueue>>,
     type_id: TypeId,
     type_name: &'static str,
 }
 
-impl Port {
-    /// Creates a new, empty, disconnected port carrying items of type `T`.
+impl InputPort {
+    /// Creates a new, empty, disconnected input port carrying items of
+    /// type `T`.
     pub fn new<T: 'static>() -> Self {
-        Port {
+        InputPort {
             queue: Rc::new(RefCell::new(Queue::<T> {
                 items: VecDeque::new(),
                 closed: false,
@@ -94,36 +97,93 @@ impl Port {
         self.len() == 0
     }
 
-    /// Whether the producing end has signaled that no more items will
-    /// ever be pushed.
+    /// Whether every [`OutputPort`] this input was connected to (there
+    /// may have been more than one) has closed. An input that was never
+    /// connected to anything is never closed.
     pub fn is_closed(&self) -> bool {
         self.queue.borrow().is_closed()
     }
 
-    /// Signals that no more items will ever be pushed to this port.
-    /// Called by a block on its own output ports once it is done
-    /// producing.
-    pub fn close(&self) {
-        self.queue.borrow_mut().close();
-    }
-
-    /// Pushes an item onto this port. `T` must match the type the port
-    /// was created with, or this panics.
-    pub fn push<T: 'static>(&self, item: T) {
-        self.with_queue_mut::<T, _>(|q| q.items.push_back(item))
-    }
-
-    /// Pops the oldest buffered item, if any.
+    /// Pops the oldest buffered item, if any. `T` must match the type
+    /// the port was created with, or this panics.
     pub fn pop<T: 'static>(&self) -> Option<T> {
-        self.with_queue_mut::<T, _>(|q| q.items.pop_front())
-    }
-
-    fn with_queue_mut<T: 'static, R>(&self, f: impl FnOnce(&mut Queue<T>) -> R) -> R {
         let mut guard = self.queue.borrow_mut();
         let queue = guard
             .as_any_mut()
             .downcast_mut::<Queue<T>>()
             .expect("aether: port item type mismatch (should have been caught at connect time)");
-        f(queue)
+        queue.items.pop_front()
+    }
+}
+
+/// One output socket on a block: pushing an item broadcasts a clone of
+/// it to every currently-connected [`InputPort`].
+///
+/// Created once, at block construction, with [`OutputPort::new`].
+/// [`crate::Flowgraph::connect`] fans it out to additional inputs by
+/// calling [`OutputPort::connect`]. An output with no connections
+/// silently discards whatever is pushed to it.
+#[derive(Clone)]
+pub struct OutputPort {
+    subscribers: Rc<RefCell<Vec<SubscriberQueue>>>,
+    type_id: TypeId,
+    type_name: &'static str,
+}
+
+type SubscriberQueue = Rc<RefCell<dyn AnyQueue>>;
+
+impl OutputPort {
+    /// Creates a new, disconnected output port carrying items of type
+    /// `T`.
+    pub fn new<T: 'static>() -> Self {
+        OutputPort {
+            subscribers: Rc::new(RefCell::new(Vec::new())),
+            type_id: TypeId::of::<T>(),
+            type_name: std::any::type_name::<T>(),
+        }
+    }
+
+    /// The [`TypeId`] of the items carried by this port, used by
+    /// [`crate::Flowgraph::connect`] to reject mismatched connections.
+    pub fn type_id(&self) -> TypeId {
+        self.type_id
+    }
+
+    /// A human-readable name of the item type, used in error messages.
+    pub fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+
+    /// How many inputs this output currently fans out to.
+    pub fn fan_out(&self) -> usize {
+        self.subscribers.borrow().len()
+    }
+
+    /// Pushes a clone of `item` onto every connected input. `T` must
+    /// match the type the port was created with, or this panics.
+    pub fn push<T: Clone + 'static>(&self, item: T) {
+        for subscriber in self.subscribers.borrow().iter() {
+            let mut guard = subscriber.borrow_mut();
+            let queue = guard.as_any_mut().downcast_mut::<Queue<T>>().expect(
+                "aether: port item type mismatch (should have been caught at connect time)",
+            );
+            queue.items.push_back(item.clone());
+        }
+    }
+
+    /// Signals every connected input that no more items will ever be
+    /// pushed to this output. Called by a block on its own outputs once
+    /// it is done producing.
+    pub fn close(&self) {
+        for subscriber in self.subscribers.borrow().iter() {
+            subscriber.borrow_mut().close();
+        }
+    }
+
+    /// Registers `input` as a new destination of this output, so that
+    /// future pushes and closes reach it too. Called by
+    /// [`crate::Flowgraph::connect`]; not meant to be called directly.
+    pub(crate) fn connect(&self, input: &InputPort) {
+        self.subscribers.borrow_mut().push(input.queue.clone());
     }
 }

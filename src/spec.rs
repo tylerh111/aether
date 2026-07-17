@@ -1,29 +1,42 @@
 //! Loading a [`Flowgraph`] from a data file (JSON, TOML, or XML) instead
 //! of building it in code.
 //!
-//! A spec file lists the blocks to create and the connections between
-//! them:
+//! A spec file has a small header plus a single root [`ScopeSpec`]:
 //!
 //! ```json
 //! {
-//!   "blocks": [
-//!     { "id": "src", "type": "vector_source_i32", "params": { "items_i32": [1, 2, 3] } },
-//!     { "id": "dst", "type": "vector_sink_i32" }
-//!   ],
-//!   "connections": [
-//!     { "from_block": "src", "to_block": "dst" }
-//!   ]
+//!   "version": "0.0.0",
+//!   "name": "vector_pipeline",
+//!   "description": "doubles a list of integers",
+//!   "author": "you",
+//!   "scope": {
+//!     "id": "global",
+//!     "blocks": [
+//!       { "id": "src", "type": "vector_source_i32", "params": { "items_i32": [1, 2, 3] } },
+//!       { "id": "dst", "type": "vector_sink_i32" }
+//!     ],
+//!     "connections": [
+//!       { "from_block": "src", "to_block": "dst" }
+//!     ]
+//!   }
 //! }
 //! ```
+//!
+//! `version` must match this build of Aether's own crate version (see
+//! [`LoadError::VersionMismatch`]); `name` is required, `description` /
+//! `author` / `license` are not.
 //!
 //! Only blocks that can be fully described by data — not the closure-based
 //! [`crate::blocks::Map`] — can be loaded this way. The supported `type`
 //! values are listed on [`build_block`].
 //!
 //! `from_port` / `to_port` default to `0`, which covers every sample
-//! block (they all have at most one input and one output).
+//! block with a single input/output; blocks with more than one, like
+//! [`crate::blocks::Add`], use them to pick which. An output may appear
+//! as `from_block` in more than one connection — every one of them
+//! receives a copy of everything it produces.
 //!
-//! A spec can also declare named [`variable::Variable`](crate::variable::Variable)s
+//! A scope can declare named [`variable::Variable`](crate::variable::Variable)s
 //! with an explicit primitive [`DataType`](crate::variable::DataType), and
 //! scalar block params can reference one by name with a `$` prefix
 //! instead of embedding a literal:
@@ -47,13 +60,29 @@
 //!
 //! # Scopes
 //!
-//! A `scopes` entry declares a reusable subgraph — its own blocks,
-//! variables, and internal connections — that can be instantiated any
-//! number of times from `blocks` with a `scope_ref` block naming it. Each
-//! instantiation gets fresh copies of the scope's blocks and its own,
-//! isolated set of variables (a scope cannot see its caller's variables);
-//! a `scope_ref` may override any of the scope's variable *values* (not
-//! its declared type) via `params.variable_overrides`.
+//! Every [`ScopeSpec`] — the root `scope`, or one nested in a `scopes`
+//! list — has an `id` (aliased to `name`), a `settings` object (reserved
+//! for future per-scope configuration; currently always empty), its own
+//! `variables`, `blocks`, `connections`, a recursive `scopes` list of
+//! child scope definitions, and a `flows` list (reserved for splitting
+//! richer information out of `connections`; currently unused).
+//!
+//! A scope's `blocks` can instantiate any scope visible to it — one
+//! defined in its own `scopes`, or in an ancestor's — any number of
+//! times with a `scope_ref` block naming it. Each instantiation gets
+//! fresh copies of the scope's blocks and its own set of variables,
+//! seeded by (but never sharing storage with) the variables visible at
+//! the reference site; a `scope_ref` may override any of the scope's
+//! variable *values* (not its declared type) via
+//! `params.variable_overrides`.
+//!
+//! Variable lookup (`$name`) and `scope_ref` lookup both walk outward
+//! through enclosing scopes — a block can use a variable (or reference a
+//! scope) declared anywhere above it, with a closer declaration shadowing
+//! a farther one of the same name. **Blocks are not inherited this way**:
+//! a scope's `connections` can only address blocks declared in that same
+//! scope (or one of its own `scope_ref`s) — never a block declared in an
+//! enclosing scope.
 //!
 //! Within a scope, `entry` and `exit` blocks mark where data crosses the
 //! scope boundary — one input port and one output port of the scope,
@@ -69,30 +98,35 @@
 //!
 //! ```json
 //! {
-//!   "scopes": [
-//!     {
-//!       "id": "double_it",
-//!       "variables": [{ "id": "factor", "type": "f32", "value": "2.0" }],
-//!       "blocks": [
-//!         { "id": "in", "type": "entry" },
-//!         { "id": "mul", "type": "scale", "params": { "gain": "$factor" } },
-//!         { "id": "out", "type": "exit" }
-//!       ],
-//!       "connections": [
-//!         { "from_block": "in", "to_block": "mul" },
-//!         { "from_block": "mul", "to_block": "out" }
-//!       ]
-//!     }
-//!   ],
-//!   "blocks": [
-//!     { "id": "src", "type": "vector_source_f32", "params": { "items_f32": [1.0, 2.0] } },
-//!     { "id": "stage", "type": "scope_ref", "params": { "scope": "double_it" } },
-//!     { "id": "dst", "type": "vector_sink_f32" }
-//!   ],
-//!   "connections": [
-//!     { "from_block": "src", "to_block": "stage" },
-//!     { "from_block": "stage", "to_block": "dst" }
-//!   ]
+//!   "version": "0.0.0",
+//!   "name": "doubler",
+//!   "scope": {
+//!     "id": "global",
+//!     "scopes": [
+//!       {
+//!         "id": "double_it",
+//!         "variables": [{ "id": "factor", "type": "f32", "value": "2.0" }],
+//!         "blocks": [
+//!           { "id": "in", "type": "entry" },
+//!           { "id": "mul", "type": "scale", "params": { "gain": "$factor" } },
+//!           { "id": "out", "type": "exit" }
+//!         ],
+//!         "connections": [
+//!           { "from_block": "in", "to_block": "mul" },
+//!           { "from_block": "mul", "to_block": "out" }
+//!         ]
+//!       }
+//!     ],
+//!     "blocks": [
+//!       { "id": "src", "type": "vector_source_f32", "params": { "items_f32": [1.0, 2.0] } },
+//!       { "id": "stage", "type": "scope_ref", "params": { "scope": "double_it" } },
+//!       { "id": "dst", "type": "vector_sink_f32" }
+//!     ],
+//!     "connections": [
+//!       { "from_block": "src", "to_block": "stage" },
+//!       { "from_block": "stage", "to_block": "dst" }
+//!     ]
+//!   }
 //! }
 //! ```
 //!
@@ -110,11 +144,16 @@
 //! use aether::blocks::VectorSink;
 //!
 //! let spec = r#"{
-//!     "blocks": [
-//!         { "id": "src", "type": "vector_source_i32", "params": { "items_i32": [1, 2, 3] } },
-//!         { "id": "dst", "type": "vector_sink_i32" }
-//!     ],
-//!     "connections": [{ "from_block": "src", "to_block": "dst" }]
+//!     "version": "0.0.0",
+//!     "name": "vector_pipeline",
+//!     "scope": {
+//!         "id": "global",
+//!         "blocks": [
+//!             { "id": "src", "type": "vector_source_i32", "params": { "items_i32": [1, 2, 3] } },
+//!             { "id": "dst", "type": "vector_sink_i32" }
+//!         ],
+//!         "connections": [{ "from_block": "src", "to_block": "dst" }]
+//!     }
 //! }"#;
 //!
 //! let mut loaded = aether::spec::from_json(spec).unwrap();
@@ -128,27 +167,35 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::blocks::{MovingAverage, PrintSink, Scale, SignalSource, VectorSink, VectorSource};
+use crate::blocks::{Add, MovingAverage, PrintSink, Scale, SignalSource, VectorSink, VectorSource};
 use crate::flowgraph::{BlockId, ConnectError};
 use crate::variable::{DataType, Value, Variable};
 use crate::{Block, Flowgraph};
+
+/// This build of Aether's own crate version; a spec's `version` field
+/// must match it exactly (see [`LoadError::VersionMismatch`]).
+pub const LIBRARY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The top-level shape of a flowgraph spec file, shared by all three
 /// supported formats.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct FlowgraphSpec {
+    /// Must equal [`LIBRARY_VERSION`].
+    pub version: String,
+    pub name: String,
     #[serde(default)]
-    pub variables: Vec<VariableSpec>,
+    pub description: Option<String>,
     #[serde(default)]
-    pub scopes: Vec<ScopeSpec>,
+    pub author: Option<String>,
     #[serde(default)]
-    pub blocks: Vec<BlockSpec>,
-    #[serde(default)]
-    pub connections: Vec<ConnectionSpec>,
+    pub license: Option<String>,
+    /// The global scope: every top-level block, variable, connection,
+    /// and nested scope definition lives here.
+    pub scope: ScopeSpec,
 }
 
-/// One variable to declare, identified within the spec by `id`. `type`
+/// One variable to declare, identified within its scope by `id`. `type`
 /// must be one of [`DataType`]'s primitives; `value` is parsed according
 /// to it.
 #[derive(Debug, Deserialize)]
@@ -159,24 +206,52 @@ pub struct VariableSpec {
     pub value: String,
 }
 
-/// A reusable scope, identified within the spec by `id` and instantiated
-/// by one or more `scope_ref` blocks. See the module docs.
+/// Reserved for future per-scope configuration (e.g. a threading model
+/// or buffer sizes). Has no fields today; a scope may omit `settings`
+/// entirely, and any fields present are ignored rather than rejected, so
+/// old specs stay loadable as this grows.
+#[derive(Debug, Default, Deserialize)]
+pub struct Settings {}
+
+/// Reserved for splitting richer information out of a scope's
+/// `connections` (e.g. a named or grouped signal path spanning several
+/// connections) without a breaking schema change. Loaded but currently
+/// unused by [`build_block`] or the scheduler.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FlowSpec {
+    pub id: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// A scope: a named collection of variables, blocks, connections, and
+/// nested child scopes. See the module docs for how visibility works
+/// across nesting and how a scope is instantiated with a `scope_ref`
+/// block.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ScopeSpec {
+    #[serde(alias = "name")]
     pub id: String,
+    #[serde(default)]
+    pub settings: Settings,
     #[serde(default)]
     pub variables: Vec<VariableSpec>,
     #[serde(default)]
     pub blocks: Vec<BlockSpec>,
     #[serde(default)]
     pub connections: Vec<ConnectionSpec>,
+    #[serde(default)]
+    pub flows: Vec<FlowSpec>,
+    #[serde(default)]
+    pub scopes: Vec<ScopeSpec>,
 }
 
-/// One block to construct, identified within the spec by `id`. `type` is
-/// either a concrete block kind (see [`build_block`]), `"entry"` /
-/// `"exit"` (only valid inside a [`ScopeSpec`]), or `"scope_ref"` (see
-/// the module docs).
+/// One block to construct, identified within its scope by `id`. `type`
+/// is either a concrete block kind (see [`build_block`]), `"entry"` /
+/// `"exit"` (only valid inside a non-root [`ScopeSpec`]), or
+/// `"scope_ref"` (see the module docs).
 #[derive(Debug, Deserialize)]
 pub struct BlockSpec {
     pub id: String,
@@ -193,7 +268,7 @@ pub struct BlockSpec {
 ///
 /// `items_i32` / `items_f32` are literal arrays only. The scalar fields
 /// are text: either a literal (`"0.5"`) parsed according to the field,
-/// or `"$name"` referencing a declared [`VariableSpec`]. `scope` and
+/// or `"$name"` referencing a visible [`VariableSpec`]. `scope` and
 /// `variable_overrides` configure a `scope_ref` block (see the module
 /// docs).
 #[derive(Debug, Default, Deserialize)]
@@ -222,8 +297,9 @@ pub struct VariableOverrideSpec {
 
 /// One edge, from output port `from_port` of block `from_block` to input
 /// port `to_port` of block `to_block`. If either endpoint is a
-/// `scope_ref` block, the port indices select its Nth exit / entry
-/// (in declaration order) instead.
+/// `scope_ref` block, the port indices select its Nth exit / entry (in
+/// declaration order) instead. `from_block` may appear in more than one
+/// connection: every one of them receives a copy of what it produces.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ConnectionSpec {
@@ -235,13 +311,17 @@ pub struct ConnectionSpec {
     pub to_port: usize,
 }
 
-/// A [`Flowgraph`] built from a spec file, plus the mapping from each
-/// block's (possibly dotted, for scope-nested blocks) spec-file `id` to
-/// its runtime [`BlockId`] so results can be retrieved by the same name
-/// used in the file.
+/// A [`Flowgraph`] built from a spec file, its header metadata, and the
+/// mapping from each block's (possibly dotted, for scope-nested blocks)
+/// spec-file `id` to its runtime [`BlockId`] so results can be retrieved
+/// by the same name used in the file.
 #[derive(Debug)]
 pub struct LoadedFlowgraph {
     pub flowgraph: Flowgraph,
+    pub name: String,
+    pub description: Option<String>,
+    pub author: Option<String>,
+    pub license: Option<String>,
     block_ids: HashMap<String, BlockId>,
     variables: HashMap<String, Value>,
 }
@@ -295,6 +375,8 @@ pub enum LoadError {
     /// [`from_file`] couldn't tell which format to parse from the file
     /// extension.
     UnsupportedExtension(String),
+    /// The spec's `version` didn't match [`LIBRARY_VERSION`].
+    VersionMismatch { expected: String, found: String },
     /// A block's `type` didn't match any of the kinds [`build_block`]
     /// knows how to construct.
     UnknownBlockKind { id: String, kind: String },
@@ -321,8 +403,8 @@ pub enum LoadError {
     InvalidVariableValue { id: String, message: String },
     /// Two variables at the same nesting level used the same `id`.
     DuplicateVariableId(String),
-    /// A block param referenced (`$name`) a variable no `variables`
-    /// entry at that nesting level defined.
+    /// A block param referenced (`$name`) a variable not visible from
+    /// that block (not declared in its scope or any enclosing one).
     UnknownVariable {
         id: String,
         param: &'static str,
@@ -357,6 +439,10 @@ impl fmt::Display for LoadError {
                     "can't tell spec format from file extension '{ext}' (expected .json, .toml, or .xml)"
                 )
             }
+            LoadError::VersionMismatch { expected, found } => write!(
+                f,
+                "spec version '{found}' does not match this build of aether ('{expected}')"
+            ),
             LoadError::UnknownBlockKind { id, kind } => {
                 write!(f, "block '{id}' has unknown type '{kind}'")
             }
@@ -462,6 +548,29 @@ enum Endpoint {
     Boundary(String),
 }
 
+/// One level of the lexical environment used to resolve `$variable`
+/// references and `scope_ref` targets: a scope's own resolved variables
+/// and its own directly-nested scope definitions. [`lookup_variable`]
+/// and [`lookup_scope`] walk this stack from the innermost (last) frame
+/// outward, so a closer declaration shadows a farther one of the same
+/// name. Blocks are deliberately *not* part of this environment — they
+/// are resolved purely locally, per scope instance (see
+/// [`instantiate_body`]).
+struct Frame<'a> {
+    variables: HashMap<String, Value>,
+    scopes: HashMap<String, &'a ScopeSpec>,
+}
+
+fn lookup_variable<'a>(env: &'a [Frame<'a>], name: &str) -> Option<&'a Value> {
+    env.iter().rev().find_map(|frame| frame.variables.get(name))
+}
+
+fn lookup_scope<'a>(env: &[Frame<'a>], name: &str) -> Option<&'a ScopeSpec> {
+    env.iter()
+        .rev()
+        .find_map(|frame| frame.scopes.get(name).copied())
+}
+
 fn namespaced(namespace: &str, id: &str) -> String {
     if namespace.is_empty() {
         id.to_string()
@@ -471,29 +580,26 @@ fn namespaced(namespace: &str, id: &str) -> String {
 }
 
 fn build(spec: FlowgraphSpec) -> Result<LoadedFlowgraph, LoadError> {
-    let mut scopes: HashMap<String, &ScopeSpec> = HashMap::new();
-    for scope_spec in &spec.scopes {
-        if scopes.insert(scope_spec.id.clone(), scope_spec).is_some() {
-            return Err(LoadError::Scope {
-                context: scope_spec.id.clone(),
-                message: "duplicate scope id".to_string(),
-            });
-        }
+    if spec.version != LIBRARY_VERSION {
+        return Err(LoadError::VersionMismatch {
+            expected: LIBRARY_VERSION.to_string(),
+            found: spec.version,
+        });
     }
 
     let mut fg = Flowgraph::new();
     let mut flat_ids: HashMap<String, BlockId> = HashMap::new();
     let mut flat_variables: HashMap<String, Value> = HashMap::new();
+    let mut env: Vec<Frame> = Vec::new();
+    let mut stack: Vec<*const ScopeSpec> = Vec::new();
 
     instantiate(
         "",
         false,
-        &spec.variables,
+        &spec.scope,
         &HashMap::new(),
-        &spec.blocks,
-        &spec.connections,
-        &scopes,
-        &mut Vec::new(),
+        &mut env,
+        &mut stack,
         &mut fg,
         &mut flat_ids,
         &mut flat_variables,
@@ -501,35 +607,27 @@ fn build(spec: FlowgraphSpec) -> Result<LoadedFlowgraph, LoadError> {
 
     Ok(LoadedFlowgraph {
         flowgraph: fg,
+        name: spec.name,
+        description: spec.description,
+        author: spec.author,
+        license: spec.license,
         block_ids: flat_ids,
         variables: flat_variables,
     })
 }
 
-/// Instantiates one graph level — the top-level spec (`namespace == ""`,
-/// `allow_boundary == false`) or one scope instance (`namespace` is the
-/// dotted path to it, `allow_boundary == true`) — into `fg`, recursing
-/// into `scope_ref` blocks as needed. Returns where this level's own
-/// `entry`/`exit` blocks resolved to, for the caller to splice in.
-#[allow(clippy::too_many_arguments)]
-fn instantiate(
+/// Resolves `scope`'s own variables (applying `overrides`) and its own
+/// directly-nested scope definitions into a new [`Frame`], without
+/// touching `env` yet — so a failure here needs no cleanup.
+fn build_frame<'a>(
     namespace: &str,
-    allow_boundary: bool,
-    variable_specs: &[VariableSpec],
+    scope: &'a ScopeSpec,
     overrides: &HashMap<String, String>,
-    block_specs: &[BlockSpec],
-    connection_specs: &[ConnectionSpec],
-    scopes: &HashMap<String, &ScopeSpec>,
-    stack: &mut Vec<String>,
-    fg: &mut Flowgraph,
-    flat_ids: &mut HashMap<String, BlockId>,
     flat_variables: &mut HashMap<String, Value>,
-) -> Result<BoundaryPorts, LoadError> {
-    // Resolve this level's own variables, applying any overrides handed
-    // down from the scope_ref that instantiated it.
+) -> Result<Frame<'a>, LoadError> {
     let mut used_overrides: HashSet<&str> = HashSet::new();
     let mut variables: HashMap<String, Value> = HashMap::new();
-    for var_spec in variable_specs {
+    for var_spec in &scope.variables {
         let text = match overrides.get(&var_spec.id) {
             Some(v) => {
                 used_overrides.insert(var_spec.id.as_str());
@@ -576,14 +674,81 @@ fn instantiate(
         }
     }
 
-    // Classify and construct this level's blocks.
+    let mut scopes: HashMap<String, &'a ScopeSpec> = HashMap::new();
+    for child in &scope.scopes {
+        if scopes.insert(child.id.clone(), child).is_some() {
+            return Err(LoadError::Scope {
+                context: namespaced(namespace, &child.id),
+                message: "duplicate scope id".to_string(),
+            });
+        }
+    }
+
+    Ok(Frame { variables, scopes })
+}
+
+/// Instantiates one graph level — the root scope (`namespace == ""`,
+/// `allow_boundary == false`) or one scope instance (`namespace` is the
+/// dotted path to it, `allow_boundary == true`) — into `fg`, recursing
+/// into `scope_ref` blocks as needed. Returns where this level's own
+/// `entry`/`exit` blocks resolved to, for the caller to splice in.
+///
+/// Pushes `scope`'s own [`Frame`] onto `env` for the duration of the
+/// call (popped again before returning, on every path) so that
+/// [`instantiate_body`] — and any nested scope instance it recurses
+/// into — can resolve `$variable` references and `scope_ref` targets
+/// outward through enclosing scopes.
+#[allow(clippy::too_many_arguments)]
+fn instantiate<'a>(
+    namespace: &str,
+    allow_boundary: bool,
+    scope: &'a ScopeSpec,
+    overrides: &HashMap<String, String>,
+    env: &mut Vec<Frame<'a>>,
+    stack: &mut Vec<*const ScopeSpec>,
+    fg: &mut Flowgraph,
+    flat_ids: &mut HashMap<String, BlockId>,
+    flat_variables: &mut HashMap<String, Value>,
+) -> Result<BoundaryPorts, LoadError> {
+    let frame = build_frame(namespace, scope, overrides, flat_variables)?;
+    env.push(frame);
+    let result = instantiate_body(
+        namespace,
+        allow_boundary,
+        scope,
+        env,
+        stack,
+        fg,
+        flat_ids,
+        flat_variables,
+    );
+    env.pop();
+    result
+}
+
+/// Classifies and constructs `scope`'s own blocks and wires its own
+/// connections. Blocks are resolved purely locally (`ids` / `refs` /
+/// `entry_order` / `exit_order` below never see anything outside this
+/// call) — only variable and scope-definition lookups (via `env`) reach
+/// outward, per the module docs.
+#[allow(clippy::too_many_arguments)]
+fn instantiate_body<'a>(
+    namespace: &str,
+    allow_boundary: bool,
+    scope: &'a ScopeSpec,
+    env: &mut Vec<Frame<'a>>,
+    stack: &mut Vec<*const ScopeSpec>,
+    fg: &mut Flowgraph,
+    flat_ids: &mut HashMap<String, BlockId>,
+    flat_variables: &mut HashMap<String, Value>,
+) -> Result<BoundaryPorts, LoadError> {
     let mut ids: HashMap<String, BlockId> = HashMap::new();
     let mut refs: HashMap<String, BoundaryPorts> = HashMap::new();
     let mut entry_order: Vec<String> = Vec::new();
     let mut exit_order: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
-    for block_spec in block_specs {
+    for block_spec in &scope.blocks {
         if !seen.insert(block_spec.id.clone()) {
             return Err(LoadError::DuplicateBlockId(namespaced(
                 namespace,
@@ -611,36 +776,30 @@ fn instantiate(
                             param: "scope",
                         })?;
                 let child_namespace = namespaced(namespace, &block_spec.id);
-                if stack.iter().any(|s| s == &scope_name) {
+                let target = lookup_scope(env, &scope_name).ok_or_else(|| LoadError::Scope {
+                    context: child_namespace.clone(),
+                    message: format!("unknown scope '{scope_name}'"),
+                })?;
+                let target_ptr: *const ScopeSpec = target;
+                if stack.contains(&target_ptr) {
                     return Err(LoadError::Scope {
                         context: child_namespace,
-                        message: format!(
-                            "scope cycle detected: {} -> {scope_name}",
-                            stack.join(" -> ")
-                        ),
+                        message: format!("scope cycle detected referencing '{scope_name}'"),
                     });
                 }
-                let target = *scopes
-                    .get(scope_name.as_str())
-                    .ok_or_else(|| LoadError::Scope {
-                        context: child_namespace.clone(),
-                        message: format!("unknown scope '{scope_name}'"),
-                    })?;
 
                 let mut child_overrides = HashMap::new();
                 for ov in &block_spec.params.variable_overrides {
                     child_overrides.insert(ov.id.clone(), ov.value.clone());
                 }
 
-                stack.push(scope_name);
+                stack.push(target_ptr);
                 let boundary = instantiate(
                     &child_namespace,
                     true,
-                    &target.variables,
+                    target,
                     &child_overrides,
-                    &target.blocks,
-                    &target.connections,
-                    scopes,
+                    env,
                     stack,
                     fg,
                     flat_ids,
@@ -652,7 +811,7 @@ fn instantiate(
             }
             _ => {
                 let full_id = namespaced(namespace, &block_spec.id);
-                let block = build_block(block_spec, &full_id, &variables)?;
+                let block = build_block(block_spec, &full_id, env)?;
                 let handle = fg.add_boxed(block);
                 ids.insert(block_spec.id.clone(), handle);
                 flat_ids.insert(full_id, handle);
@@ -666,7 +825,7 @@ fn instantiate(
     let mut entry_targets: HashMap<String, (BlockId, usize)> = HashMap::new();
     let mut exit_sources: HashMap<String, (BlockId, usize)> = HashMap::new();
 
-    for conn in connection_specs {
+    for conn in &scope.connections {
         let src = resolve_as_source(
             namespace,
             &conn.from_block,
@@ -848,14 +1007,14 @@ impl FromParamText for usize {
 }
 
 /// Resolves a scalar param: `raw` is either a plain literal (parsed with
-/// `T::from_literal`) or `$name`, which looks `name` up in `variables`
-/// and narrows it to `T` (failing if the variable's declared type
-/// doesn't match).
+/// `T::from_literal`) or `$name`, which looks `name` up in `env` (see
+/// [`lookup_variable`]) and narrows it to `T` (failing if the variable's
+/// declared type doesn't match).
 fn resolve<T: FromParamText>(
     block_id: &str,
     param: &'static str,
     raw: &Option<String>,
-    variables: &HashMap<String, Value>,
+    env: &[Frame],
 ) -> Result<T, LoadError> {
     let text = raw.as_deref().ok_or_else(|| LoadError::MissingParam {
         id: block_id.to_string(),
@@ -863,13 +1022,11 @@ fn resolve<T: FromParamText>(
     })?;
 
     if let Some(name) = text.strip_prefix('$') {
-        let value = variables
-            .get(name)
-            .ok_or_else(|| LoadError::UnknownVariable {
-                id: block_id.to_string(),
-                param,
-                name: name.to_string(),
-            })?;
+        let value = lookup_variable(env, name).ok_or_else(|| LoadError::UnknownVariable {
+            id: block_id.to_string(),
+            param,
+            name: name.to_string(),
+        })?;
         T::from_value(value).ok_or_else(|| LoadError::VariableTypeMismatch {
             id: block_id.to_string(),
             param,
@@ -887,8 +1044,8 @@ fn resolve<T: FromParamText>(
 }
 
 /// Constructs a single concrete block from its spec (never called for
-/// `"entry"` / `"exit"` / `"scope_ref"`, which [`instantiate`] handles
-/// itself).
+/// `"entry"` / `"exit"` / `"scope_ref"`, which [`instantiate_body`]
+/// handles itself).
 ///
 /// | `type`               | required params                                              |
 /// |-----------------------|--------------------------------------------------------------|
@@ -897,20 +1054,20 @@ fn resolve<T: FromParamText>(
 /// | `signal_source`       | `frequency_hz`, `sample_rate_hz`, `amplitude`, `num_samples`  |
 /// | `scale`                | `gain`                                                        |
 /// | `moving_average`       | `window`                                                      |
+/// | `add`                  | none                                                           |
 /// | `vector_sink_i32`      | none                                                           |
 /// | `vector_sink_f32`      | none                                                           |
 /// | `print_sink_i32`       | none                                                           |
 /// | `print_sink_f32`       | none                                                           |
 ///
 /// `frequency_hz`, `sample_rate_hz`, `amplitude`, `gain`, `num_samples`,
-/// and `window` may each be a literal or a `$name` reference into
-/// `variables`. `full_id` (the block's dotted path) is used only for
-/// error messages; the block's own runtime name is still its plain
-/// `spec.id`.
+/// and `window` may each be a literal or a `$name` reference resolved
+/// via `env`. `full_id` (the block's dotted path) is used only for error
+/// messages; the block's own runtime name is still its plain `spec.id`.
 fn build_block(
     spec: &BlockSpec,
     full_id: &str,
-    variables: &HashMap<String, Value>,
+    env: &[Frame],
 ) -> Result<Box<dyn Block>, LoadError> {
     let p = &spec.params;
     let missing = |param: &'static str| LoadError::MissingParam {
@@ -929,19 +1086,20 @@ fn build_block(
         )),
         "signal_source" => Box::new(SignalSource::new(
             spec.id.clone(),
-            resolve::<f32>(full_id, "frequency_hz", &p.frequency_hz, variables)?,
-            resolve::<f32>(full_id, "sample_rate_hz", &p.sample_rate_hz, variables)?,
-            resolve::<f32>(full_id, "amplitude", &p.amplitude, variables)?,
-            resolve::<usize>(full_id, "num_samples", &p.num_samples, variables)?,
+            resolve::<f32>(full_id, "frequency_hz", &p.frequency_hz, env)?,
+            resolve::<f32>(full_id, "sample_rate_hz", &p.sample_rate_hz, env)?,
+            resolve::<f32>(full_id, "amplitude", &p.amplitude, env)?,
+            resolve::<usize>(full_id, "num_samples", &p.num_samples, env)?,
         )),
         "scale" => Box::new(Scale::new(
             spec.id.clone(),
-            resolve::<f32>(full_id, "gain", &p.gain, variables)?,
+            resolve::<f32>(full_id, "gain", &p.gain, env)?,
         )),
         "moving_average" => Box::new(MovingAverage::new(
             spec.id.clone(),
-            resolve::<usize>(full_id, "window", &p.window, variables)?,
+            resolve::<usize>(full_id, "window", &p.window, env)?,
         )),
+        "add" => Box::new(Add::new(spec.id.clone())),
         "vector_sink_i32" => Box::new(VectorSink::<i32>::new(spec.id.clone())),
         "vector_sink_f32" => Box::new(VectorSink::<f32>::new(spec.id.clone())),
         "print_sink_i32" => Box::new(PrintSink::<i32>::new(spec.id.clone())),
@@ -960,119 +1118,149 @@ fn build_block(
 mod tests {
     use crate::blocks::VectorSink;
 
-    const SIGNAL_PIPELINE_JSON: &str = r#"
-    {
-      "variables": [
-        { "id": "sample_rate", "type": "f32", "value": "100.0" },
-        { "id": "gain_var", "type": "f32", "value": "0.5" }
-      ],
-      "blocks": [
-        { "id": "tone", "type": "signal_source",
-          "params": { "frequency_hz": "5.0", "sample_rate_hz": "$sample_rate", "amplitude": "1.0", "num_samples": "20" } },
-        { "id": "gain", "type": "scale", "params": { "gain": "$gain_var" } },
-        { "id": "smooth", "type": "moving_average", "params": { "window": "4" } },
-        { "id": "capture", "type": "vector_sink_f32" }
-      ],
-      "connections": [
-        { "from_block": "tone", "to_block": "gain" },
-        { "from_block": "gain", "to_block": "smooth" },
-        { "from_block": "smooth", "to_block": "capture" }
-      ]
+    fn signal_pipeline_json() -> String {
+        format!(
+            r#"{{
+              "version": "{v}",
+              "name": "signal_pipeline",
+              "scope": {{
+                "id": "global",
+                "variables": [
+                  {{ "id": "sample_rate", "type": "f32", "value": "100.0" }},
+                  {{ "id": "gain_var", "type": "f32", "value": "0.5" }}
+                ],
+                "blocks": [
+                  {{ "id": "tone", "type": "signal_source",
+                    "params": {{ "frequency_hz": "5.0", "sample_rate_hz": "$sample_rate", "amplitude": "1.0", "num_samples": "20" }} }},
+                  {{ "id": "gain", "type": "scale", "params": {{ "gain": "$gain_var" }} }},
+                  {{ "id": "smooth", "type": "moving_average", "params": {{ "window": "4" }} }},
+                  {{ "id": "capture", "type": "vector_sink_f32" }}
+                ],
+                "connections": [
+                  {{ "from_block": "tone", "to_block": "gain" }},
+                  {{ "from_block": "gain", "to_block": "smooth" }},
+                  {{ "from_block": "smooth", "to_block": "capture" }}
+                ]
+              }}
+            }}"#,
+            v = super::LIBRARY_VERSION
+        )
     }
-    "#;
 
-    const SIGNAL_PIPELINE_TOML: &str = r#"
-    [[variables]]
-    id = "sample_rate"
-    type = "f32"
-    value = "100.0"
+    fn signal_pipeline_toml() -> String {
+        format!(
+            r#"
+            version = "{v}"
+            name = "signal_pipeline"
 
-    [[variables]]
-    id = "gain_var"
-    type = "f32"
-    value = "0.5"
+            [scope]
+            id = "global"
 
-    [[blocks]]
-    id = "tone"
-    type = "signal_source"
-    [blocks.params]
-    frequency_hz = "5.0"
-    sample_rate_hz = "$sample_rate"
-    amplitude = "1.0"
-    num_samples = "20"
+            [[scope.variables]]
+            id = "sample_rate"
+            type = "f32"
+            value = "100.0"
 
-    [[blocks]]
-    id = "gain"
-    type = "scale"
-    [blocks.params]
-    gain = "$gain_var"
+            [[scope.variables]]
+            id = "gain_var"
+            type = "f32"
+            value = "0.5"
 
-    [[blocks]]
-    id = "smooth"
-    type = "moving_average"
-    [blocks.params]
-    window = "4"
+            [[scope.blocks]]
+            id = "tone"
+            type = "signal_source"
+            [scope.blocks.params]
+            frequency_hz = "5.0"
+            sample_rate_hz = "$sample_rate"
+            amplitude = "1.0"
+            num_samples = "20"
 
-    [[blocks]]
-    id = "capture"
-    type = "vector_sink_f32"
+            [[scope.blocks]]
+            id = "gain"
+            type = "scale"
+            [scope.blocks.params]
+            gain = "$gain_var"
 
-    [[connections]]
-    from_block = "tone"
-    to_block = "gain"
+            [[scope.blocks]]
+            id = "smooth"
+            type = "moving_average"
+            [scope.blocks.params]
+            window = "4"
 
-    [[connections]]
-    from_block = "gain"
-    to_block = "smooth"
+            [[scope.blocks]]
+            id = "capture"
+            type = "vector_sink_f32"
 
-    [[connections]]
-    from_block = "smooth"
-    to_block = "capture"
-    "#;
+            [[scope.connections]]
+            from_block = "tone"
+            to_block = "gain"
 
-    const SIGNAL_PIPELINE_XML: &str = r#"
-    <flowgraph>
-      <variables>
-        <id>sample_rate</id>
-        <type>f32</type>
-        <value>100.0</value>
-      </variables>
-      <variables>
-        <id>gain_var</id>
-        <type>f32</type>
-        <value>0.5</value>
-      </variables>
-      <blocks>
-        <id>tone</id>
-        <type>signal_source</type>
-        <params>
-          <frequency_hz>5.0</frequency_hz>
-          <sample_rate_hz>$sample_rate</sample_rate_hz>
-          <amplitude>1.0</amplitude>
-          <num_samples>20</num_samples>
-        </params>
-      </blocks>
-      <blocks>
-        <id>gain</id>
-        <type>scale</type>
-        <params><gain>$gain_var</gain></params>
-      </blocks>
-      <blocks>
-        <id>smooth</id>
-        <type>moving_average</type>
-        <params><window>4</window></params>
-      </blocks>
-      <blocks>
-        <id>capture</id>
-        <type>vector_sink_f32</type>
-      </blocks>
-      <connections><from_block>tone</from_block><to_block>gain</to_block></connections>
-      <connections><from_block>gain</from_block><to_block>smooth</to_block></connections>
-      <connections><from_block>smooth</from_block><to_block>capture</to_block></connections>
-    </flowgraph>
-    "#;
+            [[scope.connections]]
+            from_block = "gain"
+            to_block = "smooth"
+
+            [[scope.connections]]
+            from_block = "smooth"
+            to_block = "capture"
+            "#,
+            v = super::LIBRARY_VERSION
+        )
+    }
+
+    fn signal_pipeline_xml() -> String {
+        format!(
+            r#"
+            <flowgraph>
+              <version>{v}</version>
+              <name>signal_pipeline</name>
+              <scope>
+                <id>global</id>
+                <variables>
+                  <id>sample_rate</id>
+                  <type>f32</type>
+                  <value>100.0</value>
+                </variables>
+                <variables>
+                  <id>gain_var</id>
+                  <type>f32</type>
+                  <value>0.5</value>
+                </variables>
+                <blocks>
+                  <id>tone</id>
+                  <type>signal_source</type>
+                  <params>
+                    <frequency_hz>5.0</frequency_hz>
+                    <sample_rate_hz>$sample_rate</sample_rate_hz>
+                    <amplitude>1.0</amplitude>
+                    <num_samples>20</num_samples>
+                  </params>
+                </blocks>
+                <blocks>
+                  <id>gain</id>
+                  <type>scale</type>
+                  <params><gain>$gain_var</gain></params>
+                </blocks>
+                <blocks>
+                  <id>smooth</id>
+                  <type>moving_average</type>
+                  <params><window>4</window></params>
+                </blocks>
+                <blocks>
+                  <id>capture</id>
+                  <type>vector_sink_f32</type>
+                </blocks>
+                <connections><from_block>tone</from_block><to_block>gain</to_block></connections>
+                <connections><from_block>gain</from_block><to_block>smooth</to_block></connections>
+                <connections><from_block>smooth</from_block><to_block>capture</to_block></connections>
+              </scope>
+            </flowgraph>
+            "#,
+            v = super::LIBRARY_VERSION
+        )
+    }
 
     fn assert_signal_pipeline_output(mut loaded: super::LoadedFlowgraph) {
+        assert_eq!(loaded.name, "signal_pipeline");
         loaded.run();
         let data = loaded.get::<VectorSink<f32>>("capture").unwrap().data();
         assert_eq!(data.len(), 20);
@@ -1082,65 +1270,94 @@ mod tests {
 
     #[test]
     fn signal_pipeline_from_json() {
-        assert_signal_pipeline_output(super::from_json(SIGNAL_PIPELINE_JSON).unwrap());
+        assert_signal_pipeline_output(super::from_json(&signal_pipeline_json()).unwrap());
     }
 
     #[test]
     fn signal_pipeline_from_toml() {
-        assert_signal_pipeline_output(super::from_toml(SIGNAL_PIPELINE_TOML).unwrap());
+        assert_signal_pipeline_output(super::from_toml(&signal_pipeline_toml()).unwrap());
     }
 
     #[test]
     fn signal_pipeline_from_xml() {
-        assert_signal_pipeline_output(super::from_xml(SIGNAL_PIPELINE_XML).unwrap());
+        assert_signal_pipeline_output(super::from_xml(&signal_pipeline_xml()).unwrap());
     }
 
-    const VECTOR_PIPELINE_JSON: &str = r#"
-    {
-      "blocks": [
-        { "id": "src", "type": "vector_source_i32", "params": { "items_i32": [1, 2, 3, 4, 5] } },
-        { "id": "dst", "type": "vector_sink_i32" }
-      ],
-      "connections": [{ "from_block": "src", "to_block": "dst" }]
+    fn vector_pipeline_json() -> String {
+        format!(
+            r#"{{
+              "version": "{v}",
+              "name": "vector_pipeline",
+              "scope": {{
+                "id": "global",
+                "blocks": [
+                  {{ "id": "src", "type": "vector_source_i32", "params": {{ "items_i32": [1, 2, 3, 4, 5] }} }},
+                  {{ "id": "dst", "type": "vector_sink_i32" }}
+                ],
+                "connections": [{{ "from_block": "src", "to_block": "dst" }}]
+              }}
+            }}"#,
+            v = super::LIBRARY_VERSION
+        )
     }
-    "#;
 
-    const VECTOR_PIPELINE_TOML: &str = r#"
-    [[blocks]]
-    id = "src"
-    type = "vector_source_i32"
-    [blocks.params]
-    items_i32 = [1, 2, 3, 4, 5]
+    fn vector_pipeline_toml() -> String {
+        format!(
+            r#"
+            version = "{v}"
+            name = "vector_pipeline"
 
-    [[blocks]]
-    id = "dst"
-    type = "vector_sink_i32"
+            [scope]
+            id = "global"
 
-    [[connections]]
-    from_block = "src"
-    to_block = "dst"
-    "#;
+            [[scope.blocks]]
+            id = "src"
+            type = "vector_source_i32"
+            [scope.blocks.params]
+            items_i32 = [1, 2, 3, 4, 5]
 
-    const VECTOR_PIPELINE_XML: &str = r#"
-    <flowgraph>
-      <blocks>
-        <id>src</id>
-        <type>vector_source_i32</type>
-        <params>
-          <items_i32>1</items_i32>
-          <items_i32>2</items_i32>
-          <items_i32>3</items_i32>
-          <items_i32>4</items_i32>
-          <items_i32>5</items_i32>
-        </params>
-      </blocks>
-      <blocks>
-        <id>dst</id>
-        <type>vector_sink_i32</type>
-      </blocks>
-      <connections><from_block>src</from_block><to_block>dst</to_block></connections>
-    </flowgraph>
-    "#;
+            [[scope.blocks]]
+            id = "dst"
+            type = "vector_sink_i32"
+
+            [[scope.connections]]
+            from_block = "src"
+            to_block = "dst"
+            "#,
+            v = super::LIBRARY_VERSION
+        )
+    }
+
+    fn vector_pipeline_xml() -> String {
+        format!(
+            r#"
+            <flowgraph>
+              <version>{v}</version>
+              <name>vector_pipeline</name>
+              <scope>
+                <id>global</id>
+                <blocks>
+                  <id>src</id>
+                  <type>vector_source_i32</type>
+                  <params>
+                    <items_i32>1</items_i32>
+                    <items_i32>2</items_i32>
+                    <items_i32>3</items_i32>
+                    <items_i32>4</items_i32>
+                    <items_i32>5</items_i32>
+                  </params>
+                </blocks>
+                <blocks>
+                  <id>dst</id>
+                  <type>vector_sink_i32</type>
+                </blocks>
+                <connections><from_block>src</from_block><to_block>dst</to_block></connections>
+              </scope>
+            </flowgraph>
+            "#,
+            v = super::LIBRARY_VERSION
+        )
+    }
 
     fn assert_vector_pipeline_output(mut loaded: super::LoadedFlowgraph) {
         loaded.run();
@@ -1152,58 +1369,88 @@ mod tests {
 
     #[test]
     fn vector_pipeline_with_array_param_from_json() {
-        assert_vector_pipeline_output(super::from_json(VECTOR_PIPELINE_JSON).unwrap());
+        assert_vector_pipeline_output(super::from_json(&vector_pipeline_json()).unwrap());
     }
 
     #[test]
     fn vector_pipeline_with_array_param_from_toml() {
-        assert_vector_pipeline_output(super::from_toml(VECTOR_PIPELINE_TOML).unwrap());
+        assert_vector_pipeline_output(super::from_toml(&vector_pipeline_toml()).unwrap());
     }
 
     #[test]
     fn vector_pipeline_with_array_param_from_xml() {
-        assert_vector_pipeline_output(super::from_xml(VECTOR_PIPELINE_XML).unwrap());
+        assert_vector_pipeline_output(super::from_xml(&vector_pipeline_xml()).unwrap());
+    }
+
+    fn wrap(scope_json: &str) -> String {
+        format!(
+            r#"{{"version":"{v}","name":"t","scope":{scope_json}}}"#,
+            v = super::LIBRARY_VERSION
+        )
+    }
+
+    #[test]
+    fn version_mismatch_is_reported() {
+        let spec = r#"{"version":"999.999.999","name":"t","scope":{"id":"global"}}"#;
+        let err = super::from_json(spec).unwrap_err();
+        assert!(matches!(err, super::LoadError::VersionMismatch { .. }));
+    }
+
+    #[test]
+    fn scope_id_alias_name_is_accepted() {
+        let spec = wrap(r#"{"name":"global","blocks":[],"connections":[]}"#);
+        super::from_json(&spec).unwrap();
     }
 
     #[test]
     fn unknown_block_kind_is_reported() {
-        let spec = r#"{"blocks":[{"id":"a","type":"not_a_real_block"}],"connections":[]}"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{"id":"global","blocks":[{"id":"a","type":"not_a_real_block"}],"connections":[]}"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::UnknownBlockKind { .. }));
     }
 
     #[test]
     fn missing_param_is_reported() {
-        let spec = r#"{"blocks":[{"id":"a","type":"scale","params":{}}],"connections":[]}"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{"id":"global","blocks":[{"id":"a","type":"scale","params":{}}],"connections":[]}"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::MissingParam { .. }));
     }
 
     #[test]
     fn duplicate_block_id_is_reported() {
-        let spec = r#"{"blocks":[
-            {"id":"a","type":"vector_sink_i32"},
-            {"id":"a","type":"vector_sink_f32"}
-        ],"connections":[]}"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{"id":"global","blocks":[
+                {"id":"a","type":"vector_sink_i32"},
+                {"id":"a","type":"vector_sink_f32"}
+            ],"connections":[]}"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::DuplicateBlockId(_)));
     }
 
     #[test]
     fn unknown_connection_endpoint_is_reported() {
-        let spec = r#"{"blocks":[{"id":"a","type":"vector_sink_i32"}],
-            "connections":[{"from_block":"ghost","to_block":"a"}]}"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{"id":"global","blocks":[{"id":"a","type":"vector_sink_i32"}],
+                "connections":[{"from_block":"ghost","to_block":"a"}]}"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::UnknownBlockId(_)));
     }
 
     #[test]
     fn connect_type_mismatch_is_reported() {
-        let spec = r#"{"blocks":[
-            {"id":"a","type":"vector_source_i32","params":{"items_i32":[1]}},
-            {"id":"b","type":"vector_sink_f32"}
-        ],"connections":[{"from_block":"a","to_block":"b"}]}"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{"id":"global","blocks":[
+                {"id":"a","type":"vector_source_i32","params":{"items_i32":[1]}},
+                {"id":"b","type":"vector_sink_f32"}
+            ],"connections":[{"from_block":"a","to_block":"b"}]}"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::Connect(_)));
     }
 
@@ -1211,7 +1458,7 @@ mod tests {
     fn unsupported_extension_is_reported() {
         let dir = std::env::temp_dir();
         let path = dir.join("aether_spec_test_file.yaml");
-        std::fs::write(&path, "blocks: []").unwrap();
+        std::fs::write(&path, "name: t").unwrap();
         let err = super::from_file(&path).unwrap_err();
         std::fs::remove_file(&path).ok();
         assert!(matches!(err, super::LoadError::UnsupportedExtension(_)));
@@ -1219,136 +1466,193 @@ mod tests {
 
     #[test]
     fn variable_is_resolved_into_referencing_param() {
-        // Exercises both a literal ("gain" on a hypothetical unreferenced
-        // scale would be a literal) and a variable reference in one spec;
-        // the signal pipeline constants above use "$sample_rate" and
-        // "$gain_var" for sample_rate_hz / gain respectively.
-        let mut loaded = super::from_json(SIGNAL_PIPELINE_JSON).unwrap();
+        let mut loaded = super::from_json(&signal_pipeline_json()).unwrap();
         assert_eq!(
             loaded.variable("sample_rate"),
             Some(&crate::variable::Value::F32(100.0))
         );
         loaded.run();
         let data = loaded.get::<VectorSink<f32>>("capture").unwrap().data();
-        // gain (0.5, via $gain_var) applied on top of amplitude 1.0 caps
-        // the smoothed peak at well under 1.0.
         assert!(data.iter().all(|v| v.abs() <= 0.5 + 1e-6));
     }
 
     #[test]
     fn unknown_variable_reference_is_reported() {
-        let spec = r#"{"blocks":[
-            {"id":"a","type":"scale","params":{"gain":"$ghost"}}
-        ],"connections":[]}"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{"id":"global","blocks":[
+                {"id":"a","type":"scale","params":{"gain":"$ghost"}}
+            ],"connections":[]}"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::UnknownVariable { .. }));
     }
 
     #[test]
     fn variable_type_mismatch_is_reported() {
-        let spec = r#"{
-            "variables": [{ "id": "name", "type": "string", "value": "hello" }],
-            "blocks": [{"id":"a","type":"scale","params":{"gain":"$name"}}],
-            "connections": []
-        }"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{
+                "id": "global",
+                "variables": [{ "id": "name", "type": "string", "value": "hello" }],
+                "blocks": [{"id":"a","type":"scale","params":{"gain":"$name"}}],
+                "connections": []
+            }"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::VariableTypeMismatch { .. }));
     }
 
     #[test]
     fn duplicate_variable_id_is_reported() {
-        let spec = r#"{
-            "variables": [
-                { "id": "v", "type": "f32", "value": "1.0" },
-                { "id": "v", "type": "i32", "value": "2" }
-            ],
-            "blocks": [],
-            "connections": []
-        }"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{
+                "id": "global",
+                "variables": [
+                    { "id": "v", "type": "f32", "value": "1.0" },
+                    { "id": "v", "type": "i32", "value": "2" }
+                ],
+                "blocks": [],
+                "connections": []
+            }"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::DuplicateVariableId(_)));
     }
 
     #[test]
     fn invalid_variable_type_is_reported() {
-        let spec = r#"{
-            "variables": [{ "id": "v", "type": "not_a_type", "value": "1" }],
-            "blocks": [],
-            "connections": []
-        }"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{
+                "id": "global",
+                "variables": [{ "id": "v", "type": "not_a_type", "value": "1" }],
+                "blocks": [],
+                "connections": []
+            }"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::InvalidVariableType { .. }));
     }
 
     #[test]
     fn invalid_variable_value_is_reported() {
-        let spec = r#"{
-            "variables": [{ "id": "v", "type": "i32", "value": "not_a_number" }],
-            "blocks": [],
-            "connections": []
-        }"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{
+                "id": "global",
+                "variables": [{ "id": "v", "type": "i32", "value": "not_a_number" }],
+                "blocks": [],
+                "connections": []
+            }"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::InvalidVariableValue { .. }));
     }
 
     #[test]
     fn invalid_param_literal_is_reported() {
-        let spec = r#"{"blocks":[
-            {"id":"a","type":"scale","params":{"gain":"not_a_number"}}
-        ],"connections":[]}"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{"id":"global","blocks":[
+                {"id":"a","type":"scale","params":{"gain":"not_a_number"}}
+            ],"connections":[]}"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::InvalidParamValue { .. }));
     }
 
-    // --- Scopes -------------------------------------------------------
+    // --- Multiple inputs / fan-out ------------------------------------
 
-    const DOUBLE_IT_SCOPE_JSON: &str = r#"
-    {
-      "id": "double_it",
-      "variables": [{ "id": "factor", "type": "f32", "value": "2.0" }],
-      "blocks": [
-        { "id": "in", "type": "entry" },
-        { "id": "mul", "type": "scale", "params": { "gain": "$factor" } },
-        { "id": "out", "type": "exit" }
-      ],
-      "connections": [
-        { "from_block": "in", "to_block": "mul" },
-        { "from_block": "mul", "to_block": "out" }
-      ]
-    }
-    "#;
-
-    fn scoped_pipeline_json() -> String {
-        format!(
-            r#"{{
-              "scopes": [{DOUBLE_IT_SCOPE_JSON}],
-              "blocks": [
-                {{ "id": "src", "type": "vector_source_f32", "params": {{ "items_f32": [1.0, 2.0, 3.0] }} }},
-                {{ "id": "stage1", "type": "scope_ref", "params": {{ "scope": "double_it" }} }},
-                {{ "id": "stage2", "type": "scope_ref", "params": {{
-                    "scope": "double_it",
-                    "variable_overrides": [{{ "id": "factor", "value": "10.0" }}]
-                }} }},
-                {{ "id": "dst", "type": "vector_sink_f32" }}
-              ],
-              "connections": [
-                {{ "from_block": "src", "to_block": "stage1" }},
-                {{ "from_block": "stage1", "to_block": "stage2" }},
-                {{ "from_block": "stage2", "to_block": "dst" }}
-              ]
-            }}"#
-        )
+    #[test]
+    fn add_block_sums_two_inputs() {
+        let spec = wrap(
+            r#"{
+                "id": "global",
+                "blocks": [
+                    {"id":"x","type":"vector_source_f32","params":{"items_f32":[1.0,2.0,3.0]}},
+                    {"id":"y","type":"vector_source_f32","params":{"items_f32":[10.0,20.0,30.0]}},
+                    {"id":"sum","type":"add"},
+                    {"id":"dst","type":"vector_sink_f32"}
+                ],
+                "connections": [
+                    {"from_block":"x","to_block":"sum","to_port":0},
+                    {"from_block":"y","to_block":"sum","to_port":1},
+                    {"from_block":"sum","to_block":"dst"}
+                ]
+            }"#,
+        );
+        let mut loaded = super::from_json(&spec).unwrap();
+        loaded.run();
+        assert_eq!(
+            loaded.get::<VectorSink<f32>>("dst").unwrap().data(),
+            &[11.0, 22.0, 33.0]
+        );
     }
 
     #[test]
-    fn scope_is_instantiated_twice_with_independent_overrides() {
-        let mut loaded = super::from_json(&scoped_pipeline_json()).unwrap();
+    fn one_output_fans_out_to_two_connections() {
+        let spec = wrap(
+            r#"{
+                "id": "global",
+                "blocks": [
+                    {"id":"src","type":"vector_source_i32","params":{"items_i32":[1,2,3]}},
+                    {"id":"a","type":"vector_sink_i32"},
+                    {"id":"b","type":"vector_sink_i32"}
+                ],
+                "connections": [
+                    {"from_block":"src","to_block":"a"},
+                    {"from_block":"src","to_block":"b"}
+                ]
+            }"#,
+        );
+        let mut loaded = super::from_json(&spec).unwrap();
+        loaded.run();
+        assert_eq!(
+            loaded.get::<VectorSink<i32>>("a").unwrap().data(),
+            &[1, 2, 3]
+        );
+        assert_eq!(
+            loaded.get::<VectorSink<i32>>("b").unwrap().data(),
+            &[1, 2, 3]
+        );
+    }
 
-        // Entry/exit never materialize as real blocks.
+    // --- Scopes: nesting, visibility, and reuse -----------------------
+
+    #[test]
+    fn scope_is_instantiated_twice_with_independent_overrides() {
+        let spec = wrap(
+            r#"{
+              "id": "global",
+              "scopes": [{
+                "id": "double_it",
+                "variables": [{ "id": "factor", "type": "f32", "value": "2.0" }],
+                "blocks": [
+                  { "id": "in", "type": "entry" },
+                  { "id": "mul", "type": "scale", "params": { "gain": "$factor" } },
+                  { "id": "out", "type": "exit" }
+                ],
+                "connections": [
+                  { "from_block": "in", "to_block": "mul" },
+                  { "from_block": "mul", "to_block": "out" }
+                ]
+              }],
+              "blocks": [
+                { "id": "src", "type": "vector_source_f32", "params": { "items_f32": [1.0, 2.0, 3.0] } },
+                { "id": "stage1", "type": "scope_ref", "params": { "scope": "double_it" } },
+                { "id": "stage2", "type": "scope_ref", "params": {
+                    "scope": "double_it",
+                    "variable_overrides": [{ "id": "factor", "value": "10.0" }]
+                } },
+                { "id": "dst", "type": "vector_sink_f32" }
+              ],
+              "connections": [
+                { "from_block": "src", "to_block": "stage1" },
+                { "from_block": "stage1", "to_block": "stage2" },
+                { "from_block": "stage2", "to_block": "dst" }
+              ]
+            }"#,
+        );
+        let mut loaded = super::from_json(&spec).unwrap();
+
         assert!(loaded.block_id("stage1.in").is_none());
         assert!(loaded.block_id("stage1.out").is_none());
-        // But regular blocks and variables inside a scope instance are
-        // reachable by dotted path, each instance independently.
         assert_eq!(
             loaded.variable("stage1.factor"),
             Some(&crate::variable::Value::F32(2.0))
@@ -1357,130 +1661,145 @@ mod tests {
             loaded.variable("stage2.factor"),
             Some(&crate::variable::Value::F32(10.0))
         );
-        assert!(loaded.block_id("stage1.mul").is_some());
-        assert!(loaded.block_id("stage2.mul").is_some());
 
         loaded.run();
         // [1,2,3] -> x2 (stage1) -> [2,4,6] -> x10 (stage2, overridden) -> [20,40,60]
-        let data = loaded.get::<VectorSink<f32>>("dst").unwrap().data();
-        assert_eq!(data, &[20.0, 40.0, 60.0]);
-    }
-
-    #[test]
-    fn scope_is_instantiated_from_toml() {
-        let spec = r#"
-        [[scopes]]
-        id = "double_it"
-        [[scopes.variables]]
-        id = "factor"
-        type = "f32"
-        value = "2.0"
-        [[scopes.blocks]]
-        id = "in"
-        type = "entry"
-        [[scopes.blocks]]
-        id = "mul"
-        type = "scale"
-        [scopes.blocks.params]
-        gain = "$factor"
-        [[scopes.blocks]]
-        id = "out"
-        type = "exit"
-        [[scopes.connections]]
-        from_block = "in"
-        to_block = "mul"
-        [[scopes.connections]]
-        from_block = "mul"
-        to_block = "out"
-
-        [[blocks]]
-        id = "src"
-        type = "vector_source_f32"
-        [blocks.params]
-        items_f32 = [1.0, 2.0]
-
-        [[blocks]]
-        id = "stage"
-        type = "scope_ref"
-        [blocks.params]
-        scope = "double_it"
-
-        [[blocks]]
-        id = "dst"
-        type = "vector_sink_f32"
-
-        [[connections]]
-        from_block = "src"
-        to_block = "stage"
-        [[connections]]
-        from_block = "stage"
-        to_block = "dst"
-        "#;
-        let mut loaded = super::from_toml(spec).unwrap();
-        loaded.run();
         assert_eq!(
             loaded.get::<VectorSink<f32>>("dst").unwrap().data(),
-            &[2.0, 4.0]
+            &[20.0, 40.0, 60.0]
         );
     }
 
     #[test]
-    fn scope_is_instantiated_from_xml() {
-        let spec = r#"
-        <flowgraph>
-          <scopes>
-            <id>double_it</id>
-            <variables>
-              <id>factor</id>
-              <type>f32</type>
-              <value>2.0</value>
-            </variables>
-            <blocks>
-              <id>in</id>
-              <type>entry</type>
-            </blocks>
-            <blocks>
-              <id>mul</id>
-              <type>scale</type>
-              <params><gain>$factor</gain></params>
-            </blocks>
-            <blocks>
-              <id>out</id>
-              <type>exit</type>
-            </blocks>
-            <connections><from_block>in</from_block><to_block>mul</to_block></connections>
-            <connections><from_block>mul</from_block><to_block>out</to_block></connections>
-          </scopes>
-          <blocks>
-            <id>src</id>
-            <type>vector_source_f32</type>
-            <params><items_f32>1.0</items_f32><items_f32>2.0</items_f32></params>
-          </blocks>
-          <blocks>
-            <id>stage</id>
-            <type>scope_ref</type>
-            <params><scope>double_it</scope></params>
-          </blocks>
-          <blocks>
-            <id>dst</id>
-            <type>vector_sink_f32</type>
-          </blocks>
-          <connections><from_block>src</from_block><to_block>stage</to_block></connections>
-          <connections><from_block>stage</from_block><to_block>dst</to_block></connections>
-        </flowgraph>
-        "#;
-        let mut loaded = super::from_xml(spec).unwrap();
+    fn nested_scope_sees_ancestor_variable_two_levels_up() {
+        // "amp" is declared on the global scope; the deeply-nested
+        // "leaf" scope's block references it via `$amp` despite never
+        // declaring it itself, and despite the intermediate "middle"
+        // scope in between declaring nothing at all. "leaf" is itself
+        // only declared inside "middle" (not globally), so resolving it
+        // also proves scope-definition lookup walks outward the same
+        // way variable lookup does.
+        let spec = wrap(
+            r#"{
+              "id": "global",
+              "variables": [{ "id": "amp", "type": "f32", "value": "3.0" }],
+              "scopes": [{
+                "id": "middle",
+                "scopes": [{
+                  "id": "leaf",
+                  "blocks": [
+                    { "id": "in", "type": "entry" },
+                    { "id": "mul", "type": "scale", "params": { "gain": "$amp" } },
+                    { "id": "out", "type": "exit" }
+                  ],
+                  "connections": [
+                    { "from_block": "in", "to_block": "mul" },
+                    { "from_block": "mul", "to_block": "out" }
+                  ]
+                }],
+                "blocks": [
+                  { "id": "inner", "type": "scope_ref", "params": { "scope": "leaf" } }
+                ],
+                "connections": []
+              }],
+              "blocks": [
+                { "id": "outer_src", "type": "vector_source_f32", "params": { "items_f32": [1.0] } },
+                { "id": "stage", "type": "scope_ref", "params": { "scope": "middle" } }
+              ],
+              "connections": []
+            }"#,
+        );
+        // "middle" never wires "inner"'s entry/exit into anything of its
+        // own, which is fine -- a scope_ref need not be connected. The
+        // spec loading successfully at all proves both lookups worked.
+        let loaded = super::from_json(&spec).unwrap();
+        assert_eq!(
+            loaded.variable("amp"),
+            Some(&crate::variable::Value::F32(3.0))
+        );
+        // "leaf" is nested two levels deep: global -> stage(middle) ->
+        // inner(leaf) -> mul.
+        assert!(loaded.block_id("stage.inner.mul").is_some());
+    }
+
+    #[test]
+    fn scope_cannot_reference_ancestor_block_directly() {
+        let spec = wrap(
+            r#"{
+              "id": "global",
+              "scopes": [{
+                "id": "s",
+                "blocks": [
+                  { "id": "in", "type": "entry" },
+                  { "id": "out", "type": "exit" }
+                ],
+                "connections": [
+                  { "from_block": "in", "to_block": "outer_src" },
+                  { "from_block": "outer_src", "to_block": "out" }
+                ]
+              }],
+              "blocks": [
+                { "id": "outer_src", "type": "vector_source_f32", "params": { "items_f32": [1.0] } },
+                { "id": "stage", "type": "scope_ref", "params": { "scope": "s" } }
+              ],
+              "connections": []
+            }"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
+        assert!(matches!(err, super::LoadError::UnknownBlockId(_)));
+    }
+
+    #[test]
+    fn shadowed_variable_uses_closest_declaration() {
+        let spec = wrap(
+            r#"{
+              "id": "global",
+              "variables": [{ "id": "gain_var", "type": "f32", "value": "1.0" }],
+              "scopes": [{
+                "id": "s",
+                "variables": [{ "id": "gain_var", "type": "f32", "value": "9.0" }],
+                "blocks": [
+                  { "id": "in", "type": "entry" },
+                  { "id": "mul", "type": "scale", "params": { "gain": "$gain_var" } },
+                  { "id": "out", "type": "exit" }
+                ],
+                "connections": [
+                  { "from_block": "in", "to_block": "mul" },
+                  { "from_block": "mul", "to_block": "out" }
+                ]
+              }],
+              "blocks": [
+                { "id": "src", "type": "vector_source_f32", "params": { "items_f32": [2.0] } },
+                { "id": "stage", "type": "scope_ref", "params": { "scope": "s" } },
+                { "id": "dst", "type": "vector_sink_f32" }
+              ],
+              "connections": [
+                { "from_block": "src", "to_block": "stage" },
+                { "from_block": "stage", "to_block": "dst" }
+              ]
+            }"#,
+        );
+        let mut loaded = super::from_json(&spec).unwrap();
         loaded.run();
+        // Uses the scope's own gain_var (9.0), not the global one (1.0).
         assert_eq!(
             loaded.get::<VectorSink<f32>>("dst").unwrap().data(),
-            &[2.0, 4.0]
+            &[18.0]
         );
     }
 
     #[test]
     fn duplicate_scope_id_is_reported() {
-        let spec = format!(
-            r#"{{"scopes":[{DOUBLE_IT_SCOPE_JSON}, {DOUBLE_IT_SCOPE_JSON}],"blocks":[],"connections":[]}}"#
+        let spec = wrap(
+            r#"{
+                "id": "global",
+                "scopes": [
+                    {"id":"s","blocks":[],"connections":[]},
+                    {"id":"s","blocks":[],"connections":[]}
+                ],
+                "blocks": [],
+                "connections": []
+            }"#,
         );
         let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::Scope { .. }));
@@ -1488,111 +1807,131 @@ mod tests {
 
     #[test]
     fn unknown_scope_reference_is_reported() {
-        let spec = r#"{"blocks":[
-            {"id":"a","type":"scope_ref","params":{"scope":"ghost"}}
-        ],"connections":[]}"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{"id":"global","blocks":[
+                {"id":"a","type":"scope_ref","params":{"scope":"ghost"}}
+            ],"connections":[]}"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::Scope { .. }));
     }
 
     #[test]
     fn scope_ref_missing_scope_param_is_reported() {
-        let spec = r#"{"blocks":[
-            {"id":"a","type":"scope_ref"}
-        ],"connections":[]}"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec =
+            wrap(r#"{"id":"global","blocks":[{"id":"a","type":"scope_ref"}],"connections":[]}"#);
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::MissingParam { .. }));
     }
 
     #[test]
     fn scope_cycle_is_reported() {
-        let spec = r#"{
-            "scopes": [
-                { "id": "a", "blocks": [{"id":"ref_b","type":"scope_ref","params":{"scope":"b"}}], "connections": [] },
-                { "id": "b", "blocks": [{"id":"ref_a","type":"scope_ref","params":{"scope":"a"}}], "connections": [] }
-            ],
-            "blocks": [{"id":"top","type":"scope_ref","params":{"scope":"a"}}],
-            "connections": []
-        }"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{
+                "id": "global",
+                "scopes": [
+                    { "id": "a", "blocks": [{"id":"ref_b","type":"scope_ref","params":{"scope":"b"}}], "connections": [] },
+                    { "id": "b", "blocks": [{"id":"ref_a","type":"scope_ref","params":{"scope":"a"}}], "connections": [] }
+                ],
+                "blocks": [{"id":"top","type":"scope_ref","params":{"scope":"a"}}],
+                "connections": []
+            }"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::Scope { .. }));
     }
 
     #[test]
     fn entry_outside_scope_is_reported() {
-        let spec = r#"{"blocks":[{"id":"in","type":"entry"}],"connections":[]}"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec =
+            wrap(r#"{"id":"global","blocks":[{"id":"in","type":"entry"}],"connections":[]}"#);
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::Scope { .. }));
     }
 
     #[test]
     fn unconnected_entry_is_reported() {
-        let spec = r#"{
-            "scopes": [{
-                "id": "s",
-                "blocks": [
-                    {"id":"in","type":"entry"},
-                    {"id":"out","type":"exit"},
-                    {"id":"mid","type":"vector_sink_f32"}
-                ],
+        let spec = wrap(
+            r#"{
+                "id": "global",
+                "scopes": [{
+                    "id": "s",
+                    "blocks": [
+                        {"id":"in","type":"entry"},
+                        {"id":"out","type":"exit"},
+                        {"id":"mid","type":"vector_sink_f32"}
+                    ],
+                    "connections": []
+                }],
+                "blocks": [{"id":"ref","type":"scope_ref","params":{"scope":"s"}}],
                 "connections": []
-            }],
-            "blocks": [{"id":"ref","type":"scope_ref","params":{"scope":"s"}}],
-            "connections": []
-        }"#;
-        let err = super::from_json(spec).unwrap_err();
+            }"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::Scope { .. }));
     }
 
     #[test]
     fn ambiguous_entry_is_reported() {
-        let spec = r#"{
-            "scopes": [{
-                "id": "s",
-                "blocks": [
-                    {"id":"in","type":"entry"},
-                    {"id":"a","type":"vector_sink_f32"},
-                    {"id":"b","type":"vector_sink_f32"},
-                    {"id":"out","type":"exit"}
-                ],
-                "connections": [
-                    {"from_block":"in","to_block":"a"},
-                    {"from_block":"in","to_block":"b"}
-                ]
-            }],
-            "blocks": [{"id":"ref","type":"scope_ref","params":{"scope":"s"}}],
-            "connections": []
-        }"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{
+                "id": "global",
+                "scopes": [{
+                    "id": "s",
+                    "blocks": [
+                        {"id":"in","type":"entry"},
+                        {"id":"a","type":"vector_sink_f32"},
+                        {"id":"b","type":"vector_sink_f32"},
+                        {"id":"out","type":"exit"}
+                    ],
+                    "connections": [
+                        {"from_block":"in","to_block":"a"},
+                        {"from_block":"in","to_block":"b"}
+                    ]
+                }],
+                "blocks": [{"id":"ref","type":"scope_ref","params":{"scope":"s"}}],
+                "connections": []
+            }"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::Scope { .. }));
     }
 
     #[test]
     fn entry_directly_to_exit_is_reported() {
-        let spec = r#"{
-            "scopes": [{
-                "id": "s",
-                "blocks": [{"id":"in","type":"entry"}, {"id":"out","type":"exit"}],
-                "connections": [{"from_block":"in","to_block":"out"}]
-            }],
-            "blocks": [{"id":"ref","type":"scope_ref","params":{"scope":"s"}}],
-            "connections": []
-        }"#;
-        let err = super::from_json(spec).unwrap_err();
+        let spec = wrap(
+            r#"{
+                "id": "global",
+                "scopes": [{
+                    "id": "s",
+                    "blocks": [{"id":"in","type":"entry"}, {"id":"out","type":"exit"}],
+                    "connections": [{"from_block":"in","to_block":"out"}]
+                }],
+                "blocks": [{"id":"ref","type":"scope_ref","params":{"scope":"s"}}],
+                "connections": []
+            }"#,
+        );
+        let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::Scope { .. }));
     }
 
     #[test]
     fn unknown_variable_override_is_reported() {
-        let spec = format!(
-            r#"{{
-              "scopes": [{DOUBLE_IT_SCOPE_JSON}],
-              "blocks": [{{"id":"ref","type":"scope_ref","params":{{
-                "scope":"double_it",
-                "variable_overrides":[{{"id":"ghost","value":"1.0"}}]
-              }}}}],
+        let spec = wrap(
+            r#"{
+              "id": "global",
+              "scopes": [{
+                "id": "s",
+                "variables": [{ "id": "factor", "type": "f32", "value": "2.0" }],
+                "blocks": [],
+                "connections": []
+              }],
+              "blocks": [{"id":"ref","type":"scope_ref","params":{
+                "scope":"s",
+                "variable_overrides":[{"id":"ghost","value":"1.0"}]
+              }}],
               "connections": []
-            }}"#
+            }"#,
         );
         let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::Scope { .. }));
@@ -1600,17 +1939,29 @@ mod tests {
 
     #[test]
     fn out_of_range_scope_ref_port_is_reported() {
-        let spec = format!(
-            r#"{{
-              "scopes": [{DOUBLE_IT_SCOPE_JSON}],
+        let spec = wrap(
+            r#"{
+              "id": "global",
+              "scopes": [{
+                "id": "s",
+                "blocks": [
+                  { "id": "in", "type": "entry" },
+                  { "id": "mul", "type": "scale", "params": { "gain": "1.0" } },
+                  { "id": "out", "type": "exit" }
+                ],
+                "connections": [
+                  { "from_block": "in", "to_block": "mul" },
+                  { "from_block": "mul", "to_block": "out" }
+                ]
+              }],
               "blocks": [
-                {{ "id": "src", "type": "vector_source_f32", "params": {{ "items_f32": [1.0] }} }},
-                {{ "id": "stage", "type": "scope_ref", "params": {{ "scope": "double_it" }} }}
+                { "id": "src", "type": "vector_source_f32", "params": { "items_f32": [1.0] } },
+                { "id": "stage", "type": "scope_ref", "params": { "scope": "s" } }
               ],
               "connections": [
-                {{ "from_block": "src", "from_port": 0, "to_block": "stage", "to_port": 1 }}
+                { "from_block": "src", "from_port": 0, "to_block": "stage", "to_port": 1 }
               ]
-            }}"#
+            }"#,
         );
         let err = super::from_json(&spec).unwrap_err();
         assert!(matches!(err, super::LoadError::Scope { .. }));

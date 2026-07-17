@@ -76,7 +76,10 @@ impl Flowgraph {
     }
 
     /// Connects output port `src_port` of `src` to input port `dst_port`
-    /// of `dst`. Fails if the two ports carry different item types.
+    /// of `dst`, so that everything pushed to the output is also
+    /// delivered to that input. Fails if the two ports carry different
+    /// item types. May be called more than once with the same `src`
+    /// output to fan it out to several inputs.
     pub fn connect(
         &mut self,
         src: BlockId,
@@ -84,9 +87,9 @@ impl Flowgraph {
         dst: BlockId,
         dst_port: usize,
     ) -> Result<(), ConnectError> {
-        let out = self.blocks[src.0].output(src_port).clone();
-        let expected = self.blocks[dst.0].input(dst_port);
-        if expected.type_id() != out.type_id() {
+        let out = self.blocks[src.0].output(src_port);
+        let inp = self.blocks[dst.0].input(dst_port);
+        if out.type_id() != inp.type_id() {
             return Err(ConnectError(format!(
                 "type mismatch connecting {}:{} ({}) -> {}:{} ({})",
                 self.blocks[src.0].name(),
@@ -94,10 +97,10 @@ impl Flowgraph {
                 out.type_name(),
                 self.blocks[dst.0].name(),
                 dst_port,
-                expected.type_name(),
+                inp.type_name(),
             )));
         }
-        self.blocks[dst.0].set_input(dst_port, out);
+        out.connect(inp);
         Ok(())
     }
 
@@ -192,5 +195,40 @@ mod tests {
     #[test]
     fn fresh_flowgraph_runs_and_returns_immediately() {
         Flowgraph::new().run();
+    }
+
+    #[test]
+    fn output_fans_out_to_multiple_inputs() {
+        use crate::blocks::Add;
+
+        let mut fg = Flowgraph::new();
+        let source = fg.add(VectorSource::new("ints", vec![1i32, 2, 3]));
+        let a = fg.add(VectorSink::<i32>::new("a"));
+        let b = fg.add(VectorSink::<i32>::new("b"));
+
+        // Same output, two destinations: both should see every item.
+        fg.connect(source, 0, a, 0).unwrap();
+        fg.connect(source, 0, b, 0).unwrap();
+        fg.run();
+
+        assert_eq!(fg.get::<VectorSink<i32>>(a).unwrap().data(), &[1, 2, 3]);
+        assert_eq!(fg.get::<VectorSink<i32>>(b).unwrap().data(), &[1, 2, 3]);
+
+        // `Add` has two independent input ports, wired from two sources.
+        let mut fg = Flowgraph::new();
+        let x = fg.add(VectorSource::new("x", vec![1.0f32, 2.0, 3.0]));
+        let y = fg.add(VectorSource::new("y", vec![10.0f32, 20.0, 30.0]));
+        let add = fg.add(Add::new("add"));
+        let sink = fg.add(VectorSink::<f32>::new("sum"));
+
+        fg.connect(x, 0, add, 0).unwrap();
+        fg.connect(y, 0, add, 1).unwrap();
+        fg.connect(add, 0, sink, 0).unwrap();
+        fg.run();
+
+        assert_eq!(
+            fg.get::<VectorSink<f32>>(sink).unwrap().data(),
+            &[11.0, 22.0, 33.0]
+        );
     }
 }

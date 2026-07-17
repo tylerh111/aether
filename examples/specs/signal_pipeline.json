@@ -1,26 +1,33 @@
 {
-  "variables": [
-    { "id": "sample_rate", "type": "f32", "value": "100.0" },
-    { "id": "gain_var", "type": "f32", "value": "0.5" }
-  ],
-  "blocks": [
-    {
-      "id": "tone",
-      "type": "signal_source",
-      "params": {
-        "frequency_hz": "5.0",
-        "sample_rate_hz": "$sample_rate",
-        "amplitude": "1.0",
-        "num_samples": "20"
-      }
-    },
-    { "id": "gain", "type": "scale", "params": { "gain": "$gain_var" } },
-    { "id": "smooth", "type": "moving_average", "params": { "window": "4" } },
-    { "id": "capture", "type": "vector_sink_f32" }
-  ],
-  "connections": [
-    { "from_block": "tone", "to_block": "gain" },
-    { "from_block": "gain", "to_block": "smooth" },
-    { "from_block": "smooth", "to_block": "capture" }
-  ]
+  "version": "0.0.0",
+  "name": "signal_pipeline",
+  "description": "Generates a tone, scales it, smooths it with a moving average, and captures the result.",
+  "author": "aether examples",
+  "scope": {
+    "id": "global",
+    "variables": [
+      { "id": "sample_rate", "type": "f32", "value": "100.0" },
+      { "id": "gain_var", "type": "f32", "value": "0.5" }
+    ],
+    "blocks": [
+      {
+        "id": "tone",
+        "type": "signal_source",
+        "params": {
+          "frequency_hz": "5.0",
+          "sample_rate_hz": "$sample_rate",
+          "amplitude": "1.0",
+          "num_samples": "20"
+        }
+      },
+      { "id": "gain", "type": "scale", "params": { "gain": "$gain_var" } },
+      { "id": "smooth", "type": "moving_average", "params": { "window": "4" } },
+      { "id": "capture", "type": "vector_sink_f32" }
+    ],
+    "connections": [
+      { "from_block": "tone", "to_block": "gain" },
+      { "from_block": "gain", "to_block": "smooth" },
+      { "from_block": "smooth", "to_block": "capture" }
+    ]
+  }
 }

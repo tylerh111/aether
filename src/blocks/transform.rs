@@ -5,35 +5,35 @@ use std::collections::VecDeque;
 use std::marker::PhantomData;
 
 use crate::block::{Block, WorkStatus};
-use crate::port::Port;
+use crate::port::{InputPort, OutputPort};
 
 /// Applies a function to every item it receives, one in, one out.
 ///
 /// This is the general escape hatch for one-off transforms — roughly
 /// what writing a small custom block in GNU Radio's Python/C++ API buys
 /// you, without a dedicated struct.
-pub struct Map<In: 'static, Out: 'static, F: FnMut(In) -> Out + 'static> {
+pub struct Map<In: 'static, Out: Clone + 'static, F: FnMut(In) -> Out + 'static> {
     name: String,
     f: F,
-    input: Port,
-    output: Port,
+    input: InputPort,
+    output: OutputPort,
     _marker: PhantomData<fn(In) -> Out>,
 }
 
-impl<In: 'static, Out: 'static, F: FnMut(In) -> Out + 'static> Map<In, Out, F> {
+impl<In: 'static, Out: Clone + 'static, F: FnMut(In) -> Out + 'static> Map<In, Out, F> {
     /// Creates a transform that applies `f` to every item it receives.
     pub fn new(name: impl Into<String>, f: F) -> Self {
         Self {
             name: name.into(),
             f,
-            input: Port::new::<In>(),
-            output: Port::new::<Out>(),
+            input: InputPort::new::<In>(),
+            output: OutputPort::new::<Out>(),
             _marker: PhantomData,
         }
     }
 }
 
-impl<In: 'static, Out: 'static, F: FnMut(In) -> Out + 'static> Block for Map<In, Out, F> {
+impl<In: 'static, Out: Clone + 'static, F: FnMut(In) -> Out + 'static> Block for Map<In, Out, F> {
     fn name(&self) -> &str {
         &self.name
     }
@@ -46,19 +46,14 @@ impl<In: 'static, Out: 'static, F: FnMut(In) -> Out + 'static> Block for Map<In,
         1
     }
 
-    fn input(&self, idx: usize) -> &Port {
+    fn input(&self, idx: usize) -> &InputPort {
         assert_eq!(idx, 0, "{}: only has input port 0", self.name);
         &self.input
     }
 
-    fn output(&self, idx: usize) -> &Port {
+    fn output(&self, idx: usize) -> &OutputPort {
         assert_eq!(idx, 0, "{}: only has output port 0", self.name);
         &self.output
-    }
-
-    fn set_input(&mut self, idx: usize, port: Port) {
-        assert_eq!(idx, 0, "{}: only has input port 0", self.name);
-        self.input = port;
     }
 
     fn work(&mut self) -> WorkStatus {
@@ -117,16 +112,12 @@ impl Block for Scale {
         1
     }
 
-    fn input(&self, idx: usize) -> &Port {
+    fn input(&self, idx: usize) -> &InputPort {
         self.inner.input(idx)
     }
 
-    fn output(&self, idx: usize) -> &Port {
+    fn output(&self, idx: usize) -> &OutputPort {
         self.inner.output(idx)
-    }
-
-    fn set_input(&mut self, idx: usize, port: Port) {
-        self.inner.set_input(idx, port);
     }
 
     fn work(&mut self) -> WorkStatus {
@@ -152,8 +143,8 @@ pub struct MovingAverage {
     window: usize,
     history: VecDeque<f32>,
     sum: f32,
-    input: Port,
-    output: Port,
+    input: InputPort,
+    output: OutputPort,
 }
 
 impl MovingAverage {
@@ -166,8 +157,8 @@ impl MovingAverage {
             window,
             history: VecDeque::with_capacity(window),
             sum: 0.0,
-            input: Port::new::<f32>(),
-            output: Port::new::<f32>(),
+            input: InputPort::new::<f32>(),
+            output: OutputPort::new::<f32>(),
         }
     }
 }
@@ -185,19 +176,14 @@ impl Block for MovingAverage {
         1
     }
 
-    fn input(&self, idx: usize) -> &Port {
+    fn input(&self, idx: usize) -> &InputPort {
         assert_eq!(idx, 0, "{}: only has input port 0", self.name);
         &self.input
     }
 
-    fn output(&self, idx: usize) -> &Port {
+    fn output(&self, idx: usize) -> &OutputPort {
         assert_eq!(idx, 0, "{}: only has output port 0", self.name);
         &self.output
-    }
-
-    fn set_input(&mut self, idx: usize, port: Port) {
-        assert_eq!(idx, 0, "{}: only has input port 0", self.name);
-        self.input = port;
     }
 
     fn work(&mut self) -> WorkStatus {
@@ -215,6 +201,87 @@ impl Block for MovingAverage {
             self.output.close();
             WorkStatus::Done
         } else if popped {
+            WorkStatus::Ok
+        } else {
+            WorkStatus::Idle
+        }
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// Element-wise sums two input streams into one output stream, pairing
+/// up the `n`th item of each. If the streams are different lengths, the
+/// extra unpaired items on the longer one are discarded once the
+/// shorter one closes.
+///
+/// Demonstrates a block with more than one input port. Mirrors GNU
+/// Radio's `blocks.add_ff`.
+pub struct Add {
+    name: String,
+    a: InputPort,
+    b: InputPort,
+    output: OutputPort,
+}
+
+impl Add {
+    /// Creates a transform that sums its two f32 inputs pairwise.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            a: InputPort::new::<f32>(),
+            b: InputPort::new::<f32>(),
+            output: OutputPort::new::<f32>(),
+        }
+    }
+}
+
+impl Block for Add {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn num_inputs(&self) -> usize {
+        2
+    }
+
+    fn num_outputs(&self) -> usize {
+        1
+    }
+
+    fn input(&self, idx: usize) -> &InputPort {
+        match idx {
+            0 => &self.a,
+            1 => &self.b,
+            _ => panic!("{}: only has input ports 0 and 1", self.name),
+        }
+    }
+
+    fn output(&self, idx: usize) -> &OutputPort {
+        assert_eq!(idx, 0, "{}: only has output port 0", self.name);
+        &self.output
+    }
+
+    fn work(&mut self) -> WorkStatus {
+        let mut produced = false;
+        while !self.a.is_empty() && !self.b.is_empty() {
+            let x: f32 = self.a.pop().unwrap();
+            let y: f32 = self.b.pop().unwrap();
+            self.output.push(x + y);
+            produced = true;
+        }
+        // Once either side is closed and drained, it will never produce
+        // another pair, so no more output can ever be produced.
+        if (self.a.is_closed() && self.a.is_empty()) || (self.b.is_closed() && self.b.is_empty()) {
+            self.output.close();
+            WorkStatus::Done
+        } else if produced {
             WorkStatus::Ok
         } else {
             WorkStatus::Idle

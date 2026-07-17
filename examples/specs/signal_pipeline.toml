@@ -1,46 +1,54 @@
-[[variables]]
+version = "0.0.0"
+name = "signal_pipeline"
+description = "Generates a tone, scales it, smooths it with a moving average, and captures the result."
+author = "aether examples"
+
+[scope]
+id = "global"
+
+[[scope.variables]]
 id = "sample_rate"
 type = "f32"
 value = "100.0"
 
-[[variables]]
+[[scope.variables]]
 id = "gain_var"
 type = "f32"
 value = "0.5"
 
-[[blocks]]
+[[scope.blocks]]
 id = "tone"
 type = "signal_source"
-[blocks.params]
+[scope.blocks.params]
 frequency_hz = "5.0"
 sample_rate_hz = "$sample_rate"
 amplitude = "1.0"
 num_samples = "20"
 
-[[blocks]]
+[[scope.blocks]]
 id = "gain"
 type = "scale"
-[blocks.params]
+[scope.blocks.params]
 gain = "$gain_var"
 
-[[blocks]]
+[[scope.blocks]]
 id = "smooth"
 type = "moving_average"
-[blocks.params]
+[scope.blocks.params]
 window = "4"
 
-[[blocks]]
+[[scope.blocks]]
 id = "capture"
 type = "vector_sink_f32"
 
-[[connections]]
+[[scope.connections]]
 from_block = "tone"
 to_block = "gain"
 
-[[connections]]
+[[scope.connections]]
 from_block = "gain"
 to_block = "smooth"
 
-[[connections]]
+[[scope.connections]]
 from_block = "smooth"
 to_block = "capture"

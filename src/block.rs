@@ -2,7 +2,7 @@
 
 use std::any::Any;
 
-use crate::port::Port;
+use crate::port::{InputPort, OutputPort};
 
 /// The result of a single [`Block::work`] call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,13 +30,18 @@ pub enum WorkStatus {
 ///   [`crate::blocks::source`].
 /// - **Sink**: `num_inputs() >= 1`, `num_outputs() == 0`. See
 ///   [`crate::blocks::sink`].
-/// - **Transform**: `num_inputs() >= 1`, `num_outputs() >= 1`. See
-///   [`crate::blocks::transform`].
+/// - **Transform**: `num_inputs() >= 1`, `num_outputs() >= 1`, and may
+///   have more than one input (see [`crate::blocks::transform::Add`]).
+///   See [`crate::blocks::transform`].
 ///
 /// A block declares its ports at construction time (so it knows their
 /// concrete item types) and exposes them through [`Block::input`] /
-/// [`Block::output`]. [`crate::Flowgraph::connect`] wires an output port
-/// of one block to an input port of another via [`Block::set_input`].
+/// [`Block::output`]; they are never replaced afterward.
+/// [`crate::Flowgraph::connect`] wires an output port of one block to an
+/// input port of another by registering the input as a subscriber of the
+/// output — an output may be connected to any number of inputs
+/// ([`OutputPort::push`] broadcasts to all of them), and a block may
+/// declare as many independent input ports as it needs.
 ///
 /// [`Block::work`] is called repeatedly by the [`crate::Flowgraph`]
 /// scheduler. Each call should do a bounded amount of work — pop what is
@@ -54,14 +59,10 @@ pub trait Block: Any {
     fn num_outputs(&self) -> usize;
 
     /// Returns the input port at `idx`. Panics if `idx >= num_inputs()`.
-    fn input(&self, idx: usize) -> &Port;
+    fn input(&self, idx: usize) -> &InputPort;
 
     /// Returns the output port at `idx`. Panics if `idx >= num_outputs()`.
-    fn output(&self, idx: usize) -> &Port;
-
-    /// Replaces the input port at `idx`, connecting it to an upstream
-    /// block's output. Panics if `idx >= num_inputs()`.
-    fn set_input(&mut self, idx: usize, port: Port);
+    fn output(&self, idx: usize) -> &OutputPort;
 
     /// Performs one bounded unit of work. See the trait documentation
     /// for the expected behavior.

@@ -1,35 +1,42 @@
 {
-  "scopes": [
-    {
-      "id": "double_it",
-      "variables": [{ "id": "factor", "type": "f32", "value": "2.0" }],
-      "blocks": [
-        { "id": "in", "type": "entry" },
-        { "id": "mul", "type": "scale", "params": { "gain": "$factor" } },
-        { "id": "out", "type": "exit" }
-      ],
-      "connections": [
-        { "from_block": "in", "to_block": "mul" },
-        { "from_block": "mul", "to_block": "out" }
-      ]
-    }
-  ],
-  "blocks": [
-    { "id": "src", "type": "vector_source_f32", "params": { "items_f32": [1.0, 2.0, 3.0] } },
-    { "id": "stage1", "type": "scope_ref", "params": { "scope": "double_it" } },
-    {
-      "id": "stage2",
-      "type": "scope_ref",
-      "params": {
-        "scope": "double_it",
-        "variable_overrides": [{ "id": "factor", "value": "10.0" }]
+  "version": "0.0.0",
+  "name": "scoped_pipeline",
+  "description": "Instantiates a reusable double_it scope twice in series, the second instance overriding the default gain.",
+  "author": "aether examples",
+  "scope": {
+    "id": "global",
+    "scopes": [
+      {
+        "id": "double_it",
+        "variables": [{ "id": "factor", "type": "f32", "value": "2.0" }],
+        "blocks": [
+          { "id": "in", "type": "entry" },
+          { "id": "mul", "type": "scale", "params": { "gain": "$factor" } },
+          { "id": "out", "type": "exit" }
+        ],
+        "connections": [
+          { "from_block": "in", "to_block": "mul" },
+          { "from_block": "mul", "to_block": "out" }
+        ]
       }
-    },
-    { "id": "dst", "type": "vector_sink_f32" }
-  ],
-  "connections": [
-    { "from_block": "src", "to_block": "stage1" },
-    { "from_block": "stage1", "to_block": "stage2" },
-    { "from_block": "stage2", "to_block": "dst" }
-  ]
+    ],
+    "blocks": [
+      { "id": "src", "type": "vector_source_f32", "params": { "items_f32": [1.0, 2.0, 3.0] } },
+      { "id": "stage1", "type": "scope_ref", "params": { "scope": "double_it" } },
+      {
+        "id": "stage2",
+        "type": "scope_ref",
+        "params": {
+          "scope": "double_it",
+          "variable_overrides": [{ "id": "factor", "value": "10.0" }]
+        }
+      },
+      { "id": "dst", "type": "vector_sink_f32" }
+    ],
+    "connections": [
+      { "from_block": "src", "to_block": "stage1" },
+      { "from_block": "stage1", "to_block": "stage2" },
+      { "from_block": "stage2", "to_block": "dst" }
+    ]
+  }
 }
