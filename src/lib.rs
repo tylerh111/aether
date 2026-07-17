@@ -11,7 +11,9 @@
 //!
 //! Flowgraphs can also be described in a JSON, TOML, or XML file and
 //! loaded with [`spec::from_file`] instead of being wired up in code —
-//! see the [`spec`] module.
+//! see the [`spec`] module. Spec files can declare named, typed
+//! [`variable::Variable`]s that block params reference with `$name`
+//! instead of a literal; see [`variable`].
 //!
 //! # Example
 //!
@@ -38,6 +40,7 @@ pub mod blocks;
 pub mod flowgraph;
 pub mod port;
 pub mod spec;
+pub mod variable;
 
 pub use block::{Block, WorkStatus};
 pub use flowgraph::{BlockId, ConnectError, Flowgraph};

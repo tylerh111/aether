@@ -1,23 +1,33 @@
+[[variables]]
+id = "sample_rate"
+type = "f32"
+value = "100.0"
+
+[[variables]]
+id = "gain_var"
+type = "f32"
+value = "0.5"
+
 [[blocks]]
 id = "tone"
 type = "signal_source"
 [blocks.params]
-frequency_hz = 5.0
-sample_rate_hz = 100.0
-amplitude = 1.0
-num_samples = 20
+frequency_hz = "5.0"
+sample_rate_hz = "$sample_rate"
+amplitude = "1.0"
+num_samples = "20"
 
 [[blocks]]
 id = "gain"
 type = "scale"
 [blocks.params]
-gain = 0.5
+gain = "$gain_var"
 
 [[blocks]]
 id = "smooth"
 type = "moving_average"
 [blocks.params]
-window = 4
+window = "4"
 
 [[blocks]]
 id = "capture"
