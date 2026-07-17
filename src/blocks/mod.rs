@@ -9,4 +9,7 @@ pub use sink::{AetherFileSink, BinaryFileSink, CsvFileSink, PrintSink, StdoutSin
 pub use source::{
     AetherFileSource, BinaryFileSource, CsvFileSource, SignalSource, StdinSource, VectorSource,
 };
-pub use transform::{Add, Map, MovingAverage, Scale};
+pub use transform::{
+    Add, BinaryOp, Divide, Map, Max, Min, MovingAverage, Multiply, Scale, Subtract, VecAdd,
+    VecBinaryOp, VecDivide, VecMax, VecMin, VecMultiply, VecSubtract,
+};

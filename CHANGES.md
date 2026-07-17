@@ -24,6 +24,9 @@ had a tagged release yet, so everything sits under Unreleased.
 - `io` module with three on-disk formats (raw little-endian binary, single-column CSV, and Aether's self-describing `.dat` format with a type header), the `WireFormat` trait, and `convert` / `binary_to_csv` / `csv_to_binary` / `csv_to_aether` / `aether_to_csv` helpers.
 - File blocks `BinaryFileSource`/`Sink`, `CsvFileSource`/`Sink`, `AetherFileSource`/`Sink`, and stream blocks `StdinSource` / `StdoutSink` for piping between processes.
 - I/O examples and `generate_binary.py` for producing test input.
+- Scalar arithmetic transforms `Subtract`, `Multiply`, `Divide`, `Max`, `Min`, built on a generic two-input `BinaryOp`.
+- Vectorized `Vec<f32>` counterparts `VecAdd`, `VecSubtract`, `VecMultiply`, `VecDivide`, `VecMax`, `VecMin`, built on `VecBinaryOp`.
+- Spec block kinds `subtract`, `multiply`, `divide`, `max`, `min`.
 
 ### Changed
 
@@ -32,3 +35,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - **Breaking:** the spec format puts everything under a single root `scope` (with `name` as an alias for `id`). Example specs are updated.
 - Unit tests moved out of `src/` into the `tests/` integration suite (`flowgraph.rs`, `spec.rs`).
 - Split the monolithic `port`, `flowgraph`, `spec`, `variable`, and `blocks/*` modules into one file per type. The public API is unchanged.
+- `Add` moved into the shared operator module as a `BinaryOp` wrapper.

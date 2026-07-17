@@ -469,6 +469,42 @@ fn add_block_sums_two_inputs() {
 }
 
 #[test]
+fn other_operator_blocks_are_registered() {
+    // x = [10, 8, 9], y = [2, 4, 3]
+    for (kind, expected) in [
+        ("subtract", [8.0f32, 4.0, 6.0]),
+        ("multiply", [20.0, 32.0, 27.0]),
+        ("divide", [5.0, 2.0, 3.0]),
+        ("max", [10.0, 8.0, 9.0]),
+        ("min", [2.0, 4.0, 3.0]),
+    ] {
+        let spec_str = wrap(&format!(
+            r#"{{
+                "id": "global",
+                "blocks": [
+                    {{"id":"x","type":"vector_source_f32","params":{{"items_f32":[10.0,8.0,9.0]}}}},
+                    {{"id":"y","type":"vector_source_f32","params":{{"items_f32":[2.0,4.0,3.0]}}}},
+                    {{"id":"op","type":"{kind}"}},
+                    {{"id":"dst","type":"vector_sink_f32"}}
+                ],
+                "connections": [
+                    {{"from_block":"x","to_block":"op","to_port":0}},
+                    {{"from_block":"y","to_block":"op","to_port":1}},
+                    {{"from_block":"op","to_block":"dst"}}
+                ]
+            }}"#
+        ));
+        let mut loaded = spec::from_json(&spec_str).unwrap();
+        loaded.run();
+        assert_eq!(
+            loaded.get::<VectorSink<f32>>("dst").unwrap().data(),
+            &expected,
+            "kind = {kind}"
+        );
+    }
+}
+
+#[test]
 fn one_output_fans_out_to_two_connections() {
     let spec_str = wrap(
         r#"{

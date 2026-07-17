@@ -3,7 +3,10 @@
 //! shared by every block kind.
 
 use crate::Block;
-use crate::blocks::{Add, MovingAverage, PrintSink, Scale, SignalSource, VectorSink, VectorSource};
+use crate::blocks::{
+    Add, Divide, Max, Min, MovingAverage, Multiply, PrintSink, Scale, SignalSource, Subtract,
+    VectorSink, VectorSource,
+};
 use crate::variable::Value;
 
 use super::error::LoadError;
@@ -98,6 +101,11 @@ pub(super) fn resolve<T: FromParamText>(
 /// | `scale`                | `gain`                                                        |
 /// | `moving_average`       | `window`                                                      |
 /// | `add`                  | none                                                           |
+/// | `subtract`              | none                                                           |
+/// | `multiply`              | none                                                           |
+/// | `divide`                | none                                                           |
+/// | `max`                   | none                                                           |
+/// | `min`                   | none                                                           |
 /// | `vector_sink_i32`      | none                                                           |
 /// | `vector_sink_f32`      | none                                                           |
 /// | `print_sink_i32`       | none                                                           |
@@ -143,6 +151,11 @@ pub(super) fn build_block(
             resolve::<usize>(full_id, "window", &p.window, env)?,
         )),
         "add" => Box::new(Add::new(spec.id.clone())),
+        "subtract" => Box::new(Subtract::new(spec.id.clone())),
+        "multiply" => Box::new(Multiply::new(spec.id.clone())),
+        "divide" => Box::new(Divide::new(spec.id.clone())),
+        "max" => Box::new(Max::new(spec.id.clone())),
+        "min" => Box::new(Min::new(spec.id.clone())),
         "vector_sink_i32" => Box::new(VectorSink::<i32>::new(spec.id.clone())),
         "vector_sink_f32" => Box::new(VectorSink::<f32>::new(spec.id.clone())),
         "print_sink_i32" => Box::new(PrintSink::<i32>::new(spec.id.clone())),
