@@ -32,14 +32,32 @@ pub struct VariableSpec {
     #[serde(rename = "type")]
     pub data_type: String,
     pub value: String,
+    /// `"safe"` (mutual exclusion, the default) or `"unsafe"` (lock-free
+    /// atomic — see [`crate::variable::Access`]). Validated wherever a
+    /// variable is declared; today it only has an observable effect if
+    /// the variable is wired into a live [`crate::variable::SharedVar`]
+    /// in code (not yet something a spec alone can do) — an ordinary
+    /// `$name` param reference still just resolves to a one-time
+    /// snapshot value regardless of this field.
+    #[serde(default)]
+    pub access: Option<String>,
 }
 
-/// Reserved for future per-scope configuration (e.g. a threading model
-/// or buffer sizes). Has no fields today; a scope may omit `settings`
-/// entirely, and any fields present are ignored rather than rejected, so
-/// old specs stay loadable as this grows.
+/// Reserved for future per-scope configuration (e.g. a fuller threading
+/// model). A scope or block may omit `settings` entirely, and any
+/// fields present beyond the ones below are ignored rather than
+/// rejected, so old specs stay loadable as this grows.
 #[derive(Debug, Default, Deserialize)]
-pub struct Settings {}
+#[serde(rename_all = "snake_case")]
+pub struct Settings {
+    /// Caps how many waiting messages a message-capable block's inbox
+    /// holds before it starts dropping the oldest one (see
+    /// [`crate::message`]). `None` (the default) is unbounded. Set on a
+    /// [`BlockSpec`] to override the enclosing [`ScopeSpec`]'s value for
+    /// just that block.
+    #[serde(default)]
+    pub message_buffer: Option<usize>,
+}
 
 /// Reserved for splitting richer information out of a scope's
 /// `connections` (e.g. a named or grouped signal path spanning several
@@ -70,6 +88,16 @@ pub struct ScopeSpec {
     pub blocks: Vec<BlockSpec>,
     #[serde(default)]
     pub connections: Vec<ConnectionSpec>,
+    /// Message connections — the same shape as `connections`, but wiring
+    /// message outboxes to message inboxes instead of data ports (see
+    /// [`crate::message`]). A separate connection space: `(from_block,
+    /// from_port)` here addresses that block's message ports, entirely
+    /// independent of its data port numbering in `connections`. Unlike
+    /// `connections`, these are not spliced through `entry`/`exit`
+    /// scope boundaries — only concrete blocks within this same scope
+    /// instance can be wired together this way today.
+    #[serde(default)]
+    pub message_connections: Vec<MessageConnectionSpec>,
     #[serde(default)]
     pub flows: Vec<FlowSpec>,
     #[serde(default)]
@@ -87,6 +115,9 @@ pub struct BlockSpec {
     pub kind: String,
     #[serde(default)]
     pub params: Params,
+    /// Per-block override of the enclosing scope's [`Settings`].
+    #[serde(default)]
+    pub settings: Settings,
 }
 
 /// Constructor parameters for every supported block kind, flattened into
@@ -111,6 +142,8 @@ pub struct Params {
     pub num_samples: Option<String>,
     pub gain: Option<String>,
     pub window: Option<String>,
+    pub threshold: Option<String>,
+    pub address: Option<String>,
     pub scope: Option<String>,
     #[serde(default)]
     pub variable_overrides: Vec<VariableOverrideSpec>,
@@ -132,6 +165,20 @@ pub struct VariableOverrideSpec {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ConnectionSpec {
+    pub from_block: String,
+    #[serde(default)]
+    pub from_port: usize,
+    pub to_block: String,
+    #[serde(default)]
+    pub to_port: usize,
+}
+
+/// One message edge, from message outbox `from_port` of block
+/// `from_block` to message inbox `to_port` of block `to_block`. See
+/// [`ScopeSpec::message_connections`].
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MessageConnectionSpec {
     pub from_block: String,
     #[serde(default)]
     pub from_port: usize,

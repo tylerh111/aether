@@ -1,0 +1,32 @@
+{
+  "version": "0.0.0",
+  "name": "message_pipeline",
+  "description": "Generates a tone, watches it with a threshold block, and logs every crossing as a message while the data itself keeps flowing to a sink unchanged.",
+  "author": "aether examples",
+  "scope": {
+    "id": "global",
+    "settings": { "message_buffer": 8 },
+    "blocks": [
+      {
+        "id": "tone",
+        "type": "signal_source",
+        "params": {
+          "frequency_hz": "5.0",
+          "sample_rate_hz": "100.0",
+          "amplitude": "1.0",
+          "num_samples": "20"
+        }
+      },
+      { "id": "watch", "type": "threshold", "params": { "threshold": "0.6" } },
+      { "id": "capture", "type": "vector_sink_f32" },
+      { "id": "log", "type": "message_log" }
+    ],
+    "connections": [
+      { "from_block": "tone", "to_block": "watch" },
+      { "from_block": "watch", "to_block": "capture" }
+    ],
+    "message_connections": [
+      { "from_block": "watch", "to_block": "log" }
+    ]
+  }
+}

@@ -2,6 +2,7 @@
 
 use std::any::Any;
 
+use crate::message::{MessageInbox, MessageOutbox};
 use crate::port::{InputPort, OutputPort};
 
 /// The result of a single [`Block::work`] call.
@@ -47,6 +48,12 @@ pub enum WorkStatus {
 /// scheduler. Each call should do a bounded amount of work — pop what is
 /// currently available on its inputs, process it, and push the result to
 /// its outputs — rather than blocking until more input arrives.
+///
+/// A block may also declare [`message`](crate::message) ports — a
+/// second channel, independent of the data flow above. The
+/// message-related methods below all default to "this block has none",
+/// so implementing them is entirely opt-in; see the [`crate::message`]
+/// module docs for how the two channels relate.
 pub trait Block: Any {
     /// A short, human-readable name for this block instance, used in
     /// diagnostics.
@@ -67,6 +74,38 @@ pub trait Block: Any {
     /// Performs one bounded unit of work. See the trait documentation
     /// for the expected behavior.
     fn work(&mut self) -> WorkStatus;
+
+    /// How many message inboxes this block declares. Default: 0 (no
+    /// message support).
+    fn num_message_inputs(&self) -> usize {
+        0
+    }
+
+    /// How many message outboxes this block declares. Default: 0.
+    fn num_message_outputs(&self) -> usize {
+        0
+    }
+
+    /// Returns the message inbox at `idx`. Panics if `idx >=
+    /// num_message_inputs()`; the default body is only ever reached when
+    /// `num_message_inputs()` is also left at its default of 0, so it is
+    /// unreachable in practice.
+    fn message_input(&self, idx: usize) -> &MessageInbox {
+        panic!("{}: no message input port {idx}", self.name())
+    }
+
+    /// Returns the message outbox at `idx`. Panics if `idx >=
+    /// num_message_outputs()`; see [`Block::message_input`].
+    fn message_output(&self, idx: usize) -> &MessageOutbox {
+        panic!("{}: no message output port {idx}", self.name())
+    }
+
+    /// Called once per [`crate::Flowgraph::run`] round, independently of
+    /// [`Block::work`], to let the block react to whatever is currently
+    /// waiting in its inboxes. The default does nothing — a block that
+    /// declares message inputs but doesn't override this silently
+    /// leaves them unread.
+    fn handle_messages(&mut self) {}
 
     /// Type-erased view of this block, used by [`crate::Flowgraph::get`]
     /// to recover a concrete block type after it has been added to a

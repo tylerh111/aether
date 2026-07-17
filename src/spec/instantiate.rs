@@ -5,10 +5,11 @@
 //! module docs for the visibility rules this implements.
 
 use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 
 use crate::Flowgraph;
 use crate::flowgraph::BlockId;
-use crate::variable::{DataType, Value, Variable};
+use crate::variable::{Access, DataType, Value, Variable};
 
 use super::error::LoadError;
 use super::loaded::LoadedFlowgraph;
@@ -138,6 +139,15 @@ fn build_frame<'a>(
                 id: namespaced(namespace, &var_spec.id),
                 message,
             })?;
+        // Validated for schema completeness even though nothing in the
+        // snapshot-resolution path below reads it yet -- see
+        // `VariableSpec::access`'s doc comment.
+        if let Some(access) = &var_spec.access {
+            Access::from_str(access).map_err(|message| LoadError::InvalidVariableAccess {
+                id: namespaced(namespace, &var_spec.id),
+                message,
+            })?;
+        }
         let variable = Variable {
             id: var_spec.id.clone(),
             value,
@@ -301,12 +311,30 @@ fn instantiate_body<'a>(
             }
             _ => {
                 let full_id = namespaced(namespace, &block_spec.id);
-                let block = build_block(block_spec, &full_id, env)?;
+                let message_capacity = block_spec
+                    .settings
+                    .message_buffer
+                    .or(scope.settings.message_buffer);
+                let block = build_block(block_spec, &full_id, env, message_capacity)?;
                 let handle = fg.add_boxed(block);
                 ids.insert(block_spec.id.clone(), handle);
                 flat_ids.insert(full_id, handle);
             }
         }
+    }
+
+    // Wire up this level's own message connections. Unlike `connections`
+    // below, these don't splice through entry/exit or scope_ref
+    // boundaries -- only concrete blocks declared directly in this scope
+    // instance (see `ScopeSpec::message_connections`'s doc comment).
+    for conn in &scope.message_connections {
+        let src = *ids
+            .get(&conn.from_block)
+            .ok_or_else(|| LoadError::UnknownBlockId(namespaced(namespace, &conn.from_block)))?;
+        let dst = *ids
+            .get(&conn.to_block)
+            .ok_or_else(|| LoadError::UnknownBlockId(namespaced(namespace, &conn.to_block)))?;
+        fg.connect_message(src, conn.from_port, dst, conn.to_port)?;
     }
 
     // Wire up this level's own connections, splicing entry/exit

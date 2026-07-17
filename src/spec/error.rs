@@ -44,6 +44,9 @@ pub enum LoadError {
     /// A variable's `value` wasn't a valid literal for its declared
     /// `type`.
     InvalidVariableValue { id: String, message: String },
+    /// A variable's `access` wasn't one of [`crate::variable::Access`]'s
+    /// specifiers.
+    InvalidVariableAccess { id: String, message: String },
     /// Two variables at the same nesting level used the same `id`.
     DuplicateVariableId(String),
     /// A block param referenced (`$name`) a variable not visible from
@@ -69,6 +72,9 @@ pub enum LoadError {
     /// entry connected directly to an exit, an out-of-range `scope_ref`
     /// port, or an unknown `variable_overrides` id).
     Scope { context: String, message: String },
+    /// A block that does its own I/O at construction time (e.g.
+    /// `tcp_line_source` connecting) failed to do so.
+    BlockIo { id: String, message: String },
 }
 
 impl fmt::Display for LoadError {
@@ -106,6 +112,9 @@ impl fmt::Display for LoadError {
             LoadError::InvalidVariableValue { id, message } => {
                 write!(f, "variable '{id}' has invalid value: {message}")
             }
+            LoadError::InvalidVariableAccess { id, message } => {
+                write!(f, "variable '{id}' has invalid access specifier: {message}")
+            }
             LoadError::DuplicateVariableId(id) => write!(f, "duplicate variable id '{id}'"),
             LoadError::UnknownVariable { id, param, name } => {
                 write!(
@@ -124,6 +133,7 @@ impl fmt::Display for LoadError {
                 "block '{id}' param '{param}' expects a {expected}, but variable '${name}' is a {found}"
             ),
             LoadError::Scope { context, message } => write!(f, "'{context}': {message}"),
+            LoadError::BlockIo { id, message } => write!(f, "block '{id}' failed: {message}"),
         }
     }
 }

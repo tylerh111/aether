@@ -876,3 +876,93 @@ fn out_of_range_scope_ref_port_is_reported() {
     let err = spec::from_json(&spec_str).unwrap_err();
     assert!(matches!(err, LoadError::Scope { .. }));
 }
+
+// --- Messages, variable access, and settings -------------------------
+
+#[test]
+fn message_connections_wire_a_threshold_alert_to_a_message_log() {
+    let spec_str = wrap(
+        r#"{
+            "id": "global",
+            "blocks": [
+                {"id":"src","type":"vector_source_f32","params":{"items_f32":[1.0,10.0,2.0]}},
+                {"id":"t","type":"threshold","params":{"threshold":"5.0"}},
+                {"id":"data","type":"vector_sink_f32"},
+                {"id":"log","type":"message_log"}
+            ],
+            "connections": [
+                {"from_block":"src","to_block":"t"},
+                {"from_block":"t","to_block":"data"}
+            ],
+            "message_connections": [
+                {"from_block":"t","to_block":"log"}
+            ]
+        }"#,
+    );
+    // Loading and running successfully (rather than failing to connect,
+    // or hanging) is the assertion: message_connections is a separate
+    // connection space from connections, and a message-only block
+    // (message_log) reporting WorkStatus::Done immediately still has to
+    // keep receiving messages every round without the scheduler
+    // stopping early.
+    let mut loaded = spec::from_json(&spec_str).unwrap();
+    loaded.run();
+    assert_eq!(
+        loaded.get::<VectorSink<f32>>("data").unwrap().data(),
+        &[1.0, 10.0, 2.0]
+    );
+}
+
+#[test]
+fn variable_access_specifier_is_validated() {
+    let spec_str = wrap(
+        r#"{
+            "id": "global",
+            "variables": [{ "id": "v", "type": "i32", "value": "1", "access": "not_a_specifier" }],
+            "blocks": [],
+            "connections": []
+        }"#,
+    );
+    let err = spec::from_json(&spec_str).unwrap_err();
+    assert!(matches!(err, LoadError::InvalidVariableAccess { .. }));
+}
+
+#[test]
+fn variable_access_specifier_defaults_to_safe_and_accepts_unsafe() {
+    // No `access` field at all, and an explicit "safe"/"unsafe" -- all
+    // three should load without error (access is validated but doesn't
+    // change how an ordinary $name param reference resolves).
+    for access_json in ["", r#", "access": "safe""#, r#", "access": "unsafe""#] {
+        let spec_str = wrap(&format!(
+            r#"{{
+                "id": "global",
+                "variables": [{{ "id": "v", "type": "f32", "value": "2.0"{access_json} }}],
+                "blocks": [{{"id":"s","type":"scale","params":{{"gain":"$v"}}}}],
+                "connections": []
+            }}"#
+        ));
+        spec::from_json(&spec_str).unwrap();
+    }
+}
+
+#[test]
+fn block_level_settings_overrides_scope_message_buffer() {
+    // Two message_log blocks in the same scope, one with its own
+    // settings.message_buffer overriding the scope-level default of 10.
+    // Both just need to load successfully -- the actual drop-oldest
+    // behavior itself is covered at the block level in
+    // tests/messages.rs; this only proves the spec plumbs `settings`
+    // from both BlockSpec and ScopeSpec through to construction.
+    let spec_str = wrap(
+        r#"{
+            "id": "global",
+            "settings": { "message_buffer": 10 },
+            "blocks": [
+                {"id":"log_default","type":"message_log"},
+                {"id":"log_override","type":"message_log","settings":{"message_buffer":1}}
+            ],
+            "connections": []
+        }"#,
+    );
+    spec::from_json(&spec_str).unwrap();
+}
