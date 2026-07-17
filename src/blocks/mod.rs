@@ -7,4 +7,4 @@ pub mod transform;
 
 pub use sink::{PrintSink, VectorSink};
 pub use source::{SignalSource, VectorSource};
-pub use transform::{Map, MovingAverage, Scale};
+pub use transform::{Add, Map, MovingAverage, Scale};

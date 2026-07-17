@@ -4,31 +4,31 @@ use std::any::Any;
 use std::f32::consts::TAU;
 
 use crate::block::{Block, WorkStatus};
-use crate::port::Port;
+use crate::port::{InputPort, OutputPort};
 
 /// Replays a fixed, in-memory sequence of items, one item per
 /// [`Block::work`] call, closing its output once exhausted.
 ///
 /// Mirrors GNU Radio's `blocks.vector_source`.
-pub struct VectorSource<T: 'static> {
+pub struct VectorSource<T: Clone + 'static> {
     name: String,
     items: std::vec::IntoIter<T>,
-    output: Port,
+    output: OutputPort,
 }
 
-impl<T: 'static> VectorSource<T> {
+impl<T: Clone + 'static> VectorSource<T> {
     /// Creates a source that will emit `items` in order, one per call to
     /// [`Block::work`].
     pub fn new(name: impl Into<String>, items: Vec<T>) -> Self {
         Self {
             name: name.into(),
             items: items.into_iter(),
-            output: Port::new::<T>(),
+            output: OutputPort::new::<T>(),
         }
     }
 }
 
-impl<T: 'static> Block for VectorSource<T> {
+impl<T: Clone + 'static> Block for VectorSource<T> {
     fn name(&self) -> &str {
         &self.name
     }
@@ -41,23 +41,16 @@ impl<T: 'static> Block for VectorSource<T> {
         1
     }
 
-    fn input(&self, idx: usize) -> &Port {
+    fn input(&self, idx: usize) -> &InputPort {
         panic!(
             "{}: no input port {idx} (source blocks have none)",
             self.name
         )
     }
 
-    fn output(&self, idx: usize) -> &Port {
+    fn output(&self, idx: usize) -> &OutputPort {
         assert_eq!(idx, 0, "{}: only has output port 0", self.name);
         &self.output
-    }
-
-    fn set_input(&mut self, idx: usize, _port: Port) {
-        panic!(
-            "{}: no input port {idx} (source blocks have none)",
-            self.name
-        )
     }
 
     fn work(&mut self) -> WorkStatus {
@@ -93,7 +86,7 @@ pub struct SignalSource {
     amplitude: f32,
     remaining: usize,
     sample_index: u64,
-    output: Port,
+    output: OutputPort,
 }
 
 impl SignalSource {
@@ -114,7 +107,7 @@ impl SignalSource {
             amplitude,
             remaining: num_samples,
             sample_index: 0,
-            output: Port::new::<f32>(),
+            output: OutputPort::new::<f32>(),
         }
     }
 }
@@ -132,23 +125,16 @@ impl Block for SignalSource {
         1
     }
 
-    fn input(&self, idx: usize) -> &Port {
+    fn input(&self, idx: usize) -> &InputPort {
         panic!(
             "{}: no input port {idx} (source blocks have none)",
             self.name
         )
     }
 
-    fn output(&self, idx: usize) -> &Port {
+    fn output(&self, idx: usize) -> &OutputPort {
         assert_eq!(idx, 0, "{}: only has output port 0", self.name);
         &self.output
-    }
-
-    fn set_input(&mut self, idx: usize, _port: Port) {
-        panic!(
-            "{}: no input port {idx} (source blocks have none)",
-            self.name
-        )
     }
 
     fn work(&mut self) -> WorkStatus {

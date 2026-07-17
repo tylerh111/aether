@@ -5,14 +5,14 @@ use std::fmt::Debug;
 use std::marker::PhantomData;
 
 use crate::block::{Block, WorkStatus};
-use crate::port::Port;
+use crate::port::{InputPort, OutputPort};
 
 /// Collects every item it receives into an in-memory `Vec`.
 ///
 /// Mirrors GNU Radio's `blocks.vector_sink_f`.
 pub struct VectorSink<T: 'static> {
     name: String,
-    input: Port,
+    input: InputPort,
     data: Vec<T>,
 }
 
@@ -21,7 +21,7 @@ impl<T: 'static> VectorSink<T> {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            input: Port::new::<T>(),
+            input: InputPort::new::<T>(),
             data: Vec::new(),
         }
     }
@@ -45,21 +45,16 @@ impl<T: 'static> Block for VectorSink<T> {
         0
     }
 
-    fn input(&self, idx: usize) -> &Port {
+    fn input(&self, idx: usize) -> &InputPort {
         assert_eq!(idx, 0, "{}: only has input port 0", self.name);
         &self.input
     }
 
-    fn output(&self, idx: usize) -> &Port {
+    fn output(&self, idx: usize) -> &OutputPort {
         panic!(
             "{}: no output port {idx} (sink blocks have none)",
             self.name
         )
-    }
-
-    fn set_input(&mut self, idx: usize, port: Port) {
-        assert_eq!(idx, 0, "{}: only has input port 0", self.name);
-        self.input = port;
     }
 
     fn work(&mut self) -> WorkStatus {
@@ -92,7 +87,7 @@ impl<T: 'static> Block for VectorSink<T> {
 /// flowgraph branch.
 pub struct PrintSink<T: Debug + 'static> {
     name: String,
-    input: Port,
+    input: InputPort,
     _marker: PhantomData<T>,
 }
 
@@ -101,7 +96,7 @@ impl<T: Debug + 'static> PrintSink<T> {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            input: Port::new::<T>(),
+            input: InputPort::new::<T>(),
             _marker: PhantomData,
         }
     }
@@ -120,21 +115,16 @@ impl<T: Debug + 'static> Block for PrintSink<T> {
         0
     }
 
-    fn input(&self, idx: usize) -> &Port {
+    fn input(&self, idx: usize) -> &InputPort {
         assert_eq!(idx, 0, "{}: only has input port 0", self.name);
         &self.input
     }
 
-    fn output(&self, idx: usize) -> &Port {
+    fn output(&self, idx: usize) -> &OutputPort {
         panic!(
             "{}: no output port {idx} (sink blocks have none)",
             self.name
         )
-    }
-
-    fn set_input(&mut self, idx: usize, port: Port) {
-        assert_eq!(idx, 0, "{}: only has input port 0", self.name);
-        self.input = port;
     }
 
     fn work(&mut self) -> WorkStatus {

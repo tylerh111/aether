@@ -17,7 +17,13 @@ had a tagged release yet, so everything sits under Unreleased.
 - Spec `variables` list; scalar block params can reference a variable with `$name`, with type-checked resolution and dedicated `LoadError` variants.
 - Spec `scopes`: reusable subgraphs instantiated with `scope_ref` blocks, with virtual `entry` / `exit` boundary blocks, per-instance variables, `variable_overrides`, and dotted-path lookup (`"stage.capture"`).
 - Example `scoped_pipeline`.
+- Output fan-out: one `OutputPort` may feed any number of `InputPort`s, each receiving a clone of every item.
+- `Add` transform, the first multi-input block.
+- Spec header fields (`version`, `name`, `description`, `author`, `license`) with a crate-version check (`LoadError::VersionMismatch`).
+- Nested scope definitions with lexical (outward-walking) variable and scope lookup, plus reserved `settings` and `flows` keys on every scope.
 
 ### Changed
 
 - New dependencies: `serde`, `serde_json`, `toml`, and `quick-xml`, used by the spec loader.
+- **Breaking:** `Port` is split into `InputPort` / `OutputPort`. `connect` now subscribes an input to an output instead of sharing a queue. `Map` now requires `Out: Clone`.
+- **Breaking:** the spec format puts everything under a single root `scope` (with `name` as an alias for `id`). Example specs are updated.
