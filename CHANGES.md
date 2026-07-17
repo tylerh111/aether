@@ -15,6 +15,8 @@ had a tagged release yet, so everything sits under Unreleased.
 - Example `from_spec` plus `signal_pipeline` specs in all three formats.
 - `variable` module: named `Variable`s with an explicit `DataType` (`i32`, `f32`, `bool`, `string`) and a typed `Value`.
 - Spec `variables` list; scalar block params can reference a variable with `$name`, with type-checked resolution and dedicated `LoadError` variants.
+- Spec `scopes`: reusable subgraphs instantiated with `scope_ref` blocks, with virtual `entry` / `exit` boundary blocks, per-instance variables, `variable_overrides`, and dotted-path lookup (`"stage.capture"`).
+- Example `scoped_pipeline`.
 
 ### Changed
 
