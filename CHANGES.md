@@ -27,3 +27,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - New dependencies: `serde`, `serde_json`, `toml`, and `quick-xml`, used by the spec loader.
 - **Breaking:** `Port` is split into `InputPort` / `OutputPort`. `connect` now subscribes an input to an output instead of sharing a queue. `Map` now requires `Out: Clone`.
 - **Breaking:** the spec format puts everything under a single root `scope` (with `name` as an alias for `id`). Example specs are updated.
+- Unit tests moved out of `src/` into the `tests/` integration suite (`flowgraph.rs`, `spec.rs`).
