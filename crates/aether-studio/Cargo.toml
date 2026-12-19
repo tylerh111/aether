@@ -3,6 +3,7 @@ name = "aether-studio"
 description = "Visual studio for building and running Aether flowgraph pipelines"
 version.workspace = true
 edition.workspace = true
+readme = "README.md"
 
 [[bin]]
 name = "aether-studio"

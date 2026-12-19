@@ -24,6 +24,12 @@ entirely from the catalog, so new blocks show up in it automatically.
 > Status: early development (`0.0.0`). The API and spec format may still
 > change in breaking ways. See [CHANGES.md](CHANGES.md).
 
+**Documentation:** [docs/](docs/README.md) has guides to the
+[core concepts](docs/aether/concepts.md), [spec files](docs/aether/spec-format.md),
+[blocks](docs/aether/blocks.md), [writing blocks](docs/aether/custom-blocks.md),
+[file formats](docs/aether/file-formats.md), and the
+[studio](docs/studio/user-guide.md).
+
 ## Features
 
 | Area | Feature | Details |
@@ -61,18 +67,14 @@ entirely from the catalog, so new blocks show up in it automatically.
 
 ### Spec block kinds
 
-The catalog is the authoritative list (`cargo run -p aether-studio -- --catalog`
-prints it as JSON). It currently contains:
-
-- **Sources:** `vector_source_i32`, `vector_source_f32`, `signal_source`,
-  `tcp_line_source`, and `csv_file_source_*`, `binary_file_source_*`,
-  `dat_file_source_*` for `i32` and `f32`
-- **Transforms:** `scale`, `moving_average`, `add`, `subtract`,
-  `multiply`, `divide`, `max`, `min`, `threshold`
-- **Sinks:** `vector_sink_i32`, `vector_sink_f32`, `print_sink_i32`,
-  `print_sink_f32`, `message_log`, and `csv_file_sink_*`,
-  `binary_file_sink_*`, `dat_file_sink_*` for `i32` and `f32`
-- **Structural:** `entry`, `exit`, `scope_ref`
+The [Block reference](docs/aether/blocks.md) lists every kind with its
+params and ports. It is generated from the catalog and checked by the
+tests, so it is always current. `cargo run -p aether-studio -- --catalog`
+prints the same information as JSON. There are sources (vectors, sine
+tones, TCP lines, and CSV/binary/`.dat` files), transforms (scale, moving
+average, the two-input arithmetic operators, and threshold), sinks
+(vectors, printing, message log, and files), and the structural kinds
+`entry`, `exit`, and `scope_ref`.
 
 ### Adding a block kind
 
@@ -92,7 +94,8 @@ That one entry is all it takes:
 - **`aether-studio`** lists it in the palette, draws its ports, generates its param editor, and checks it. There is no GUI code to change.
 - **`crates/aether/tests/catalog.rs`** builds it and fails if the declared ports or params don't match what the block actually does.
 
-Override `Block::report` too if the GUI should show something after a run.
+Override `Block::report` too if the studio should show something after a run. See
+[Writing blocks](docs/aether/custom-blocks.md) for the whole process.
 
 ## Quick start
 
@@ -167,7 +170,7 @@ cargo run -p aether-studio -- crates/aether/examples/specs/scoped_pipeline.json
 cargo run -p aether-studio -- --catalog                   # print the block catalog as JSON
 ```
 
-- **Build:** drag blocks from the palette or right-click the canvas, then
+- **Build:** click a block in the palette or right-click the canvas, then
   drag between ports to connect them. Data ports are circles colored by
   type, and message ports are orange diamonds. Mismatched types are refused.
 - **Edit:** the inspector generates a field for every param from the catalog,
@@ -185,6 +188,8 @@ cargo run -p aether-studio -- --catalog                   # print the block cata
   `name.layout.json`, which keeps the spec itself clean.
 - **Shortcuts:** Ctrl+Z/Ctrl+Shift+Z undo/redo, Ctrl+D duplicate, Del delete,
   Ctrl+S/Ctrl+O/Ctrl+N, F5 run.
+
+See the [studio user guide](docs/studio/user-guide.md) for details.
 
 ## Examples
 
@@ -231,6 +236,7 @@ new folder in `crates/`; the `crates/*` glob picks it up.
 cargo test                       # core: unit, integration, and doc tests
 cargo test -p aether-studio      # editor model and simulated-mouse canvas tests
 cargo test -p aether-studio --test screenshots -- --ignored   # render PNGs (needs a GPU)
+AETHER_BLESS=1 cargo test --test docs   # regenerate docs/aether/blocks.md after changing the catalog
 cargo fmt --all --check
 cargo clippy --workspace --all-targets
 cargo doc --open

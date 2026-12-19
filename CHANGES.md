@@ -46,6 +46,8 @@ had a tagged release yet, so everything sits under Unreleased.
 - `aether-studio`, an optional visual pipeline editor (egui) in its own add-on crate (`crates/aether-studio/`). It has no per-block code: the palette, node ports and type colors, inspector param editors, `$variable` pickers, and static checks all come from `aether::catalog`, so new block kinds appear automatically. It can open and save JSON/TOML/XML specs (node positions go in a `*.layout.json` sidecar), edit nested scopes, variables, and message connections, undo and redo, check without building, and run on a background thread with the real loader, drawing each block's `report` (summary and sparkline) on its node.
 - GUI interaction tests (`crates/aether-studio/tests/canvas.rs`): simulated mouse drags connect ports (and reject mismatched types), move nodes, undo, clear the selection, and add blocks from the catalog-built right-click menu, with no GPU needed.
 - README sections on the block catalog (including how to add a block kind) and the visual editor, with a screenshot (`docs/studio.png`). The roadmap is updated.
+- Guides in `docs/`: core concepts, spec files, a block reference, writing blocks, and file formats for `aether`; a user guide and an architecture overview for `aether-studio`. Each crate has a short README pointing to them.
+- `tests/docs.rs` keeps the guides correct: `docs/aether/blocks.md` is generated from the catalog and must match it (regenerate with `AETHER_BLESS=1 cargo test --test docs`), and every complete spec example in the docs and README must load and run. The Rust examples in the guides run as doctests.
 
 ### Changed
 
@@ -64,3 +66,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - Reorganized into a virtual workspace: the core library moved to `crates/aether/` (with its tests and examples), and the GUI moved to `crates/aether-studio/`, renamed from `aether-gui` (package, binary, and `aether_studio` lib). `aether` is the only required crate; every other crate under `crates/` is an optional first-party add-on, picked up by the `crates/*` glob and kept out of the default build by `default-members`. Shared version, edition, and common dependencies live in `[workspace.package]` / `[workspace.dependencies]`.
 - Examples locate their spec and data files through `CARGO_MANIFEST_DIR`, so `cargo run --example …` works from any directory.
 - `cargo doc` builds without warnings: the docs for `ThreadedSource`, `OutputPort`, and `MessageOutbox` no longer link to private items.
+- The README links the guides, points to the generated block reference instead of a hand-kept list, and says palette blocks are added by clicking (not dragging).

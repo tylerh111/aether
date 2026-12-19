@@ -65,3 +65,17 @@ pub mod variable;
 pub use block::{Block, BlockReport, WorkStatus};
 pub use flowgraph::{BlockId, ConnectError, Flowgraph};
 pub use port::{InputPort, OutputPort};
+
+/// The Rust examples in the guides under `docs/aether/`, compiled and
+/// run as doctests so the guides can't drift from the code.
+#[cfg(doctest)]
+mod guide_doctests {
+    #[doc = include_str!("../../../docs/aether/concepts.md")]
+    struct Concepts;
+    #[doc = include_str!("../../../docs/aether/spec-format.md")]
+    struct SpecFormat;
+    #[doc = include_str!("../../../docs/aether/custom-blocks.md")]
+    struct CustomBlocks;
+    #[doc = include_str!("../../../docs/aether/file-formats.md")]
+    struct FileFormats;
+}
