@@ -1,0 +1,18 @@
+[package]
+name = "aether-c"
+description = "C bindings for the Aether dataflow library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "README.md"
+publish = false
+
+# Builds libaether_c.so / .dylib / .dll and libaether_c.a. The API is
+# declared in include/aether.h.
+[lib]
+name = "aether_c"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+aether.workspace = true
+serde_json.workspace = true

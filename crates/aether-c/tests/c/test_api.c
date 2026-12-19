@@ -1,0 +1,386 @@
+/*
+ * Tests for the Aether C API. Compiled and run by `cargo test -p aether-c`.
+ * Every function declared in aether.h is called at least once.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "aether.h"
+
+static int failures = 0;
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            fprintf(stderr, "%s:%d: CHECK(%s) failed (last error: %s)\n",    \
+                    __FILE__, __LINE__, #cond,                               \
+                    aether_last_error() ? aether_last_error() : "none");     \
+            failures++;                                                      \
+        }                                                                    \
+    } while (0)
+
+#define OK(call) CHECK((call) == 0)
+
+static int error_contains(const char *needle) {
+    const char *e = aether_last_error();
+    return e && strstr(e, needle) != NULL;
+}
+
+static const AetherType F32[] = {AETHER_F32};
+static const AetherType STRING[] = {AETHER_STRING};
+
+/* ---- A C transform: doubles f32 samples -------------------------------- */
+
+static AetherWorkStatus double_work(void *user, AetherPorts *ports) {
+    (void)user;
+    float x;
+    int did = 0;
+    while (aether_ports_pop_f32(ports, 0, &x) == 1) {
+        aether_ports_push_f32(ports, 0, 2 * x);
+        did = 1;
+    }
+    if (aether_ports_inputs_done(ports)) {
+        CHECK(aether_ports_close(ports, 1) == -1); /* only output 0 exists */
+        OK(aether_ports_close(ports, 0));
+        return AETHER_WORK_DONE;
+    }
+    return did ? AETHER_WORK_OK : AETHER_WORK_IDLE;
+}
+
+static void test_catalog_and_c_blocks(void) {
+    CHECK(strcmp(aether_version(), "0.0.0") == 0);
+    char *catalog = aether_catalog_json();
+    CHECK(catalog && strstr(catalog, "\"kind\": \"scale\""));
+    aether_string_free(catalog);
+    aether_string_free(NULL);
+
+    AetherFlowgraph *fg = aether_flowgraph_new();
+    OK(aether_flowgraph_add(fg, "vector_source_f32", "src", "{\"items_f32\": [1, 2, 3]}", 0));
+    AetherBlockDef def = {
+        .name = "double", .inputs = F32, .num_inputs = 1,
+        .outputs = F32, .num_outputs = 1, .work = double_work,
+    };
+    OK(aether_flowgraph_add_block(fg, &def));
+    OK(aether_flowgraph_add(fg, "scale", "half", "{\"gain\": 0.5}", 0));
+    OK(aether_flowgraph_add(fg, "vector_sink_f32", "dst", NULL, 0));
+    OK(aether_flowgraph_connect(fg, "src", 0, "double", 0));
+    OK(aether_flowgraph_connect(fg, "double", 0, "half", 0));
+    OK(aether_flowgraph_connect(fg, "half", 0, "dst", 0));
+    OK(aether_flowgraph_run(fg));
+
+    CHECK(aether_flowgraph_num_blocks(fg) == 4);
+    CHECK(strcmp(aether_flowgraph_block_name(fg, 1), "double") == 0);
+    CHECK(aether_flowgraph_block_name(fg, 9) == NULL);
+    CHECK(aether_flowgraph_has_block(fg, "dst") == 1);
+    CHECK(aether_flowgraph_has_block(fg, "nope") == 0);
+
+    AetherReport *r = aether_flowgraph_report(fg, "dst");
+    CHECK(r != NULL);
+    size_t n = 0;
+    const double *series = aether_report_series(r, &n);
+    CHECK(strcmp(aether_report_summary(r), "3 items") == 0);
+    CHECK(n == 3 && series[0] == 1.0 && series[2] == 3.0);
+    aether_report_free(r);
+    CHECK(aether_flowgraph_report(fg, "half") == NULL); /* reports nothing */
+    aether_flowgraph_free(fg);
+    aether_flowgraph_free(NULL);
+}
+
+static void test_errors(void) {
+    AetherFlowgraph *fg = aether_flowgraph_new();
+    CHECK(aether_flowgraph_add(fg, "nope", "x", NULL, 0) == -1);
+    CHECK(error_contains("unknown type 'nope'"));
+    CHECK(aether_flowgraph_add(fg, "scale", "x", "{\"gian\": 1}", 0) == -1);
+    CHECK(error_contains("unknown param 'gian'"));
+    CHECK(aether_flowgraph_add(fg, "scale", "x", "[1]", 0) == -1);
+    CHECK(error_contains("not a JSON object"));
+    CHECK(aether_flowgraph_add(fg, "scale", NULL, NULL, 0) == -1);
+    CHECK(error_contains("name is NULL"));
+
+    OK(aether_flowgraph_add(fg, "vector_source_i32", "ints", "{\"items_i32\": \"1, 2\"}", 0));
+    OK(aether_flowgraph_add(fg, "vector_sink_f32", "floats", NULL, 0));
+    CHECK(aether_flowgraph_add(fg, "vector_sink_f32", "floats", NULL, 0) == -1);
+    CHECK(error_contains("already exists"));
+    CHECK(aether_flowgraph_connect(fg, "ints", 0, "floats", 0) == -1);
+    CHECK(error_contains("type mismatch"));
+    CHECK(aether_flowgraph_connect(fg, "ints", 3, "floats", 0) == -1);
+    CHECK(error_contains("no output 3"));
+    CHECK(aether_flowgraph_connect(fg, "ghost", 0, "floats", 0) == -1);
+    CHECK(error_contains("no block named 'ghost'"));
+    CHECK(aether_flowgraph_connect_message(fg, "ints", 0, "floats", 0) == -1);
+    CHECK(error_contains("no message output 0"));
+
+    AetherType bad[] = {(AetherType)42};
+    AetherBlockDef def = {.name = "bad", .inputs = bad, .num_inputs = 1, .work = double_work};
+    CHECK(aether_flowgraph_add_block(fg, &def) == -1);
+    CHECK(error_contains("42 is not an AetherType"));
+    AetherBlockDef nowork = {.name = "nowork"};
+    CHECK(aether_flowgraph_add_block(fg, &nowork) == -1);
+    CHECK(error_contains("no work callback"));
+    CHECK(aether_flowgraph_run(NULL) == -1);
+    CHECK(error_contains("fg is NULL"));
+    aether_flowgraph_free(fg);
+}
+
+/* ---- A failing block --------------------------------------------------- */
+
+static AetherWorkStatus fail_work(void *user, AetherPorts *ports) {
+    (void)user;
+    aether_ports_set_error(ports, "sensor unplugged");
+    return AETHER_WORK_ERROR;
+}
+
+static void test_block_failure(void) {
+    AetherFlowgraph *fg = aether_flowgraph_new();
+    AetherBlockDef def = {.name = "flaky", .outputs = F32, .num_outputs = 1, .work = fail_work};
+    OK(aether_flowgraph_add_block(fg, &def));
+    OK(aether_flowgraph_add(fg, "vector_sink_f32", "dst", NULL, 0));
+    OK(aether_flowgraph_connect(fg, "flaky", 0, "dst", 0));
+    CHECK(aether_flowgraph_run(fg) == -1);
+    CHECK(error_contains("block 'flaky' failed in work: sensor unplugged"));
+    /* The failed block closed its output, so the sink still finished. */
+    AetherReport *r = aether_flowgraph_report(fg, "dst");
+    CHECK(r && strcmp(aether_report_summary(r), "0 items") == 0);
+    aether_report_free(r);
+    aether_flowgraph_free(fg);
+}
+
+/* ---- Every item type round-trips through C ----------------------------- */
+
+typedef struct {
+    int sent;
+    int received;
+    int destroyed;
+} Counters;
+
+static AetherWorkStatus all_types_source(void *user, AetherPorts *ports) {
+    Counters *c = user;
+    const uint8_t bytes[] = {0, 255, 7};
+    CHECK(aether_ports_num_outputs(ports) == 6);
+    OK(aether_ports_push_f32(ports, 0, 1.5f));
+    OK(aether_ports_push_i32(ports, 1, -7));
+    OK(aether_ports_push_f64(ports, 2, 0.1));
+    OK(aether_ports_push_bool(ports, 3, true));
+    OK(aether_ports_push_string(ports, 4, "h\xc3\xa9llo"));
+    OK(aether_ports_push_bytes(ports, 5, bytes, sizeof bytes));
+    CHECK(aether_ports_push_i32(ports, 0, 1) == -1); /* port 0 is f32 */
+    CHECK(error_contains("output 0 carries f32, not i32"));
+    CHECK(aether_ports_push_f32(ports, 9, 1) == -1);
+    CHECK(error_contains("no output 9"));
+    c->sent++;
+    OK(aether_ports_close_all(ports));
+    return AETHER_WORK_DONE;
+}
+
+static AetherWorkStatus all_types_sink(void *user, AetherPorts *ports) {
+    Counters *c = user;
+    float f; int32_t i; double d; bool b; char *s; uint8_t *bytes; size_t len;
+    CHECK(aether_ports_num_inputs(ports) == 6);
+    if (aether_ports_input_len(ports, 0) == 0) {
+        return aether_ports_inputs_done(ports) ? AETHER_WORK_DONE : AETHER_WORK_IDLE;
+    }
+    CHECK(aether_ports_pop_f32(ports, 0, &f) == 1 && f == 1.5f);
+    CHECK(aether_ports_pop_f32(ports, 0, &f) == 0); /* now empty */
+    CHECK(aether_ports_pop_i32(ports, 1, &i) == 1 && i == -7);
+    CHECK(aether_ports_pop_f64(ports, 2, &d) == 1 && d == 0.1);
+    CHECK(aether_ports_pop_bool(ports, 3, &b) == 1 && b);
+    CHECK(aether_ports_pop_string(ports, 4, &s) == 1 && strcmp(s, "h\xc3\xa9llo") == 0);
+    aether_string_free(s);
+    CHECK(aether_ports_pop_bytes(ports, 5, &bytes, &len) == 1 && len == 3 && bytes[1] == 255);
+    aether_bytes_free(bytes, len);
+    CHECK(aether_ports_pop_i32(ports, 0, &i) == -1);
+    CHECK(error_contains("input 0 carries f32, not i32"));
+    CHECK(aether_ports_is_closed(ports, 0) == 1);
+    CHECK(aether_ports_is_closed(ports, 8) == -1);
+    c->received++;
+    return AETHER_WORK_OK;
+}
+
+static void destroy_counter(void *user) { ((Counters *)user)->destroyed++; }
+
+static void test_all_types(void) {
+    const AetherType types[] = {AETHER_F32, AETHER_I32, AETHER_F64,
+                                AETHER_BOOL, AETHER_STRING, AETHER_BYTES};
+    Counters c = {0, 0, 0};
+    AetherFlowgraph *fg = aether_flowgraph_new();
+    AetherBlockDef src = {.name = "src", .outputs = types, .num_outputs = 6,
+                          .user_data = &c, .work = all_types_source, .destroy = destroy_counter};
+    AetherBlockDef dst = {.name = "dst", .inputs = types, .num_inputs = 6,
+                          .user_data = &c, .work = all_types_sink, .destroy = destroy_counter};
+    OK(aether_flowgraph_add_block(fg, &src));
+    OK(aether_flowgraph_add_block(fg, &dst));
+    for (size_t p = 0; p < 6; p++) OK(aether_flowgraph_connect(fg, "src", p, "dst", p));
+    OK(aether_flowgraph_run(fg));
+    CHECK(c.sent == 1 && c.received == 1);
+    CHECK(c.destroyed == 0);
+    aether_flowgraph_free(fg);
+    CHECK(c.destroyed == 2);
+}
+
+/* ---- Messages between C and Rust blocks -------------------------------- */
+
+typedef struct {
+    int alerts;
+    char last[128];
+} Alerts;
+
+static AetherWorkStatus done_work(void *user, AetherPorts *ports) {
+    (void)user; (void)ports;
+    return AETHER_WORK_DONE;
+}
+
+static int alerts_handle(void *user, AetherPorts *ports) {
+    Alerts *a = user;
+    char *m;
+    CHECK(aether_ports_num_message_inputs(ports) == 1);
+    while (aether_ports_recv_string(ports, 0, &m) == 1) {
+        a->alerts++;
+        snprintf(a->last, sizeof a->last, "%s", m);
+        aether_string_free(m);
+    }
+    return 0;
+}
+
+static int alerts_report(void *user, AetherReport *report) {
+    Alerts *a = user;
+    OK(aether_report_set_summary(report, "counted"));
+    OK(aether_report_push(report, a->alerts));
+    return 1;
+}
+
+static AetherWorkStatus announce_work(void *user, AetherPorts *ports) {
+    (void)user;
+    CHECK(aether_ports_num_message_outputs(ports) == 1);
+    OK(aether_ports_send_string(ports, 0, "hello from C"));
+    return AETHER_WORK_DONE;
+}
+
+static void test_messages(void) {
+    AetherFlowgraph *fg = aether_flowgraph_new();
+    OK(aether_flowgraph_add(fg, "signal_source", "tone",
+                            "{\"frequency_hz\": 5.0, \"sample_rate_hz\": 100.0,"
+                            " \"amplitude\": 1.0, \"num_samples\": 20}", 0));
+    OK(aether_flowgraph_add(fg, "threshold", "watch", "{\"threshold\": 0.9}", 0));
+    Alerts a = {0, ""};
+    AetherBlockDef alerts = {.name = "alerts", .message_inputs = STRING, .num_message_inputs = 1,
+                             .user_data = &a, .work = done_work,
+                             .handle_messages = alerts_handle, .report = alerts_report};
+    OK(aether_flowgraph_add_block(fg, &alerts));
+    AetherBlockDef announce = {.name = "announce", .message_outputs = STRING,
+                               .num_message_outputs = 1, .work = announce_work};
+    OK(aether_flowgraph_add_block(fg, &announce));
+    OK(aether_flowgraph_add(fg, "message_log", "log", NULL, 0));
+    OK(aether_flowgraph_connect(fg, "tone", 0, "watch", 0));
+    OK(aether_flowgraph_connect_message(fg, "watch", 0, "alerts", 0));
+    OK(aether_flowgraph_connect_message(fg, "announce", 0, "log", 0));
+    OK(aether_flowgraph_run(fg));
+    CHECK(a.alerts > 0 && strstr(a.last, "exceeded threshold"));
+
+    AetherReport *r = aether_flowgraph_report(fg, "alerts");
+    size_t n;
+    CHECK(r && strcmp(aether_report_summary(r), "counted") == 0);
+    CHECK(aether_report_series(r, &n)[0] == a.alerts && n == 1);
+    aether_report_free(r);
+    r = aether_flowgraph_report(fg, "log");
+    CHECK(r && strcmp(aether_report_summary(r), "1 message, last: hello from C") == 0);
+    aether_report_free(r);
+    aether_flowgraph_free(fg);
+}
+
+static AetherWorkStatus burst_work(void *user, AetherPorts *ports) {
+    (void)user;
+    for (int i = 0; i < 5; i++) {
+        OK(aether_ports_send_i32(ports, 0, i));
+        OK(aether_ports_send_f32(ports, 1, (float)i));
+        OK(aether_ports_send_f64(ports, 2, i));
+        OK(aether_ports_send_bool(ports, 3, i % 2));
+        OK(aether_ports_send_bytes(ports, 4, (const uint8_t *)"ab", 2));
+    }
+    return AETHER_WORK_DONE;
+}
+
+static int keep_handle(void *user, AetherPorts *ports) {
+    int *seen = user;
+    int32_t i; float f; double d; bool b; uint8_t *data; size_t len;
+    while (aether_ports_recv_i32(ports, 0, &i) == 1) *seen = *seen * 10 + i;
+    while (aether_ports_recv_f32(ports, 1, &f) == 1) {}
+    while (aether_ports_recv_f64(ports, 2, &d) == 1) {}
+    while (aether_ports_recv_bool(ports, 3, &b) == 1) {}
+    while (aether_ports_recv_bytes(ports, 4, &data, &len) == 1) aether_bytes_free(data, len);
+    return 0;
+}
+
+static void test_message_buffer(void) {
+    const AetherType types[] = {AETHER_I32, AETHER_F32, AETHER_F64, AETHER_BOOL, AETHER_BYTES};
+    int seen = 0;
+    AetherFlowgraph *fg = aether_flowgraph_new();
+    AetherBlockDef burst = {.name = "burst", .message_outputs = types,
+                            .num_message_outputs = 5, .work = burst_work};
+    AetherBlockDef keep = {.name = "keep", .message_inputs = types, .num_message_inputs = 5,
+                           .message_buffer = 2, .user_data = &seen,
+                           .work = done_work, .handle_messages = keep_handle};
+    OK(aether_flowgraph_add_block(fg, &burst));
+    OK(aether_flowgraph_add_block(fg, &keep));
+    for (size_t p = 0; p < 5; p++) OK(aether_flowgraph_connect_message(fg, "burst", p, "keep", p));
+    OK(aether_flowgraph_run(fg));
+    CHECK(seen == 34); /* only the last two messages, 3 and 4, were kept */
+    aether_flowgraph_free(fg);
+}
+
+/* ---- Specs ------------------------------------------------------------- */
+
+static void test_specs(const char *specs_dir) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/scoped_pipeline.json", specs_dir);
+    AetherFlowgraph *fg = aether_flowgraph_from_spec_file(path);
+    CHECK(fg != NULL);
+    CHECK(aether_flowgraph_has_block(fg, "stage2.mul") == 1);
+    /* Extend the loaded spec with a C block. */
+    AetherBlockDef def = {.name = "double", .inputs = F32, .num_inputs = 1,
+                          .outputs = F32, .num_outputs = 1, .work = double_work};
+    OK(aether_flowgraph_add_block(fg, &def));
+    OK(aether_flowgraph_add(fg, "vector_sink_f32", "tap", NULL, 0));
+    OK(aether_flowgraph_connect(fg, "stage2.mul", 0, "double", 0));
+    OK(aether_flowgraph_connect(fg, "double", 0, "tap", 0));
+    OK(aether_flowgraph_run(fg));
+    AetherReport *r = aether_flowgraph_report(fg, "tap");
+    size_t n;
+    const double *s = aether_report_series(r, &n);
+    CHECK(n == 3 && s[0] == 40.0 && s[2] == 120.0);
+    aether_report_free(r);
+    aether_flowgraph_free(fg);
+
+    const char *text = "{\"version\": \"0.0.0\", \"name\": \"t\", \"scope\": {\"id\": \"global\","
+                       " \"blocks\": [{\"id\": \"src\", \"type\": \"vector_source_i32\","
+                       " \"params\": {\"items_i32\": [1]}}]}}";
+    fg = aether_flowgraph_from_spec(text, "json");
+    CHECK(fg && aether_flowgraph_num_blocks(fg) == 1);
+    aether_flowgraph_free(fg);
+    CHECK(aether_flowgraph_from_spec(text, "yaml") == NULL);
+    CHECK(error_contains("unknown spec format 'yaml'"));
+    CHECK(aether_flowgraph_from_spec("{}", "json") == NULL);
+    CHECK(error_contains("failed to parse"));
+    CHECK(aether_flowgraph_from_spec_file("/nonexistent.json") == NULL);
+    CHECK(aether_last_error() != NULL);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s SPECS_DIR\n", argv[0]);
+        return 2;
+    }
+    test_catalog_and_c_blocks();
+    test_errors();
+    test_block_failure();
+    test_all_types();
+    test_messages();
+    test_message_buffer();
+    test_specs(argv[1]);
+    if (failures) {
+        fprintf(stderr, "%d check(s) failed\n", failures);
+        return 1;
+    }
+    printf("all C API checks passed\n");
+    return 0;
+}

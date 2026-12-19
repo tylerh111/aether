@@ -1,0 +1,293 @@
+/*
+ * aether.h: the C API of the Aether dataflow library.
+ *
+ * Build pipelines from Aether's built-in blocks (by catalog kind name),
+ * implement blocks in C, load spec files, and run them.
+ *
+ * Link against libaether_c (shared or static), built with
+ *     cargo build -p aether-c --release
+ *
+ * Conventions
+ * -----------
+ * - Functions returning int return 0 on success and -1 on error, except
+ *   where noted (the pop and recv functions return 1 / 0 / -1). Functions
+ *   returning a pointer return NULL on error. After an error,
+ *   aether_last_error() describes it.
+ * - Strings are NUL-terminated UTF-8. Strings and buffers the library
+ *   allocates for you are freed with aether_string_free / aether_bytes_free.
+ * - A flowgraph and everything it hands out belong to one thread at a time.
+ *   Different flowgraphs may be used on different threads.
+ * - Port indices start at 0.
+ *
+ * See docs/c/guide.md in the repository for a walkthrough.
+ */
+#ifndef AETHER_H
+#define AETHER_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ------------------------------------------------------------------------ */
+/* Types                                                                    */
+/* ------------------------------------------------------------------------ */
+
+/** A flowgraph: blocks, the connections between them, and a scheduler. */
+typedef struct AetherFlowgraph AetherFlowgraph;
+
+/** The ports of one C block, passed to its callbacks. Only valid during the
+ *  callback it was passed to. */
+typedef struct AetherPorts AetherPorts;
+
+/** What a block reports about itself after a run. */
+typedef struct AetherReport AetherReport;
+
+/** Item types a port can carry. They match the Rust types f32, i32, f64,
+ *  bool, String, and Vec<u8>, so C ports connect to built-in blocks. */
+typedef enum AetherType {
+    AETHER_F32 = 0,    /* float */
+    AETHER_I32 = 1,    /* int32_t */
+    AETHER_F64 = 2,    /* double */
+    AETHER_BOOL = 3,   /* bool */
+    AETHER_STRING = 4, /* UTF-8 text */
+    AETHER_BYTES = 5   /* arbitrary bytes */
+} AetherType;
+
+/** What a block's work callback returns. */
+typedef enum AetherWorkStatus {
+    /** Consumed or produced something, and may have more to do. */
+    AETHER_WORK_OK = 0,
+    /** Nothing to do right now (for example, an open but empty input). */
+    AETHER_WORK_IDLE = 1,
+    /** Finished for good. work won't be called again. Close the outputs
+     *  first (aether_ports_close_all). */
+    AETHER_WORK_DONE = 2,
+    /** Failed. The block stops, its outputs are closed, and
+     *  aether_flowgraph_run returns -1. Describe the failure first with
+     *  aether_ports_set_error. */
+    AETHER_WORK_ERROR = -1
+} AetherWorkStatus;
+
+/** Describes a block implemented in C, for aether_flowgraph_add_block.
+ *  The library copies everything it needs; the struct and its arrays may
+ *  be freed after the call. */
+typedef struct AetherBlockDef {
+    /** Unique name in the flowgraph. Required. */
+    const char *name;
+
+    /** Port types. Each array may be NULL when its count is 0. */
+    const AetherType *inputs;
+    size_t num_inputs;
+    const AetherType *outputs;
+    size_t num_outputs;
+    const AetherType *message_inputs;
+    size_t num_message_inputs;
+    const AetherType *message_outputs;
+    size_t num_message_outputs;
+
+    /** Most messages each message input holds before dropping the oldest.
+     *  0 means unbounded. */
+    size_t message_buffer;
+
+    /** Passed to every callback. Owned by you (see destroy). */
+    void *user_data;
+
+    /** Required. Called repeatedly by the scheduler. Do a bounded amount of
+     *  work: pop what is waiting, push results, and return. Never block. */
+    AetherWorkStatus (*work)(void *user_data, AetherPorts *ports);
+
+    /** Optional. Called once per scheduler round to read message inputs.
+     *  Return 0, or -1 to fail the block (see AETHER_WORK_ERROR). If NULL,
+     *  incoming messages are discarded. */
+    int (*handle_messages)(void *user_data, AetherPorts *ports);
+
+    /** Optional. Fill in report (aether_report_set_summary,
+     *  aether_report_push) and return 1, or return 0 to report nothing. */
+    int (*report)(void *user_data, AetherReport *report);
+
+    /** Optional. Called once when the flowgraph is freed, to release
+     *  user_data. */
+    void (*destroy)(void *user_data);
+} AetherBlockDef;
+
+/* ------------------------------------------------------------------------ */
+/* Library                                                                  */
+/* ------------------------------------------------------------------------ */
+
+/** The Aether version, such as "0.0.0". Spec files must declare it. Static;
+ *  don't free. */
+const char *aether_version(void);
+
+/** A description of the most recent error on this thread, or NULL if there
+ *  hasn't been one. Valid until the next failing call on this thread. */
+const char *aether_last_error(void);
+
+/** The block catalog as JSON: every built-in kind, its params, and its
+ *  ports. Free with aether_string_free. */
+char *aether_catalog_json(void);
+
+/** Frees a string the library allocated. NULL is ignored. */
+void aether_string_free(char *s);
+
+/** Frees a buffer the library allocated, given its length. NULL is
+ *  ignored. */
+void aether_bytes_free(uint8_t *data, size_t len);
+
+/* ------------------------------------------------------------------------ */
+/* Flowgraphs                                                               */
+/* ------------------------------------------------------------------------ */
+
+/** A new, empty flowgraph. Free with aether_flowgraph_free. */
+AetherFlowgraph *aether_flowgraph_new(void);
+
+/** Builds a flowgraph from spec text. format is "json", "toml", or "xml".
+ *  More blocks can be added afterwards. NULL on error. */
+AetherFlowgraph *aether_flowgraph_from_spec(const char *text, const char *format);
+
+/** Builds a flowgraph from a .json, .toml, or .xml spec file. NULL on
+ *  error. */
+AetherFlowgraph *aether_flowgraph_from_spec_file(const char *path);
+
+/** Frees a flowgraph, its blocks, and their reports' strings. Calls each C
+ *  block's destroy callback. NULL is ignored. */
+void aether_flowgraph_free(AetherFlowgraph *fg);
+
+/** Adds a built-in block of catalog kind `kind` (such as "scale") called
+ *  `name`. params_json is a JSON object of its params, such as
+ *  "{\"gain\": 0.5}", or NULL for none. message_buffer caps its message
+ *  inputs (0 = unbounded). */
+int aether_flowgraph_add(AetherFlowgraph *fg, const char *kind, const char *name,
+                         const char *params_json, size_t message_buffer);
+
+/** Adds a block implemented in C, described by def (copied). If this
+ *  fails, destroy is not called: user_data is still yours to free. Once
+ *  added, the flowgraph calls destroy when it is freed. */
+int aether_flowgraph_add_block(AetherFlowgraph *fg, const AetherBlockDef *def);
+
+/** Connects data output src_port of block src to input dst_port of block
+ *  dst. Fails if the item types differ. */
+int aether_flowgraph_connect(AetherFlowgraph *fg, const char *src, size_t src_port,
+                             const char *dst, size_t dst_port);
+
+/** Connects message output src_port of src to message input dst_port of
+ *  dst. */
+int aether_flowgraph_connect_message(AetherFlowgraph *fg, const char *src, size_t src_port,
+                                     const char *dst, size_t dst_port);
+
+/** Runs every block until the flowgraph settles. Returns -1 if a C block
+ *  failed (the rest of the graph still finishes). */
+int aether_flowgraph_run(AetherFlowgraph *fg);
+
+/** How many blocks the flowgraph has. */
+size_t aether_flowgraph_num_blocks(const AetherFlowgraph *fg);
+
+/** The name of block `index`, in the order blocks were added (and run).
+ *  Valid while the flowgraph lives. NULL if index is out of range. */
+const char *aether_flowgraph_block_name(const AetherFlowgraph *fg, size_t index);
+
+/** Whether the flowgraph has a block called name: 1 or 0. */
+int aether_flowgraph_has_block(const AetherFlowgraph *fg, const char *name);
+
+/** The report of block `name`. Free with aether_report_free. Returns NULL
+ *  if the block reports nothing (aether_last_error() is then unchanged)
+ *  or on error. */
+AetherReport *aether_flowgraph_report(AetherFlowgraph *fg, const char *name);
+
+/* ------------------------------------------------------------------------ */
+/* Reports                                                                  */
+/* ------------------------------------------------------------------------ */
+
+/** A report's summary, such as "20 items". Valid while the report lives. */
+const char *aether_report_summary(const AetherReport *report);
+
+/** A report's numbers, oldest first. *len receives the count. Valid while
+ *  the report lives. May be NULL when the count is 0. */
+const double *aether_report_series(const AetherReport *report, size_t *len);
+
+/** Frees a report from aether_flowgraph_report. NULL is ignored. */
+void aether_report_free(AetherReport *report);
+
+/** In a report callback: sets the summary. */
+int aether_report_set_summary(AetherReport *report, const char *summary);
+
+/** In a report callback: appends one number to the series. */
+int aether_report_push(AetherReport *report, double value);
+
+/* ------------------------------------------------------------------------ */
+/* Ports (inside block callbacks)                                           */
+/* ------------------------------------------------------------------------ */
+
+size_t aether_ports_num_inputs(const AetherPorts *ports);
+size_t aether_ports_num_outputs(const AetherPorts *ports);
+size_t aether_ports_num_message_inputs(const AetherPorts *ports);
+size_t aether_ports_num_message_outputs(const AetherPorts *ports);
+
+/** How many items are waiting on input `port`. 0 if it doesn't exist. */
+size_t aether_ports_input_len(const AetherPorts *ports, size_t port);
+
+/** Whether every output feeding input `port` has closed: 1, 0, or -1 if
+ *  the port doesn't exist. An input that was never connected never
+ *  closes. */
+int aether_ports_is_closed(const AetherPorts *ports, size_t port);
+
+/** 1 if every input is closed and empty (always 1 with no inputs), else
+ *  0: the usual test for a transform or sink being finished. */
+int aether_ports_inputs_done(const AetherPorts *ports);
+
+/** Closes output `port`, telling downstream blocks no more items will
+ *  come. */
+int aether_ports_close(AetherPorts *ports, size_t port);
+
+/** Closes every output. */
+int aether_ports_close_all(AetherPorts *ports);
+
+/** Records why the block is about to return AETHER_WORK_ERROR (or -1 from
+ *  handle_messages). aether_flowgraph_run's error message includes it. */
+int aether_ports_set_error(AetherPorts *ports, const char *message);
+
+/* Pop: removes the oldest item on input `port` into *out.
+ * Returns 1 if an item was popped, 0 if the input is empty, and -1 if the
+ * port doesn't exist or has a different type. Strings and bytes are
+ * allocated; free them with aether_string_free / aether_bytes_free. */
+int aether_ports_pop_f32(AetherPorts *ports, size_t port, float *out);
+int aether_ports_pop_i32(AetherPorts *ports, size_t port, int32_t *out);
+int aether_ports_pop_f64(AetherPorts *ports, size_t port, double *out);
+int aether_ports_pop_bool(AetherPorts *ports, size_t port, bool *out);
+int aether_ports_pop_string(AetherPorts *ports, size_t port, char **out);
+int aether_ports_pop_bytes(AetherPorts *ports, size_t port, uint8_t **data, size_t *len);
+
+/* Push: sends one item to every input connected to output `port`.
+ * Returns 0, or -1 if the port doesn't exist or has a different type. The
+ * library copies strings and bytes. */
+int aether_ports_push_f32(AetherPorts *ports, size_t port, float value);
+int aether_ports_push_i32(AetherPorts *ports, size_t port, int32_t value);
+int aether_ports_push_f64(AetherPorts *ports, size_t port, double value);
+int aether_ports_push_bool(AetherPorts *ports, size_t port, bool value);
+int aether_ports_push_string(AetherPorts *ports, size_t port, const char *value);
+int aether_ports_push_bytes(AetherPorts *ports, size_t port, const uint8_t *data, size_t len);
+
+/* Receive: like pop, for message input `port`. */
+int aether_ports_recv_f32(AetherPorts *ports, size_t port, float *out);
+int aether_ports_recv_i32(AetherPorts *ports, size_t port, int32_t *out);
+int aether_ports_recv_f64(AetherPorts *ports, size_t port, double *out);
+int aether_ports_recv_bool(AetherPorts *ports, size_t port, bool *out);
+int aether_ports_recv_string(AetherPorts *ports, size_t port, char **out);
+int aether_ports_recv_bytes(AetherPorts *ports, size_t port, uint8_t **data, size_t *len);
+
+/* Send: like push, for message output `port`. */
+int aether_ports_send_f32(AetherPorts *ports, size_t port, float value);
+int aether_ports_send_i32(AetherPorts *ports, size_t port, int32_t value);
+int aether_ports_send_f64(AetherPorts *ports, size_t port, double value);
+int aether_ports_send_bool(AetherPorts *ports, size_t port, bool value);
+int aether_ports_send_string(AetherPorts *ports, size_t port, const char *value);
+int aether_ports_send_bytes(AetherPorts *ports, size_t port, const uint8_t *data, size_t len);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* AETHER_H */
