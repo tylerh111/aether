@@ -300,4 +300,3 @@ Every change is recorded in [CHANGES.md](CHANGES.md).
 ## License
 
 Aether is licensed under the [MIT License](LICENSE.md).
-This covers every crate in the workspace.
