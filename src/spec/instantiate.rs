@@ -257,24 +257,23 @@ fn instantiate_body<'a>(
         }
 
         match block_spec.kind.as_str() {
-            "entry" | "exit" if !allow_boundary => {
+            super::ENTRY_KIND | super::EXIT_KIND if !allow_boundary => {
                 return Err(LoadError::Scope {
                     context: namespaced(namespace, &block_spec.id),
                     message: format!("'{}' blocks are only valid inside a scope", block_spec.kind),
                 });
             }
-            "entry" => entry_order.push(block_spec.id.clone()),
-            "exit" => exit_order.push(block_spec.id.clone()),
-            "scope_ref" => {
-                let scope_name =
-                    block_spec
-                        .params
-                        .scope
-                        .clone()
-                        .ok_or_else(|| LoadError::MissingParam {
-                            id: namespaced(namespace, &block_spec.id),
-                            param: "scope",
-                        })?;
+            super::ENTRY_KIND => entry_order.push(block_spec.id.clone()),
+            super::EXIT_KIND => exit_order.push(block_spec.id.clone()),
+            super::SCOPE_REF_KIND => {
+                let scope_name = block_spec
+                    .params
+                    .scalar(super::SCOPE_PARAM)
+                    .map(str::to_string)
+                    .ok_or_else(|| LoadError::MissingParam {
+                        id: namespaced(namespace, &block_spec.id),
+                        param: super::SCOPE_PARAM,
+                    })?;
                 let child_namespace = namespaced(namespace, &block_spec.id);
                 let target = lookup_scope(env, &scope_name).ok_or_else(|| LoadError::Scope {
                     context: child_namespace.clone(),

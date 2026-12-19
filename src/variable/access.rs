@@ -27,6 +27,11 @@ pub enum Access {
     Unsafe,
 }
 
+impl Access {
+    /// Every access specifier, in display order.
+    pub const ALL: [Access; 2] = [Access::Safe, Access::Unsafe];
+}
+
 impl fmt::Display for Access {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

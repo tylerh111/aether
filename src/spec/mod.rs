@@ -28,7 +28,13 @@
 //!
 //! Only blocks that can be fully described by data — not the closure-based
 //! [`crate::blocks::Map`] — can be loaded this way. The supported `type`
-//! values are listed on [`registry::build_block`].
+//! values, and the params each takes, are described by [`crate::catalog`].
+//! Param values may be strings or plain numbers/booleans (`"0.5"` and
+//! `0.5` load the same), and a param the kind doesn't declare is an error.
+//!
+//! [`parse`] / [`parse_file`] read a spec without building it, and
+//! [`serialize`] / [`write_file`] write one back out in any of the three
+//! formats, so tools can edit specs and convert between formats.
 //!
 //! `from_port` / `to_port` default to `0`, which covers every sample
 //! block with a single input/output; blocks with more than one, like
@@ -165,6 +171,7 @@
 mod error;
 mod instantiate;
 mod loaded;
+mod params;
 mod registry;
 mod schema;
 
@@ -172,8 +179,9 @@ use std::path::Path;
 
 pub use error::LoadError;
 pub use loaded::LoadedFlowgraph;
+pub use params::{ParamValue, Params, VARIABLE_OVERRIDES};
 pub use schema::{
-    BlockSpec, ConnectionSpec, FlowSpec, FlowgraphSpec, Params, ScopeSpec, Settings,
+    BlockSpec, ConnectionSpec, FlowSpec, FlowgraphSpec, MessageConnectionSpec, ScopeSpec, Settings,
     VariableOverrideSpec, VariableSpec,
 };
 
@@ -181,37 +189,121 @@ pub use schema::{
 /// must match it exactly (see [`LoadError::VersionMismatch`]).
 pub const LIBRARY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The `type` of a scope's virtual input boundary block.
+pub const ENTRY_KIND: &str = "entry";
+/// The `type` of a scope's virtual output boundary block.
+pub const EXIT_KIND: &str = "exit";
+/// The `type` of a block that instantiates a scope definition.
+pub const SCOPE_REF_KIND: &str = "scope_ref";
+/// The `scope_ref` param naming the scope to instantiate.
+pub const SCOPE_PARAM: &str = "scope";
+
+/// The XML root element name used when writing a spec.
+const XML_ROOT: &str = "flowgraph";
+
+/// A spec file format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecFormat {
+    Json,
+    Toml,
+    Xml,
+}
+
+impl SpecFormat {
+    /// Every format, in display order.
+    pub const ALL: [SpecFormat; 3] = [SpecFormat::Json, SpecFormat::Toml, SpecFormat::Xml];
+
+    /// The format matching `path`'s extension (`.json`, `.toml`, `.xml`).
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, LoadError> {
+        match path.as_ref().extension().and_then(|ext| ext.to_str()) {
+            Some("json") => Ok(SpecFormat::Json),
+            Some("toml") => Ok(SpecFormat::Toml),
+            Some("xml") => Ok(SpecFormat::Xml),
+            other => Err(LoadError::UnsupportedExtension(
+                other.unwrap_or("<none>").to_string(),
+            )),
+        }
+    }
+
+    /// The file extension, without the dot.
+    pub fn extension(&self) -> &'static str {
+        match self {
+            SpecFormat::Json => "json",
+            SpecFormat::Toml => "toml",
+            SpecFormat::Xml => "xml",
+        }
+    }
+}
+
+/// Parses a spec without building it, so it can be inspected or edited.
+pub fn parse(input: &str, format: SpecFormat) -> Result<FlowgraphSpec, LoadError> {
+    let parsed = match format {
+        SpecFormat::Json => serde_json::from_str(input).map_err(|e| e.to_string()),
+        SpecFormat::Toml => toml::from_str(input).map_err(|e| e.to_string()),
+        SpecFormat::Xml => quick_xml::de::from_str(input).map_err(|e| e.to_string()),
+    };
+    parsed.map_err(LoadError::Parse)
+}
+
+/// Reads and parses a spec file without building it, picking the format
+/// from the file's extension.
+pub fn parse_file(path: impl AsRef<Path>) -> Result<FlowgraphSpec, LoadError> {
+    let path = path.as_ref();
+    let format = SpecFormat::from_path(path)?;
+    let content = std::fs::read_to_string(path).map_err(|e| LoadError::Io(e.to_string()))?;
+    parse(&content, format)
+}
+
+/// Writes `spec` out as text in `format`. [`parse`] reads it back to an
+/// equal spec.
+pub fn serialize(spec: &FlowgraphSpec, format: SpecFormat) -> Result<String, LoadError> {
+    let written = match format {
+        SpecFormat::Json => serde_json::to_string_pretty(spec).map_err(|e| e.to_string()),
+        SpecFormat::Toml => toml::to_string_pretty(spec).map_err(|e| e.to_string()),
+        SpecFormat::Xml => to_xml(spec),
+    };
+    written.map_err(LoadError::Parse)
+}
+
+fn to_xml(spec: &FlowgraphSpec) -> Result<String, String> {
+    let mut out = String::new();
+    let mut ser = quick_xml::se::Serializer::with_root(&mut out, Some(XML_ROOT))
+        .map_err(|e| e.to_string())?;
+    ser.indent(' ', 2);
+    params::with_lists_as_text(|| serde::Serialize::serialize(spec, ser))
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Writes `spec` to `path`, picking the format from the file's extension.
+pub fn write_file(spec: &FlowgraphSpec, path: impl AsRef<Path>) -> Result<(), LoadError> {
+    let path = path.as_ref();
+    let text = serialize(spec, SpecFormat::from_path(path)?)?;
+    std::fs::write(path, text).map_err(|e| LoadError::Io(e.to_string()))
+}
+
+/// Builds an already-parsed spec into a [`LoadedFlowgraph`].
+pub fn build(spec: FlowgraphSpec) -> Result<LoadedFlowgraph, LoadError> {
+    instantiate::build(spec)
+}
+
 /// Parses a JSON flowgraph spec and builds it into a [`LoadedFlowgraph`].
 pub fn from_json(input: &str) -> Result<LoadedFlowgraph, LoadError> {
-    let spec: FlowgraphSpec =
-        serde_json::from_str(input).map_err(|e| LoadError::Parse(e.to_string()))?;
-    instantiate::build(spec)
+    build(parse(input, SpecFormat::Json)?)
 }
 
 /// Parses a TOML flowgraph spec and builds it into a [`LoadedFlowgraph`].
 pub fn from_toml(input: &str) -> Result<LoadedFlowgraph, LoadError> {
-    let spec: FlowgraphSpec = toml::from_str(input).map_err(|e| LoadError::Parse(e.to_string()))?;
-    instantiate::build(spec)
+    build(parse(input, SpecFormat::Toml)?)
 }
 
 /// Parses an XML flowgraph spec and builds it into a [`LoadedFlowgraph`].
 pub fn from_xml(input: &str) -> Result<LoadedFlowgraph, LoadError> {
-    let spec: FlowgraphSpec =
-        quick_xml::de::from_str(input).map_err(|e| LoadError::Parse(e.to_string()))?;
-    instantiate::build(spec)
+    build(parse(input, SpecFormat::Xml)?)
 }
 
 /// Reads a spec file and builds it into a [`LoadedFlowgraph`], picking
 /// the format from the file's extension (`.json`, `.toml`, or `.xml`).
 pub fn from_file(path: impl AsRef<Path>) -> Result<LoadedFlowgraph, LoadError> {
-    let path = path.as_ref();
-    let content = std::fs::read_to_string(path).map_err(|e| LoadError::Io(e.to_string()))?;
-    match path.extension().and_then(|ext| ext.to_str()) {
-        Some("json") => from_json(&content),
-        Some("toml") => from_toml(&content),
-        Some("xml") => from_xml(&content),
-        other => Err(LoadError::UnsupportedExtension(
-            other.unwrap_or("<none>").to_string(),
-        )),
-    }
+    build(parse_file(path)?)
 }

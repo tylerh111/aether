@@ -37,6 +37,11 @@ had a tagged release yet, so everything sits under Unreleased.
 - `ThreadedSource`: runs a blocking generator on a background thread and relays items to the single-threaded scheduler over an `mpsc` channel, with an optional `SharedVar` progress counter.
 - `TcpLineSource`: reads newline-delimited text from a TCP socket. Also available in specs as `tcp_line_source` with an `address` param (string variables are accepted).
 - README with an overview, feature table, quick start, and roadmap.
+- `catalog` module: a `BlockDescriptor` for every spec block kind, recording its category, summary, params (`ParamDescriptor`: name, `ParamKind`, required or optional, default, doc), typed data and message ports, and how to build it. `catalog::find`, `catalog::blocks`, `STRUCTURAL_KINDS`, and `catalog::to_json` for non-Rust front ends.
+- Spec block kinds for file I/O: `csv_file_source_*`, `binary_file_source_*`, `dat_file_source_*` and the matching `*_sink_*` kinds, for `i32` and `f32`, each taking a `path` param.
+- `spec::parse` / `parse_file` (read a spec without building it), `spec::serialize` / `write_file` (write one in any format, round-tripping exactly), `spec::build`, and `SpecFormat`. Every schema type is now `Serialize + Clone + PartialEq`.
+- `LoadError::UnknownParam`: a param the block kind does not declare is now an error instead of being silently ignored.
+- `DataType::ALL`, `Access::ALL`, and the `spec::ENTRY_KIND` / `EXIT_KIND` / `SCOPE_REF_KIND` / `SCOPE_PARAM` constants.
 
 ### Changed
 
@@ -48,3 +53,6 @@ had a tagged release yet, so everything sits under Unreleased.
 - `Add` moved into the shared operator module as a `BinaryOp` wrapper.
 - `Flowgraph::run` now stops only when a round makes no data progress *and* delivers no messages.
 - `Settings` gains its first field. `BlockSpec` gains its own `settings` override.
+- **Breaking:** `spec::Params` is now an ordered, generic name → `ParamValue` map instead of a struct with one field per param, so adding a param never touches the schema. Existing spec files load unchanged, and param values may now also be written as plain numbers or booleans (`0.5` as well as `"0.5"`).
+- The spec loader builds every block through the catalog. `registry.rs` is a thin lookup, and adding a block kind means adding one catalog entry.
+- TOML output keeps key order (the `toml` crate's `preserve_order` feature).

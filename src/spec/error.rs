@@ -20,8 +20,15 @@ pub enum LoadError {
     /// The spec's `version` didn't match [`super::LIBRARY_VERSION`].
     VersionMismatch { expected: String, found: String },
     /// A block's `type` didn't match any of the kinds
-    /// [`super::registry::build_block`] knows how to construct.
+    /// [`crate::catalog`] describes.
     UnknownBlockKind { id: String, kind: String },
+    /// A block set a param its kind doesn't accept (see
+    /// [`crate::catalog::BlockDescriptor::params`]).
+    UnknownParam {
+        id: String,
+        kind: String,
+        param: String,
+    },
     /// A block was missing a `params` field its `type` requires.
     MissingParam { id: String, param: &'static str },
     /// A block's param text wasn't a valid literal for the field's type.
@@ -94,6 +101,9 @@ impl fmt::Display for LoadError {
             ),
             LoadError::UnknownBlockKind { id, kind } => {
                 write!(f, "block '{id}' has unknown type '{kind}'")
+            }
+            LoadError::UnknownParam { id, kind, param } => {
+                write!(f, "block '{id}' ({kind}) has unknown param '{param}'")
             }
             LoadError::MissingParam { id, param } => {
                 write!(f, "block '{id}' is missing required param '{param}'")

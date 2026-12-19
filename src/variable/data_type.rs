@@ -11,6 +11,14 @@ pub enum DataType {
 }
 
 impl DataType {
+    /// Every data type, in display order.
+    pub const ALL: [DataType; 4] = [
+        DataType::I32,
+        DataType::F32,
+        DataType::Bool,
+        DataType::String,
+    ];
+
     /// The name used for this type in spec files and error messages.
     pub fn name(&self) -> &'static str {
         match self {

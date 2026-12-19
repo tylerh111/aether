@@ -2,21 +2,27 @@
 //! populates directly from JSON/TOML/XML, before [`super::instantiate`]
 //! walks them into a running [`crate::Flowgraph`].
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+use super::params::Params;
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
 
 /// The top-level shape of a flowgraph spec file, shared by all three
 /// supported formats.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct FlowgraphSpec {
     /// Must equal [`super::LIBRARY_VERSION`].
     pub version: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
     /// The global scope: every top-level block, variable, connection,
     /// and nested scope definition lives here.
@@ -26,7 +32,7 @@ pub struct FlowgraphSpec {
 /// One variable to declare, identified within its scope by `id`. `type`
 /// must be one of [`crate::variable::DataType`]'s primitives; `value` is
 /// parsed according to it.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct VariableSpec {
     pub id: String,
     #[serde(rename = "type")]
@@ -39,7 +45,7 @@ pub struct VariableSpec {
     /// in code (not yet something a spec alone can do) — an ordinary
     /// `$name` param reference still just resolves to a one-time
     /// snapshot value regardless of this field.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<String>,
 }
 
@@ -47,7 +53,7 @@ pub struct VariableSpec {
 /// model). A scope or block may omit `settings` entirely, and any
 /// fields present beyond the ones below are ignored rather than
 /// rejected, so old specs stay loadable as this grows.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct Settings {
     /// Caps how many waiting messages a message-capable block's inbox
@@ -55,19 +61,19 @@ pub struct Settings {
     /// [`crate::message`]). `None` (the default) is unbounded. Set on a
     /// [`BlockSpec`] to override the enclosing [`ScopeSpec`]'s value for
     /// just that block.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_buffer: Option<usize>,
 }
 
 /// Reserved for splitting richer information out of a scope's
 /// `connections` (e.g. a named or grouped signal path spanning several
 /// connections) without a breaking schema change. Loaded but currently
-/// unused by [`super::registry::build_block`] or the scheduler.
-#[derive(Debug, Deserialize)]
+/// unused by the loader or the scheduler.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct FlowSpec {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
@@ -75,18 +81,18 @@ pub struct FlowSpec {
 /// nested child scopes. See the [`crate::spec`] module docs for how
 /// visibility works across nesting and how a scope is instantiated with
 /// a `scope_ref` block.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ScopeSpec {
     #[serde(alias = "name")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub settings: Settings,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<VariableSpec>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<BlockSpec>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connections: Vec<ConnectionSpec>,
     /// Message connections — the same shape as `connections`, but wiring
     /// message outboxes to message inboxes instead of data ports (see
@@ -96,62 +102,33 @@ pub struct ScopeSpec {
     /// `connections`, these are not spliced through `entry`/`exit`
     /// scope boundaries — only concrete blocks within this same scope
     /// instance can be wired together this way today.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub message_connections: Vec<MessageConnectionSpec>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flows: Vec<FlowSpec>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<ScopeSpec>,
 }
 
 /// One block to construct, identified within its scope by `id`. `type`
-/// is either a concrete block kind (see [`super::registry::build_block`]),
+/// is either a concrete block kind (see [`crate::catalog`]),
 /// `"entry"` / `"exit"` (only valid inside a non-root [`ScopeSpec`]), or
 /// `"scope_ref"` (see the [`crate::spec`] module docs).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct BlockSpec {
     pub id: String,
     #[serde(rename = "type")]
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Params::is_empty")]
     pub params: Params,
     /// Per-block override of the enclosing scope's [`Settings`].
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub settings: Settings,
-}
-
-/// Constructor parameters for every supported block kind, flattened into
-/// one struct so the same shape deserializes uniformly from JSON, TOML,
-/// and XML. Each block kind only reads the fields it needs; see
-/// [`super::registry::build_block`] for which fields are required by
-/// which kind.
-///
-/// `items_i32` / `items_f32` are literal arrays only. The scalar fields
-/// are text: either a literal (`"0.5"`) parsed according to the field,
-/// or `"$name"` referencing a visible [`VariableSpec`]. `scope` and
-/// `variable_overrides` configure a `scope_ref` block (see the
-/// [`crate::spec`] module docs).
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct Params {
-    pub items_i32: Option<Vec<i32>>,
-    pub items_f32: Option<Vec<f32>>,
-    pub frequency_hz: Option<String>,
-    pub sample_rate_hz: Option<String>,
-    pub amplitude: Option<String>,
-    pub num_samples: Option<String>,
-    pub gain: Option<String>,
-    pub window: Option<String>,
-    pub threshold: Option<String>,
-    pub address: Option<String>,
-    pub scope: Option<String>,
-    #[serde(default)]
-    pub variable_overrides: Vec<VariableOverrideSpec>,
 }
 
 /// Overrides the *value* (not the declared type) of one of a scope's own
 /// variables, for one `scope_ref` instantiation.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct VariableOverrideSpec {
     pub id: String,
     pub value: String,
@@ -162,7 +139,7 @@ pub struct VariableOverrideSpec {
 /// `scope_ref` block, the port indices select its Nth exit / entry (in
 /// declaration order) instead. `from_block` may appear in more than one
 /// connection: every one of them receives a copy of what it produces.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ConnectionSpec {
     pub from_block: String,
@@ -176,7 +153,7 @@ pub struct ConnectionSpec {
 /// One message edge, from message outbox `from_port` of block
 /// `from_block` to message inbox `to_port` of block `to_block`. See
 /// [`ScopeSpec::message_connections`].
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct MessageConnectionSpec {
     pub from_block: String,

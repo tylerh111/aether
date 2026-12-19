@@ -1,0 +1,449 @@
+//! The block catalog: a machine-readable description of every block
+//! kind that a spec file (and so the GUI) can create.
+//!
+//! Each [`BlockDescriptor`] records a kind's name, category, docs, the
+//! params it accepts (with their [`ParamKind`], default, and docs), and
+//! its typed data and message ports. It also holds the function that
+//! builds the block. The spec loader builds every block through
+//! [`find`], so a descriptor can't drift from what actually loads:
+//! adding a block kind means adding one entry to `builtin.rs`, and
+//! every consumer (spec files, `aether-gui`, anything reading
+//! [`to_json`]) picks it up automatically.
+//!
+//! ```
+//! let scale = aether::catalog::find("scale").unwrap();
+//! assert_eq!(scale.category(), aether::catalog::Category::Transform);
+//! assert_eq!(scale.params()[0].name(), "gain");
+//! assert_eq!(scale.inputs()[0].type_name(), "f32");
+//! assert_eq!(aether::catalog::short_type_name("alloc::vec::Vec<alloc::string::String>"), "Vec<String>");
+//! ```
+//!
+//! The structural kinds `entry`, `exit`, and `scope_ref` are part of the
+//! spec language rather than real blocks, so they are described
+//! separately by [`STRUCTURAL_KINDS`].
+
+mod builtin;
+mod context;
+
+use std::any::type_name;
+use std::sync::OnceLock;
+
+use serde::Serialize;
+
+use crate::Block;
+use crate::spec::LoadError;
+use crate::variable::DataType;
+
+pub use context::BuildContext;
+
+/// Which role a block kind plays in a flowgraph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    /// No data inputs; produces data.
+    Source,
+    /// Has data inputs and outputs.
+    Transform,
+    /// No data outputs; consumes data or messages.
+    Sink,
+}
+
+impl Category {
+    /// Every category, in display order.
+    pub const ALL: [Category; 3] = [Category::Source, Category::Transform, Category::Sink];
+
+    /// A human-readable name.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Category::Source => "Sources",
+            Category::Transform => "Transforms",
+            Category::Sink => "Sinks",
+        }
+    }
+}
+
+/// How a param's text is parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamKind {
+    F32,
+    I32,
+    /// A non-negative integer (a count or size).
+    Usize,
+    Bool,
+    String,
+    /// A filesystem path. Parsed like [`ParamKind::String`], but a
+    /// front end can offer a file picker for it.
+    Path,
+    /// A literal list of `f32`s (`[1.0, 2.0]` or `"1.0, 2.0"`).
+    F32List,
+    /// A literal list of `i32`s.
+    I32List,
+}
+
+impl ParamKind {
+    /// The variable type a `$name` reference must have to be used for
+    /// this param, or `None` for list params, which only take literals.
+    pub fn variable_type(&self) -> Option<DataType> {
+        match self {
+            ParamKind::F32 => Some(DataType::F32),
+            ParamKind::I32 | ParamKind::Usize => Some(DataType::I32),
+            ParamKind::Bool => Some(DataType::Bool),
+            ParamKind::String | ParamKind::Path => Some(DataType::String),
+            ParamKind::F32List | ParamKind::I32List => None,
+        }
+    }
+
+    /// Whether the value is a list rather than a scalar.
+    pub fn is_list(&self) -> bool {
+        matches!(self, ParamKind::F32List | ParamKind::I32List)
+    }
+
+    /// The name used in docs and error messages.
+    pub fn name(&self) -> &'static str {
+        match self {
+            ParamKind::F32 => "f32",
+            ParamKind::I32 => "i32",
+            ParamKind::Usize => "usize",
+            ParamKind::Bool => "bool",
+            ParamKind::String => "string",
+            ParamKind::Path => "path",
+            ParamKind::F32List => "list of f32",
+            ParamKind::I32List => "list of i32",
+        }
+    }
+
+    /// Checks that `text` is a valid literal for this kind. A `$name`
+    /// variable reference is not a literal and is not accepted here.
+    pub fn validate_literal(&self, text: &str) -> Result<(), String> {
+        context::validate_literal(*self, text)
+    }
+}
+
+/// One param a block kind accepts.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ParamDescriptor {
+    name: &'static str,
+    kind: ParamKind,
+    required: bool,
+    default: &'static str,
+    doc: &'static str,
+}
+
+impl ParamDescriptor {
+    /// A param that must be given. `suggested` is the value a front end
+    /// pre-fills when it creates a new block of this kind.
+    pub const fn required(
+        name: &'static str,
+        kind: ParamKind,
+        suggested: &'static str,
+        doc: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            kind,
+            required: true,
+            default: suggested,
+            doc,
+        }
+    }
+
+    /// A param that falls back to `default` when it is left out.
+    pub const fn optional(
+        name: &'static str,
+        kind: ParamKind,
+        default: &'static str,
+        doc: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            kind,
+            required: false,
+            default,
+            doc,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub fn kind(&self) -> ParamKind {
+        self.kind
+    }
+
+    pub fn is_required(&self) -> bool {
+        self.required
+    }
+
+    /// For an optional param, the value used when it is left out. For a
+    /// required param, a suggested starting value.
+    pub fn default(&self) -> &'static str {
+        self.default
+    }
+
+    pub fn doc(&self) -> &'static str {
+        self.doc
+    }
+}
+
+/// One port of a block kind: its item (or message) type and an optional
+/// label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PortDescriptor {
+    #[serde(rename = "type")]
+    type_name: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'static str>,
+}
+
+impl PortDescriptor {
+    /// A port carrying `T`.
+    pub fn of<T: 'static>(label: Option<&'static str>) -> Self {
+        Self {
+            type_name: type_name::<T>(),
+            label,
+        }
+    }
+
+    /// The item (or message) type's full name, exactly as the runtime
+    /// port reports it with [`crate::InputPort::type_name`]. Two ports can
+    /// be connected only if these are equal.
+    pub fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+
+    /// The type name without module paths (`String`, `Vec<f32>`), for
+    /// display.
+    pub fn short_type_name(&self) -> String {
+        short_type_name(self.type_name)
+    }
+
+    pub fn label(&self) -> Option<&'static str> {
+        self.label
+    }
+}
+
+/// Shortens a full type path (`alloc::vec::Vec<alloc::string::String>`)
+/// to the name a user would write (`Vec<String>`).
+pub fn short_type_name(full: &str) -> String {
+    let mut out = String::new();
+    let mut segment = String::new();
+    for ch in full.chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            segment.push(ch);
+        } else if ch == ':' {
+            segment.clear();
+        } else {
+            out.push_str(&segment);
+            segment.clear();
+            out.push(ch);
+        }
+    }
+    out.push_str(&segment);
+    out
+}
+
+/// The function that builds a block from its resolved params.
+pub type BuildFn = fn(&BuildContext) -> Result<Box<dyn Block>, LoadError>;
+
+/// Everything known about one block kind. See the [module docs](self).
+#[derive(Clone, Serialize)]
+pub struct BlockDescriptor {
+    kind: &'static str,
+    category: Category,
+    summary: &'static str,
+    params: Vec<ParamDescriptor>,
+    inputs: Vec<PortDescriptor>,
+    outputs: Vec<PortDescriptor>,
+    message_inputs: Vec<PortDescriptor>,
+    message_outputs: Vec<PortDescriptor>,
+    /// Whether building the block touches the outside world (opens a
+    /// file, connects a socket). Such kinds can't be built just to
+    /// inspect them.
+    opens_resources: bool,
+    #[serde(skip)]
+    build: BuildFn,
+}
+
+impl std::fmt::Debug for BlockDescriptor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlockDescriptor")
+            .field("kind", &self.kind)
+            .field("category", &self.category)
+            .field("params", &self.params)
+            .field("inputs", &self.inputs)
+            .field("outputs", &self.outputs)
+            .field("message_inputs", &self.message_inputs)
+            .field("message_outputs", &self.message_outputs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BlockDescriptor {
+    /// Starts describing a block kind. Add params and ports with the
+    /// builder methods, then [`BlockDescriptor::build_with`].
+    pub fn new(kind: &'static str, category: Category, summary: &'static str) -> Self {
+        Self {
+            kind,
+            category,
+            summary,
+            params: Vec::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            message_inputs: Vec::new(),
+            message_outputs: Vec::new(),
+            opens_resources: false,
+            build: |ctx| {
+                Err(LoadError::BlockIo {
+                    id: ctx.full_id().to_string(),
+                    message: "block kind has no build function".to_string(),
+                })
+            },
+        }
+    }
+
+    pub fn param(mut self, param: ParamDescriptor) -> Self {
+        self.params.push(param);
+        self
+    }
+
+    pub fn input<T: 'static>(mut self) -> Self {
+        self.inputs.push(PortDescriptor::of::<T>(None));
+        self
+    }
+
+    pub fn input_labeled<T: 'static>(mut self, label: &'static str) -> Self {
+        self.inputs.push(PortDescriptor::of::<T>(Some(label)));
+        self
+    }
+
+    pub fn output<T: 'static>(mut self) -> Self {
+        self.outputs.push(PortDescriptor::of::<T>(None));
+        self
+    }
+
+    pub fn message_input<M: 'static>(mut self) -> Self {
+        self.message_inputs.push(PortDescriptor::of::<M>(None));
+        self
+    }
+
+    pub fn message_output<M: 'static>(mut self) -> Self {
+        self.message_outputs.push(PortDescriptor::of::<M>(None));
+        self
+    }
+
+    /// Marks the kind as touching the outside world when built.
+    pub fn opens_resources(mut self) -> Self {
+        self.opens_resources = true;
+        self
+    }
+
+    pub fn build_with(mut self, build: BuildFn) -> Self {
+        self.build = build;
+        self
+    }
+
+    /// The `type` string used in spec files.
+    pub fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    pub fn category(&self) -> Category {
+        self.category
+    }
+
+    /// A one-line description.
+    pub fn summary(&self) -> &'static str {
+        self.summary
+    }
+
+    pub fn params(&self) -> &[ParamDescriptor] {
+        &self.params
+    }
+
+    /// The param called `name`, if this kind accepts one.
+    pub fn param_named(&self, name: &str) -> Option<&ParamDescriptor> {
+        self.params.iter().find(|p| p.name == name)
+    }
+
+    pub fn inputs(&self) -> &[PortDescriptor] {
+        &self.inputs
+    }
+
+    pub fn outputs(&self) -> &[PortDescriptor] {
+        &self.outputs
+    }
+
+    pub fn message_inputs(&self) -> &[PortDescriptor] {
+        &self.message_inputs
+    }
+
+    pub fn message_outputs(&self) -> &[PortDescriptor] {
+        &self.message_outputs
+    }
+
+    pub fn is_opens_resources(&self) -> bool {
+        self.opens_resources
+    }
+
+    /// Builds a block of this kind. Spec loading calls this; you
+    /// normally don't need to.
+    pub fn build(&self, ctx: &BuildContext) -> Result<Box<dyn Block>, LoadError> {
+        (self.build)(ctx)
+    }
+}
+
+/// Every block kind a spec file can use, in display order.
+pub fn blocks() -> &'static [BlockDescriptor] {
+    static CATALOG: OnceLock<Vec<BlockDescriptor>> = OnceLock::new();
+    CATALOG.get_or_init(builtin::descriptors)
+}
+
+/// The descriptor for block kind `kind`, if there is one.
+pub fn find(kind: &str) -> Option<&'static BlockDescriptor> {
+    blocks().iter().find(|d| d.kind == kind)
+}
+
+/// A spec-language construct that is not a real block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct StructuralKind {
+    pub kind: &'static str,
+    pub summary: &'static str,
+}
+
+/// The `entry`, `exit`, and `scope_ref` kinds. See the [`crate::spec`]
+/// module docs for how they work.
+pub const STRUCTURAL_KINDS: [StructuralKind; 3] = [
+    StructuralKind {
+        kind: crate::spec::ENTRY_KIND,
+        summary: "Where data enters a scope. Becomes one input port of every scope_ref to it.",
+    },
+    StructuralKind {
+        kind: crate::spec::EXIT_KIND,
+        summary: "Where data leaves a scope. Becomes one output port of every scope_ref to it.",
+    },
+    StructuralKind {
+        kind: crate::spec::SCOPE_REF_KIND,
+        summary: "Instantiates a scope definition, with optional variable overrides.",
+    },
+];
+
+/// The whole catalog as JSON: every block kind and the structural kinds.
+/// Useful for front ends that aren't written in Rust.
+pub fn to_json() -> String {
+    #[derive(Serialize)]
+    struct Catalog {
+        version: &'static str,
+        blocks: &'static [BlockDescriptor],
+        structural: &'static [StructuralKind],
+        variable_types: Vec<&'static str>,
+    }
+    serde_json::to_string_pretty(&Catalog {
+        version: crate::spec::LIBRARY_VERSION,
+        blocks: blocks(),
+        structural: &STRUCTURAL_KINDS,
+        variable_types: DataType::ALL.iter().map(DataType::name).collect(),
+    })
+    .expect("catalog is always serializable")
+}
