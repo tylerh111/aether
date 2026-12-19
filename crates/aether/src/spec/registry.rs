@@ -15,19 +15,21 @@ use super::schema::BlockSpec;
 /// The supported `type` values, and the params each takes, are whatever
 /// [`catalog::blocks`] lists. A param the kind doesn't declare is
 /// rejected with [`LoadError::UnknownParam`], so a typo can't silently
-/// fall back to a default. `full_id` (the block's dotted path) is used
+/// fall back to a default. `kind` is the block's `type` with any
+/// `$name` reference already resolved. `full_id` (the block's dotted path) is used
 /// only for error messages; the block's own runtime name is still its
 /// plain `spec.id`. `message_capacity` comes from
 /// [`super::schema::Settings::message_buffer`].
 pub(super) fn build_block(
     spec: &BlockSpec,
+    kind: &str,
     full_id: &str,
     env: &[Frame],
     message_capacity: Option<usize>,
 ) -> Result<Box<dyn Block>, LoadError> {
-    let descriptor = catalog::find(&spec.kind).ok_or_else(|| LoadError::UnknownBlockKind {
+    let descriptor = catalog::find(kind).ok_or_else(|| LoadError::UnknownBlockKind {
         id: full_id.to_string(),
-        kind: spec.kind.clone(),
+        kind: kind.to_string(),
     })?;
     let lookup = |name: &str| lookup_variable(env, name).cloned();
     descriptor.instantiate_with(&spec.id, full_id, &spec.params, &lookup, message_capacity)

@@ -11,10 +11,11 @@ use crate::Flowgraph;
 use crate::flowgraph::BlockId;
 use crate::variable::{Access, DataType, Value, Variable};
 
+use super::LoadOptions;
 use super::error::LoadError;
 use super::loaded::LoadedFlowgraph;
 use super::registry::build_block;
-use super::schema::{FlowgraphSpec, ScopeSpec};
+use super::schema::{BlockSpec, Condition, FlowgraphSpec, ScopeSpec};
 
 /// Where a scope instance's virtual entry/exit ports resolved to, in
 /// declaration order: `entries[i]` is the concrete `(block, port)` that
@@ -67,10 +68,24 @@ fn namespaced(namespace: &str, id: &str) -> String {
     }
 }
 
+/// Everything a load writes to, threaded through the recursion.
+struct Builder {
+    fg: Flowgraph,
+    flat_ids: HashMap<String, BlockId>,
+    flat_variables: HashMap<String, Value>,
+    /// Variable values given in [`LoadOptions`], by dotted id.
+    external: HashMap<String, String>,
+    /// The keys of `external` that matched a declared variable.
+    used_external: HashSet<String>,
+}
+
 /// Validates `spec.version` and instantiates its root scope into a fresh
 /// [`Flowgraph`], returning the assembled [`LoadedFlowgraph`]. The entry
 /// point [`super::from_json`] and its siblings all funnel through here.
-pub(super) fn build(spec: FlowgraphSpec) -> Result<LoadedFlowgraph, LoadError> {
+pub(super) fn build(
+    spec: FlowgraphSpec,
+    options: &LoadOptions,
+) -> Result<LoadedFlowgraph, LoadError> {
     if spec.version != super::LIBRARY_VERSION {
         return Err(LoadError::VersionMismatch {
             expected: super::LIBRARY_VERSION.to_string(),
@@ -78,9 +93,13 @@ pub(super) fn build(spec: FlowgraphSpec) -> Result<LoadedFlowgraph, LoadError> {
         });
     }
 
-    let mut fg = Flowgraph::new();
-    let mut flat_ids: HashMap<String, BlockId> = HashMap::new();
-    let mut flat_variables: HashMap<String, Value> = HashMap::new();
+    let mut out = Builder {
+        fg: Flowgraph::new(),
+        flat_ids: HashMap::new(),
+        flat_variables: HashMap::new(),
+        external: options.variables.iter().cloned().collect(),
+        used_external: HashSet::new(),
+    };
     let mut env: Vec<Frame> = Vec::new();
     let mut stack: Vec<*const ScopeSpec> = Vec::new();
 
@@ -91,19 +110,27 @@ pub(super) fn build(spec: FlowgraphSpec) -> Result<LoadedFlowgraph, LoadError> {
         &HashMap::new(),
         &mut env,
         &mut stack,
-        &mut fg,
-        &mut flat_ids,
-        &mut flat_variables,
+        &mut out,
     )?;
 
+    let mut unused: Vec<&String> = out
+        .external
+        .keys()
+        .filter(|k| !out.used_external.contains(*k))
+        .collect();
+    unused.sort();
+    if let Some(id) = unused.first() {
+        return Err(LoadError::UnknownVariableOverride(id.to_string()));
+    }
+
     Ok(LoadedFlowgraph {
-        flowgraph: fg,
+        flowgraph: out.fg,
         name: spec.name,
         description: spec.description,
         author: spec.author,
         license: spec.license,
-        block_ids: flat_ids,
-        variables: flat_variables,
+        block_ids: out.flat_ids,
+        variables: out.flat_variables,
     })
 }
 
@@ -114,17 +141,23 @@ fn build_frame<'a>(
     namespace: &str,
     scope: &'a ScopeSpec,
     overrides: &HashMap<String, String>,
-    flat_variables: &mut HashMap<String, Value>,
+    out: &mut Builder,
 ) -> Result<Frame<'a>, LoadError> {
     let mut used_overrides: HashSet<&str> = HashSet::new();
     let mut variables: HashMap<String, Value> = HashMap::new();
     for var_spec in &scope.variables {
-        let text = match overrides.get(&var_spec.id) {
+        let full_id = namespaced(namespace, &var_spec.id);
+        // A value given at load time beats a scope_ref's override, which
+        // beats the declared value.
+        let scoped = overrides.get(&var_spec.id).inspect(|_| {
+            used_overrides.insert(var_spec.id.as_str());
+        });
+        let text = match out.external.get(&full_id) {
             Some(v) => {
-                used_overrides.insert(var_spec.id.as_str());
+                out.used_external.insert(full_id.clone());
                 v.as_str()
             }
-            None => var_spec.value.as_str(),
+            None => scoped.map_or(var_spec.value.as_str(), String::as_str),
         };
         let data_type: DataType =
             var_spec
@@ -152,7 +185,8 @@ fn build_frame<'a>(
             id: var_spec.id.clone(),
             value,
         };
-        flat_variables.insert(namespaced(namespace, &variable.id), variable.value.clone());
+        out.flat_variables
+            .insert(full_id.clone(), variable.value.clone());
         if variables
             .insert(variable.id.clone(), variable.value)
             .is_some()
@@ -206,22 +240,11 @@ fn instantiate<'a>(
     overrides: &HashMap<String, String>,
     env: &mut Vec<Frame<'a>>,
     stack: &mut Vec<*const ScopeSpec>,
-    fg: &mut Flowgraph,
-    flat_ids: &mut HashMap<String, BlockId>,
-    flat_variables: &mut HashMap<String, Value>,
+    out: &mut Builder,
 ) -> Result<BoundaryPorts, LoadError> {
-    let frame = build_frame(namespace, scope, overrides, flat_variables)?;
+    let frame = build_frame(namespace, scope, overrides, out)?;
     env.push(frame);
-    let result = instantiate_body(
-        namespace,
-        allow_boundary,
-        scope,
-        env,
-        stack,
-        fg,
-        flat_ids,
-        flat_variables,
-    );
+    let result = instantiate_body(namespace, allow_boundary, scope, env, stack, out);
     env.pop();
     result
 }
@@ -238,15 +261,14 @@ fn instantiate_body<'a>(
     scope: &'a ScopeSpec,
     env: &mut Vec<Frame<'a>>,
     stack: &mut Vec<*const ScopeSpec>,
-    fg: &mut Flowgraph,
-    flat_ids: &mut HashMap<String, BlockId>,
-    flat_variables: &mut HashMap<String, Value>,
+    out: &mut Builder,
 ) -> Result<BoundaryPorts, LoadError> {
     let mut ids: HashMap<String, BlockId> = HashMap::new();
     let mut refs: HashMap<String, BoundaryPorts> = HashMap::new();
     let mut entry_order: Vec<String> = Vec::new();
     let mut exit_order: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    let mut disabled: HashSet<&str> = HashSet::new();
 
     for block_spec in &scope.blocks {
         if !seen.insert(block_spec.id.clone()) {
@@ -256,11 +278,29 @@ fn instantiate_body<'a>(
             )));
         }
 
-        match block_spec.kind.as_str() {
+        let kind = resolve_kind(namespace, block_spec, env)?;
+        let is_boundary = kind == super::ENTRY_KIND || kind == super::EXIT_KIND;
+        if let Some(condition) = &block_spec.enabled {
+            let id = namespaced(namespace, &block_spec.id);
+            if is_boundary {
+                return Err(LoadError::Condition {
+                    id,
+                    message: format!(
+                        "'{kind}' blocks can't be disabled: that would renumber the scope's ports"
+                    ),
+                });
+            }
+            if !enabled(condition, &id, env)? {
+                disabled.insert(&block_spec.id);
+                continue;
+            }
+        }
+
+        match kind.as_str() {
             super::ENTRY_KIND | super::EXIT_KIND if !allow_boundary => {
                 return Err(LoadError::Scope {
                     context: namespaced(namespace, &block_spec.id),
-                    message: format!("'{}' blocks are only valid inside a scope", block_spec.kind),
+                    message: format!("'{kind}' blocks are only valid inside a scope"),
                 });
             }
             super::ENTRY_KIND => entry_order.push(block_spec.id.clone()),
@@ -269,11 +309,16 @@ fn instantiate_body<'a>(
                 let scope_name = block_spec
                     .params
                     .scalar(super::SCOPE_PARAM)
-                    .map(str::to_string)
                     .ok_or_else(|| LoadError::MissingParam {
                         id: namespaced(namespace, &block_spec.id),
                         param: super::SCOPE_PARAM,
                     })?;
+                let scope_name = resolve_text(
+                    &namespaced(namespace, &block_spec.id),
+                    super::SCOPE_PARAM,
+                    scope_name,
+                    env,
+                )?;
                 let child_namespace = namespaced(namespace, &block_spec.id);
                 let target = lookup_scope(env, &scope_name).ok_or_else(|| LoadError::Scope {
                     context: child_namespace.clone(),
@@ -300,9 +345,7 @@ fn instantiate_body<'a>(
                     &child_overrides,
                     env,
                     stack,
-                    fg,
-                    flat_ids,
-                    flat_variables,
+                    out,
                 )?;
                 stack.pop();
 
@@ -314,10 +357,10 @@ fn instantiate_body<'a>(
                     .settings
                     .message_buffer
                     .or(scope.settings.message_buffer);
-                let block = build_block(block_spec, &full_id, env, message_capacity)?;
-                let handle = fg.add_boxed(block);
+                let block = build_block(block_spec, &kind, &full_id, env, message_capacity)?;
+                let handle = out.fg.add_boxed(block);
                 ids.insert(block_spec.id.clone(), handle);
-                flat_ids.insert(full_id, handle);
+                out.flat_ids.insert(full_id, handle);
             }
         }
     }
@@ -326,14 +369,32 @@ fn instantiate_body<'a>(
     // below, these don't splice through entry/exit or scope_ref
     // boundaries -- only concrete blocks declared directly in this scope
     // instance (see `ScopeSpec::message_connections`'s doc comment).
+    let skipped =
+        |from: &str, to: &str, condition: &Option<Condition>| -> Result<bool, LoadError> {
+            if disabled.contains(from) || disabled.contains(to) {
+                return Ok(true);
+            }
+            match condition {
+                Some(c) => {
+                    let id = namespaced(namespace, &format!("{from}->{to}"));
+                    Ok(!enabled(c, &id, env)?)
+                }
+                None => Ok(false),
+            }
+        };
+
     for conn in &scope.message_connections {
+        if skipped(&conn.from_block, &conn.to_block, &conn.enabled)? {
+            continue;
+        }
         let src = *ids
             .get(&conn.from_block)
             .ok_or_else(|| LoadError::UnknownBlockId(namespaced(namespace, &conn.from_block)))?;
         let dst = *ids
             .get(&conn.to_block)
             .ok_or_else(|| LoadError::UnknownBlockId(namespaced(namespace, &conn.to_block)))?;
-        fg.connect_message(src, conn.from_port, dst, conn.to_port)?;
+        out.fg
+            .connect_message(src, conn.from_port, dst, conn.to_port)?;
     }
 
     // Wire up this level's own connections, splicing entry/exit
@@ -343,6 +404,9 @@ fn instantiate_body<'a>(
     let mut exit_sources: HashMap<String, (BlockId, usize)> = HashMap::new();
 
     for conn in &scope.connections {
+        if skipped(&conn.from_block, &conn.to_block, &conn.enabled)? {
+            continue;
+        }
         let src = resolve_as_source(
             namespace,
             &conn.from_block,
@@ -364,7 +428,7 @@ fn instantiate_body<'a>(
 
         match (src, dst) {
             (Endpoint::Concrete(sb, sp), Endpoint::Concrete(db, dp)) => {
-                fg.connect(sb, sp, db, dp)?;
+                out.fg.connect(sb, sp, db, dp)?;
             }
             (Endpoint::Boundary(entry_id), Endpoint::Concrete(db, dp)) => {
                 if entry_targets.insert(entry_id.clone(), (db, dp)).is_some() {
@@ -414,6 +478,49 @@ fn instantiate_body<'a>(
     }
 
     Ok(BoundaryPorts { entries, exits })
+}
+
+/// Evaluates an `enabled` condition against the visible variables.
+fn enabled(condition: &Condition, id: &str, env: &[Frame]) -> Result<bool, LoadError> {
+    condition
+        .evaluate(|name| lookup_variable(env, name).cloned())
+        .map_err(|message| LoadError::Condition {
+            id: id.to_string(),
+            message,
+        })
+}
+
+/// `text`, or the value of the `string` variable it names if it is a
+/// `$name` reference. `what` names the field, for errors.
+fn resolve_text(
+    full_id: &str,
+    what: &'static str,
+    text: &str,
+    env: &[Frame],
+) -> Result<String, LoadError> {
+    let Some(name) = text.strip_prefix('$') else {
+        return Ok(text.to_string());
+    };
+    match lookup_variable(env, name) {
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(other) => Err(LoadError::VariableTypeMismatch {
+            id: full_id.to_string(),
+            param: what,
+            name: name.to_string(),
+            expected: "string",
+            found: other.data_type().name(),
+        }),
+        None => Err(LoadError::UnknownVariable {
+            id: full_id.to_string(),
+            param: what,
+            name: name.to_string(),
+        }),
+    }
+}
+
+/// The block's `type`, with a `$name` reference resolved.
+fn resolve_kind(namespace: &str, block: &BlockSpec, env: &[Frame]) -> Result<String, LoadError> {
+    resolve_text(&namespaced(namespace, &block.id), "type", &block.kind, env)
 }
 
 #[allow(clippy::too_many_arguments)]

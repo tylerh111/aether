@@ -79,6 +79,13 @@ pub enum LoadError {
     /// entry connected directly to an exit, an out-of-range `scope_ref`
     /// port, or an unknown `variable_overrides` id).
     Scope { context: String, message: String },
+    /// A block's or connection's `enabled` condition couldn't be
+    /// evaluated (see [`super::Condition`]).
+    Condition { id: String, message: String },
+    /// A variable given in [`super::LoadOptions`] doesn't match any
+    /// variable the spec declares (dotted for one inside a scope
+    /// instance, e.g. `"stage.factor"`).
+    UnknownVariableOverride(String),
     /// A block that does its own I/O at construction time (e.g.
     /// `tcp_line_source` connecting) failed to do so.
     BlockIo { id: String, message: String },
@@ -144,6 +151,13 @@ impl fmt::Display for LoadError {
             ),
             LoadError::Scope { context, message } => write!(f, "'{context}': {message}"),
             LoadError::BlockIo { id, message } => write!(f, "block '{id}' failed: {message}"),
+            LoadError::Condition { id, message } => {
+                write!(f, "'{id}' has an invalid enabled condition: {message}")
+            }
+            LoadError::UnknownVariableOverride(id) => write!(
+                f,
+                "variable '{id}' was given a value at load time, but the spec declares no such variable"
+            ),
         }
     }
 }

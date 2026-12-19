@@ -303,6 +303,7 @@ impl Document {
                 kind: kind.to_string(),
                 params: Params::new(),
                 settings: Settings::default(),
+                enabled: None,
             });
         }
         let parent = self.scope_mut(path);
@@ -439,6 +440,7 @@ impl Document {
             kind: kind.to_string(),
             params,
             settings: Settings::default(),
+            enabled: None,
         });
         let key = self.scope_key(path);
         self.layout.set(&key, &id, pos);
@@ -538,12 +540,14 @@ impl Document {
                 from_port: wire.from.port,
                 to_block: wire.to.block,
                 to_port: wire.to.port,
+                enabled: None,
             }),
             Channel::Message => scope.message_connections.push(MessageConnectionSpec {
                 from_block: wire.from.block,
                 from_port: wire.from.port,
                 to_block: wire.to.block,
                 to_port: wire.to.port,
+                enabled: None,
             }),
         }
         Ok(())

@@ -2,9 +2,10 @@
 //! populates directly from JSON/TOML/XML, before [`super::instantiate`]
 //! walks them into a running [`crate::Flowgraph`].
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::params::Params;
+use super::params::{Params, ScalarText};
+use crate::variable::Value;
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
@@ -27,6 +28,66 @@ pub struct FlowgraphSpec {
     /// The global scope: every top-level block, variable, connection,
     /// and nested scope definition lives here.
     pub scope: ScopeSpec,
+}
+
+/// Whether a block or connection is part of the flowgraph, decided when
+/// the spec is loaded: `true`, `false`, `"$name"` (a `bool` variable),
+/// or any of those with a leading `!` to negate it (`"!$use_file"`).
+///
+/// Written as a plain boolean when it is a literal, so `"enabled": false`
+/// and `"enabled": "false"` load the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Condition(pub String);
+
+impl Condition {
+    /// Evaluates the condition, looking `$name` variables up with
+    /// `lookup`. Fails on anything that isn't a boolean literal or a
+    /// visible `bool` variable.
+    pub fn evaluate(&self, lookup: impl Fn(&str) -> Option<Value>) -> Result<bool, String> {
+        let text = self.0.trim();
+        let (negate, rest) = match text.strip_prefix('!') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, text),
+        };
+        let value = match rest {
+            "true" => true,
+            "false" => false,
+            _ => match rest.strip_prefix('$') {
+                Some(name) => match lookup(name) {
+                    Some(Value::Bool(b)) => b,
+                    Some(other) => {
+                        return Err(format!(
+                            "variable '${name}' is a {}, but a condition needs a bool",
+                            other.data_type()
+                        ));
+                    }
+                    None => return Err(format!("unknown variable '${name}'")),
+                },
+                None => {
+                    return Err(format!(
+                        "'{text}' is not a condition (expected true, false, or $name, optionally negated with !)"
+                    ));
+                }
+            },
+        };
+        Ok(value != negate)
+    }
+}
+
+impl Serialize for Condition {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self.0.as_str() {
+            "true" => s.serialize_bool(true),
+            "false" => s.serialize_bool(false),
+            other => s.serialize_str(other),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Condition {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        ScalarText::deserialize(d).map(|ScalarText(text)| Condition(text))
+    }
 }
 
 /// One variable to declare, identified within its scope by `id`. `type`
@@ -112,8 +173,9 @@ pub struct ScopeSpec {
 
 /// One block to construct, identified within its scope by `id`. `type`
 /// is either a concrete block kind (see [`crate::catalog`]),
-/// `"entry"` / `"exit"` (only valid inside a non-root [`ScopeSpec`]), or
-/// `"scope_ref"` (see the [`crate::spec`] module docs).
+/// `"entry"` / `"exit"` (only valid inside a non-root [`ScopeSpec`]),
+/// `"scope_ref"` (see the [`crate::spec`] module docs), or `"$name"`: a
+/// `string` variable holding one of those, resolved when the spec loads.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct BlockSpec {
     pub id: String,
@@ -124,6 +186,11 @@ pub struct BlockSpec {
     /// Per-block override of the enclosing scope's [`Settings`].
     #[serde(default, skip_serializing_if = "is_default")]
     pub settings: Settings,
+    /// Leave the block out when this is false. Every connection to or
+    /// from a left-out block is left out too. Not allowed on `entry` /
+    /// `exit` blocks, which would renumber the scope's ports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<Condition>,
 }
 
 /// Overrides the *value* (not the declared type) of one of a scope's own
@@ -148,6 +215,10 @@ pub struct ConnectionSpec {
     pub to_block: String,
     #[serde(default)]
     pub to_port: usize,
+    /// Leave the connection out when this is false. A connection to or
+    /// from a left-out block is left out whatever this says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<Condition>,
 }
 
 /// One message edge, from message outbox `from_port` of block
@@ -162,4 +233,8 @@ pub struct MessageConnectionSpec {
     pub to_block: String,
     #[serde(default)]
     pub to_port: usize,
+    /// Leave the connection out when this is false. A connection to or
+    /// from a left-out block is left out whatever this says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<Condition>,
 }

@@ -181,8 +181,8 @@ pub use error::LoadError;
 pub use loaded::LoadedFlowgraph;
 pub use params::{ParamValue, Params, VARIABLE_OVERRIDES};
 pub use schema::{
-    BlockSpec, ConnectionSpec, FlowSpec, FlowgraphSpec, MessageConnectionSpec, ScopeSpec, Settings,
-    VariableOverrideSpec, VariableSpec,
+    BlockSpec, Condition, ConnectionSpec, FlowSpec, FlowgraphSpec, MessageConnectionSpec,
+    ScopeSpec, Settings, VariableOverrideSpec, VariableSpec,
 };
 
 /// This build of Aether's own crate version; a spec's `version` field
@@ -282,9 +282,82 @@ pub fn write_file(spec: &FlowgraphSpec, path: impl AsRef<Path>) -> Result<(), Lo
     std::fs::write(path, text).map_err(|e| LoadError::Io(e.to_string()))
 }
 
+/// Choices made when a spec is loaded rather than written into it.
+///
+/// ```
+/// let spec = r#"{
+///     "version": "0.0.0",
+///     "name": "gain",
+///     "scope": {
+///         "id": "global",
+///         "variables": [{ "id": "gain", "type": "f32", "value": "1.0" }],
+///         "blocks": [
+///             { "id": "src", "type": "vector_source_f32", "params": { "items_f32": [1.0, 2.0] } },
+///             { "id": "amp", "type": "scale", "params": { "gain": "$gain" } },
+///             { "id": "dst", "type": "vector_sink_f32" }
+///         ],
+///         "connections": [
+///             { "from_block": "src", "to_block": "amp" },
+///             { "from_block": "amp", "to_block": "dst" }
+///         ]
+///     }
+/// }"#;
+/// let options = aether::spec::LoadOptions::new().variable("gain", 3.0);
+/// let parsed = aether::spec::parse(spec, aether::spec::SpecFormat::Json).unwrap();
+/// let mut loaded = aether::spec::build_with(parsed, &options).unwrap();
+/// loaded.run();
+/// let dst = loaded.get::<aether::blocks::VectorSink<f32>>("dst").unwrap();
+/// assert_eq!(dst.data(), &[3.0, 6.0]);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoadOptions {
+    variables: Vec<(String, String)>,
+}
+
+impl LoadOptions {
+    /// No choices: the spec loads exactly as written.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Gives variable `id` the value `value` (parsed as the variable's
+    /// declared type) instead of the one in the spec. Use the dotted path
+    /// for a variable inside a scope instance (`"stage.factor"`). The
+    /// variable must exist, or loading fails with
+    /// [`LoadError::UnknownVariableOverride`].
+    pub fn variable(mut self, id: impl Into<String>, value: impl ToString) -> Self {
+        self.set_variable(id, value);
+        self
+    }
+
+    /// [`LoadOptions::variable`] on an existing set of options.
+    pub fn set_variable(&mut self, id: impl Into<String>, value: impl ToString) {
+        let id = id.into();
+        let value = value.to_string();
+        match self.variables.iter_mut().find(|(k, _)| *k == id) {
+            Some((_, v)) => *v = value,
+            None => self.variables.push((id, value)),
+        }
+    }
+
+    /// Every variable value set, in the order they were first set.
+    pub fn variables(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.variables.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+}
+
 /// Builds an already-parsed spec into a [`LoadedFlowgraph`].
 pub fn build(spec: FlowgraphSpec) -> Result<LoadedFlowgraph, LoadError> {
-    instantiate::build(spec)
+    build_with(spec, &LoadOptions::default())
+}
+
+/// Builds an already-parsed spec with load-time choices (see
+/// [`LoadOptions`]).
+pub fn build_with(
+    spec: FlowgraphSpec,
+    options: &LoadOptions,
+) -> Result<LoadedFlowgraph, LoadError> {
+    instantiate::build(spec, options)
 }
 
 /// Parses a JSON flowgraph spec and builds it into a [`LoadedFlowgraph`].
@@ -306,4 +379,12 @@ pub fn from_xml(input: &str) -> Result<LoadedFlowgraph, LoadError> {
 /// the format from the file's extension (`.json`, `.toml`, or `.xml`).
 pub fn from_file(path: impl AsRef<Path>) -> Result<LoadedFlowgraph, LoadError> {
     build(parse_file(path)?)
+}
+
+/// [`from_file`] with load-time choices (see [`LoadOptions`]).
+pub fn from_file_with(
+    path: impl AsRef<Path>,
+    options: &LoadOptions,
+) -> Result<LoadedFlowgraph, LoadError> {
+    build_with(parse_file(path)?, options)
 }

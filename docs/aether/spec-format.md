@@ -85,12 +85,16 @@ A scope holds the following fields. Every list is optional.
   dotted paths and `$` references.
 - `type` is a block kind from the [Block reference](blocks.md), or one
   of the structural kinds `entry`, `exit`, and `scope_ref` described in
-  [Reusable scopes](#reusable-scopes).
+  [Reusable scopes](#reusable-scopes). It can also be `"$name"`, a
+  `string` variable holding the kind (see
+  [Choosing at load time](#choosing-at-load-time)).
 - `params` sets the kind's params. Required params must be present.
   Optional ones fall back to their defaults. A param the kind doesn't
   declare is an error (`LoadError::UnknownParam`), so typos don't pass
   silently.
 - `settings` can override the scope's `message_buffer` for one block.
+- `enabled` leaves the block out when it is false (see
+  [Choosing at load time](#choosing-at-load-time)).
 
 ### Param values
 
@@ -204,6 +208,75 @@ one with the same name.
 
 After loading, `loaded.variable("gain_var")` returns the resolved
 `Value`.
+
+## Choosing at load time
+
+A spec can describe several variants of a pipeline and pick one when it
+loads.
+Three things can depend on variables:
+
+| Field | Takes | Effect |
+|-------|-------|--------|
+| `enabled` on a block or connection | `true`, `false`, `"$name"` (a `bool` variable), or any of those negated with `!` | When false, the block or connection is left out. Every connection to or from a left-out block is left out too. |
+| A block's `type` | `"$name"` (a `string` variable) | The block's kind is the variable's value. |
+| A `scope_ref`'s `scope` param | `"$name"` (a `string` variable) | The scope to instantiate is the variable's value. |
+
+This spec reads from a file or from a generated tone, depending on
+`use_file`:
+
+```json
+{
+  "version": "0.0.0",
+  "name": "pick_a_source",
+  "scope": {
+    "id": "global",
+    "variables": [
+      { "id": "use_file", "type": "bool", "value": "false" },
+      { "id": "sink", "type": "string", "value": "vector_sink_f32" }
+    ],
+    "blocks": [
+      { "id": "file", "type": "csv_file_source_f32", "params": { "path": "in.csv" }, "enabled": "$use_file" },
+      {
+        "id": "tone",
+        "type": "signal_source",
+        "params": { "frequency_hz": 5.0, "sample_rate_hz": 100.0, "amplitude": 1.0, "num_samples": 20 },
+        "enabled": "!$use_file"
+      },
+      { "id": "dst", "type": "$sink" }
+    ],
+    "connections": [
+      { "from_block": "file", "to_block": "dst" },
+      { "from_block": "tone", "to_block": "dst" }
+    ]
+  }
+}
+```
+
+A left-out block is never built, so the missing `in.csv` doesn't matter
+unless `use_file` is true.
+It also has no entry in the loaded flowgraph: `loaded.block_id("file")`
+returns `None`.
+`entry` and `exit` blocks can't have an `enabled` condition, because
+leaving one out would renumber the scope's ports.
+
+To choose without editing the file, give variable values when loading.
+They are parsed as each variable's declared type, and they win over a
+`scope_ref`'s `variable_overrides` and over the declared value.
+A variable inside a scope instance takes its dotted path:
+
+```rust,no_run
+use aether::spec::{self, LoadOptions};
+
+let options = LoadOptions::new()
+    .variable("use_file", true)
+    .variable("sink", "print_sink_f32")
+    .variable("stage.factor", 2.5);
+let mut loaded = spec::from_file_with("pipeline.json", &options).unwrap();
+loaded.run();
+```
+
+Naming a variable the spec doesn't declare is a
+`LoadError::UnknownVariableOverride`, so a typo can't go unnoticed.
 
 ## Reusable scopes
 
@@ -378,6 +451,7 @@ specs as data:
 | `parse(text, format)` / `parse_file(path)` | Text or a file to a `FlowgraphSpec`, without building anything. |
 | `serialize(&spec, format)` / `write_file(&spec, path)` | A `FlowgraphSpec` back to text or a file. `parse` reads the output back to an equal spec. |
 | `build(spec)` | A `FlowgraphSpec` to a runnable `LoadedFlowgraph`. |
+| `build_with(spec, &options)` / `from_file_with(path, &options)` | The same, with variable values chosen at load time (see [Choosing at load time](#choosing-at-load-time)). |
 | `from_json` / `from_toml` / `from_xml` / `from_file` | Parse and build in one step. |
 | `SpecFormat::from_path(path)` | Picks the format from `.json`, `.toml`, or `.xml`. |
 
@@ -413,4 +487,5 @@ involved. The main groups:
 | Blocks and params | `UnknownBlockKind`, `UnknownParam`, `MissingParam`, `InvalidParamValue`, `DuplicateBlockId`, `UnknownBlockId` |
 | Variables | `InvalidVariableType`, `InvalidVariableValue`, `InvalidVariableAccess`, `DuplicateVariableId`, `UnknownVariable`, `VariableTypeMismatch` |
 | Wiring and scopes | `Connect` (type mismatch), `Scope` |
+| Load-time choices | `Condition` (a bad `enabled` value), `UnknownVariableOverride` |
 | Resources | `BlockIo` (a file or socket failed to open while building) |

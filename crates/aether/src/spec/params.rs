@@ -186,7 +186,7 @@ fn float_text(v: f64) -> String {
 
 /// Accepts any scalar the three formats can produce and keeps it as
 /// text, so `0.5` and `"0.5"` load identically.
-struct ScalarText(String);
+pub(super) struct ScalarText(pub(super) String);
 
 impl<'de> Deserialize<'de> for ScalarText {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
