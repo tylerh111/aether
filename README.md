@@ -1,34 +1,27 @@
 # Aether
 
-Aether is a small dataflow library for Rust, modeled on GNU Radio's
-block/flowgraph design. You build a **flowgraph** out of independent
-**blocks**. Blocks connect through typed ports, and a cooperative
-scheduler drives them. You can wire a flowgraph up in code, or describe
-it in a JSON, TOML, or XML **spec file** and load it at runtime.
+Aether is a small dataflow library for Rust, modeled on GNU Radio's block/flowgraph design.
+You build a **flowgraph** out of independent **blocks**.
+Blocks connect through typed ports, and a cooperative scheduler drives them.
+You can wire a flowgraph up in code, or describe it in a JSON, TOML, or XML **spec file** and load it at runtime.
 
 - **Sources** produce data (vectors, sine tones, files, stdin, TCP sockets).
 - **Transforms** reshape it (map, scale, moving average, arithmetic, thresholds).
 - **Sinks** consume it (vectors, printing, files, stdout, message logs).
 
-Blocks can also exchange **messages** over a second channel that is
-separate from the data stream. A blocking producer can run on its own
-thread without stalling the scheduler.
+Blocks can also exchange **messages** over a second channel that is separate from the data stream.
+A blocking producer can run on its own thread without stalling the scheduler.
 
-Every block kind a spec can use is described by the **block catalog**
-(`aether::catalog`): its params, port types, and docs. An optional
-studio for building and running pipelines, **`aether-studio`**, is built
-entirely from the catalog, so new blocks show up in it automatically.
+Every block kind a spec can use is described by the **block catalog** (`aether::catalog`): its params, port types, and docs.
+An optional studio for building and running pipelines, **`aether-studio`**, is built entirely from the catalog, so new blocks show up in it automatically.
 
 ![aether-studio showing a pipeline after a run](docs/studio.png)
 
-> Status: early development (`0.0.0`). The API and spec format may still
-> change in breaking ways. See [CHANGES.md](CHANGES.md).
+> Status: early development (`0.0.0`).
+> The API and spec format may still change in breaking ways.
+> See [CHANGES.md](CHANGES.md).
 
-**Documentation:** [docs/](docs/README.md) has guides to the
-[core concepts](docs/aether/concepts.md), [spec files](docs/aether/spec-format.md),
-[blocks](docs/aether/blocks.md), [writing blocks](docs/aether/custom-blocks.md),
-[file formats](docs/aether/file-formats.md), and the
-[studio](docs/studio/user-guide.md).
+**Documentation:** [docs/](docs/README.md) has guides to the [core concepts](docs/aether/concepts.md), [spec files](docs/aether/spec-format.md), [blocks](docs/aether/blocks.md), [writing blocks](docs/aether/custom-blocks.md), [file formats](docs/aether/file-formats.md), and the [studio](docs/studio/user-guide.md).
 
 ## Features
 
@@ -67,19 +60,14 @@ entirely from the catalog, so new blocks show up in it automatically.
 
 ### Spec block kinds
 
-The [Block reference](docs/aether/blocks.md) lists every kind with its
-params and ports. It is generated from the catalog and checked by the
-tests, so it is always current. `cargo run -p aether-studio -- --catalog`
-prints the same information as JSON. There are sources (vectors, sine
-tones, TCP lines, and CSV/binary/`.dat` files), transforms (scale, moving
-average, the two-input arithmetic operators, and threshold), sinks
-(vectors, printing, message log, and files), and the structural kinds
-`entry`, `exit`, and `scope_ref`.
+The [Block reference](docs/aether/blocks.md) lists every kind with its params and ports.
+It is generated from the catalog and checked by the tests, so it is always current.
+`cargo run -p aether-studio -- --catalog` prints the same information as JSON.
+There are sources (vectors, sine tones, TCP lines, and CSV/binary/`.dat` files), transforms (scale, moving average, the two-input arithmetic operators, and threshold), sinks (vectors, printing, message log, and files), and the structural kinds `entry`, `exit`, and `scope_ref`.
 
 ### Adding a block kind
 
-Write the block (implement `Block`), then add **one** entry to
-`crates/aether/src/catalog/builtin.rs`:
+Write the block (implement `Block`), then add **one** entry to `crates/aether/src/catalog/builtin.rs`:
 
 ```rust
 BlockDescriptor::new("scale", Transform, "Multiplies every sample by a constant gain.")
@@ -90,12 +78,14 @@ BlockDescriptor::new("scale", Transform, "Multiplies every sample by a constant 
 ```
 
 That one entry is all it takes:
+
 - **Spec files** can use the new kind, with params checked and `$variables` resolved.
-- **`aether-studio`** lists it in the palette, draws its ports, generates its param editor, and checks it. There is no GUI code to change.
+- **`aether-studio`** lists it in the palette, draws its ports, generates its param editor, and checks it.
+  There is no GUI code to change.
 - **`crates/aether/tests/catalog.rs`** builds it and fails if the declared ports or params don't match what the block actually does.
 
-Override `Block::report` too if the studio should show something after a run. See
-[Writing blocks](docs/aether/custom-blocks.md) for the whole process.
+Override `Block::report` too if the studio should show something after a run.
+See [Writing blocks](docs/aether/custom-blocks.md) for the whole process.
 
 ## Quick start
 
@@ -153,16 +143,15 @@ assert_eq!(fg.get::<VectorSink<i32>>(sink).unwrap().data(), &[2, 4, 6, 8, 10]);
 ```
 
 ```rust
-let mut loaded = aether::spec::from_file("examples/specs/message_pipeline.json")?;
+let mut loaded = aether::spec::from_file("crates/aether/examples/specs/message_pipeline.json")?;
 loaded.run();
 let samples = loaded.get::<aether::blocks::VectorSink<f32>>("capture").unwrap().data();
 ```
 
 ## Studio (`aether-studio`)
 
-The studio is an optional add-on crate (`crates/aether-studio/`), so the
-core crate never depends on it, and a plain `cargo build` / `cargo test`
-doesn't compile it.
+The studio is an optional add-on crate (`crates/aether-studio/`).
+The core crate never depends on it, and a plain `cargo build` / `cargo test` doesn't compile it.
 
 ```sh
 cargo run -p aether-studio                                # empty flowgraph
@@ -170,24 +159,18 @@ cargo run -p aether-studio -- crates/aether/examples/specs/scoped_pipeline.json
 cargo run -p aether-studio -- --catalog                   # print the block catalog as JSON
 ```
 
-- **Build:** click a block in the palette or right-click the canvas, then
-  drag between ports to connect them. Data ports are circles colored by
-  type, and message ports are orange diamonds. Mismatched types are refused.
-- **Edit:** the inspector generates a field for every param from the catalog,
-  with its type, default, docs, inline validation, and a `$` picker
-  showing variables of the matching type. With nothing selected, it edits the
-  spec header, scope settings, and variables.
-- **Scopes:** create scope definitions, open one by double-clicking a
-  `scope_ref` (or from the Scopes list), and use the breadcrumb to go back.
+- **Build:** click a block in the palette or right-click the canvas, then drag between ports to connect them.
+  Data ports are circles colored by type, and message ports are orange diamonds.
+  Mismatched types are refused.
+- **Edit:** the inspector generates a field for every param from the catalog, with its type, default, docs, inline validation, and a `$` picker showing variables of the matching type.
+  With nothing selected, it edits the spec header, scope settings, and variables.
+- **Scopes:** create scope definitions, open one by double-clicking a `scope_ref` (or from the Scopes list), and use the breadcrumb to go back.
   `scope_ref` ports follow the definition's `entry`/`exit` blocks.
 - **Check and run:** problems appear live without building anything.
-  **Run** (F5) builds with the real loader on a background thread and draws
-  each block's report (item counts, a sparkline of collected values) on its node.
-- **Files:** opens and saves `.json`, `.toml`, and `.xml`, so Save As also
-  converts between formats. Node positions are stored next to the spec in
-  `name.layout.json`, which keeps the spec itself clean.
-- **Shortcuts:** Ctrl+Z/Ctrl+Shift+Z undo/redo, Ctrl+D duplicate, Del delete,
-  Ctrl+S/Ctrl+O/Ctrl+N, F5 run.
+  **Run** (F5) builds with the real loader on a background thread and draws each block's report (item counts, a sparkline of collected values) on its node.
+- **Files:** opens and saves `.json`, `.toml`, and `.xml`, so Save As also converts between formats.
+  Node positions are stored next to the spec in `name.layout.json`, which keeps the spec itself clean.
+- **Shortcuts:** Ctrl+Z/Ctrl+Shift+Z undo/redo, Ctrl+D duplicate, Del delete, Ctrl+S/Ctrl+O/Ctrl+N, F5 run.
 
 See the [studio user guide](docs/studio/user-guide.md) for details.
 
@@ -209,26 +192,24 @@ cargo run --example convert_formats_example
 cargo run --example write_stdout -q | cargo run --example read_stdin -q
 ```
 
-Examples find their files relative to the crate, so they run from any
-directory. File examples write to `crates/aether/examples/data/`, which is
-gitignored.
+Examples find their files relative to the crate, so they run from any directory.
+File examples write to `crates/aether/examples/data/`, which is gitignored.
 
 ## Repository layout
 
-```
+```text
 Cargo.toml              # virtual workspace: members = crates/*, default = crates/aether
 crates/
   aether/               # the core library (required): src/, tests/, examples/
   aether-studio/        # optional add-on: visual studio for building and running pipelines
-docs/                   # images used by this README
+docs/                   # guides for both crates, and the README screenshot
 ```
 
-`aether` is the base and the only required crate. Every other crate in
-`crates/` is an optional first-party add-on: it depends on `aether`, and
-`aether` never depends on it. `default-members` is just the core, so
-`cargo build` / `cargo test` at the root never compile an add-on. Build
-one with `-p <name>`, or everything with `--workspace`. A new add-on is a
-new folder in `crates/`; the `crates/*` glob picks it up.
+`aether` is the base and the only required crate.
+Every other crate in `crates/` is an optional first-party add-on: it depends on `aether`, and `aether` never depends on it.
+`default-members` is just the core, so `cargo build` / `cargo test` at the root never compile an add-on.
+Build one with `-p <name>`, or everything with `--workspace`.
+A new add-on is a new folder in `crates/`, and the `crates/*` glob picks it up.
 
 ## Development
 
@@ -242,61 +223,21 @@ cargo clippy --workspace --all-targets
 cargo doc --open
 ```
 
-Commit messages start with a category tag, such as `[feature]`,
-`[refactor]`, `[test]`, `[docs]`, `[fix]`, or `[build]`. Every change is
-recorded in [CHANGES.md](CHANGES.md).
+Commit messages start with a category tag, such as `[feature]`, `[refactor]`, `[test]`, `[docs]`, `[fix]`, or `[build]`.
+Every change is recorded in [CHANGES.md](CHANGES.md).
 
 ## Roadmap
 
-### Near term: rounding out the core
-- [ ] Fix early termination when a lone `ThreadedSource` produces more slowly than the poll timeout (blocking wait or wake notification instead of a fixed 20 ms poll)
-- [ ] Automatic topological ordering in `Flowgraph::run`, so blocks no longer have to be added upstream-first
-- [ ] Graph validation before running: unconnected inputs, cycles, and type mismatches reported up front
-- [ ] More `WireFormat` item types: `i8`/`i16`/`i64`, `u8`/`u16`/`u32`/`u64`, `f64`, `bool`, complex `Complex<f32>`/`Complex<f64>`
-- [ ] Generic spec block kinds instead of per-type names (`vector_source` with `"item_type": "f32"`)
-- [x] File source/sink blocks registered as spec block kinds
-- [ ] Stdio and vector-operator blocks registered as spec block kinds (and a `Vec<f32>` framing block so the vector operators are usable)
-- [ ] `message_connections` spliced through scope `entry`/`exit` boundaries
-- [ ] Spec variables bound to live `SharedVar`s so `access` takes effect without code
-- [ ] `RwLock`-backed `Access` mode for read-heavy shared variables
-- [ ] Typed, structured messages (key/value "PMT"-style payloads) besides plain `String`s
-- [ ] Implement the reserved `flows` key (named or grouped signal paths spanning several connections)
-- [ ] Publish to crates.io with a stable `0.1.0` and semver guarantees
-
-### Mid term: performance and scheduling
-- [ ] Multithreaded scheduler: one thread per block or a work-stealing pool, with backpressure
-- [ ] Bounded data queues with configurable buffer sizes per connection
-- [ ] Zero-copy, chunked processing (`work` over slices or ring buffers rather than item by item)
-- [ ] SIMD-accelerated arithmetic and vector operators
-- [ ] Stream tags: metadata attached to sample positions (timestamps, burst start/end)
-- [ ] Rate-changing blocks: decimation, interpolation, and resampling with correct item accounting
-- [ ] Async integration (`tokio` / `async-std` sources and sinks) as an optional feature
-- [ ] Benchmarks (`criterion`) and throughput regression tracking in CI
-- [ ] Graceful shutdown, cancellation, and pause/resume of a running flowgraph
-- [ ] Runtime reconfiguration: change block parameters through messages or `SharedVar`s while running
-
-### Long term: a full signal-processing and dataflow platform
-- [ ] DSP block library: FIR/IIR filters, FFT/IFFT, windowing, correlation, AGC, mixers, and oscillators
-- [ ] Modulation and demodulation blocks (AM, FM, PSK, QAM, OFDM) and clock and carrier recovery
-- [ ] Hardware I/O: SDR devices (SoapySDR, UHD, RTL-SDR), audio (ALSA, CoreAudio, WASAPI), and serial or GPIO ports
-- [ ] Network I/O: UDP, ZeroMQ, WebSocket, MQTT, and gRPC sources and sinks
-- [ ] Standard data formats: WAV, SigMF, HDF5, Parquet, and Arrow
-- [x] Machine-readable block catalog (`aether::catalog`, `catalog::to_json`)
-- [ ] Runtime-extensible catalog (`Catalog::register`) so applications can add their own block kinds to specs and the GUI
-- [ ] Plugin system: load third-party block libraries dynamically and register their spec kinds
-- [ ] Hierarchical blocks defined in Rust code as well as in specs
-- [ ] Distributed flowgraphs: split one graph across processes or machines with transparent transport
-- [ ] GPU offload (wgpu, CUDA, or Vulkan compute) for heavy transforms
-- [x] Visual flowgraph editor (desktop) that reads and writes spec files (`aether-studio`)
-- [ ] Live view in the editor: stream values and counters from a running flowgraph instead of reporting only after it finishes
-- [ ] Web build of `aether-studio` (egui runs on wasm) running flowgraphs in the browser
-- [ ] Live introspection: per-block throughput, queue depths, and a debugging and tracing UI
-- [ ] Python bindings (PyO3) and a C ABI for embedding in other languages
-- [ ] WebAssembly target for running flowgraphs in the browser
-- [ ] Embedded / `no_std` subset for microcontroller pipelines
-- [ ] Spec schema published as JSON Schema (generated from the catalog), with editor autocompletion and a `aether lint` CLI
-- [ ] Editor niceties: copy/paste across scopes, multi-select and box select, minimap, "extract selection into a scope", search
-- [ ] `aether` command-line runner: `aether run pipeline.toml --set gain=0.5`
+- **A sturdier core:** order blocks automatically, validate graphs before running, and stop, pause, or reconfigure a flowgraph while it runs.
+- **More data types and richer streams:** more item types (including complex numbers), structured messages, stream tags, and rate-changing blocks.
+- **Performance:** a multithreaded scheduler with backpressure, chunked zero-copy processing, SIMD and GPU offload, and benchmarks to track it.
+- **A signal-processing library:** filters, FFTs, oscillators, and modulation and demodulation blocks.
+- **Connecting to the world:** hardware (SDRs, audio, serial), network protocols, async runtimes, and standard data formats such as WAV, SigMF, and Arrow.
+- **Extensibility:** let applications and third-party plugins register their own block kinds, and define hierarchical blocks in code as well as in specs.
+- **A complete spec language:** generic block kinds, message wiring across scopes, live shared variables, and a published JSON Schema.
+- **A better studio:** live views of a running flowgraph, introspection and debugging, a web build, and everyday editing conveniences.
+- **More ways to use Aether:** a command-line runner, Python and C bindings, WebAssembly and embedded targets, and distributed flowgraphs.
+- **A stable release:** publish to crates.io with semver guarantees and choose a license.
 
 ## License
 
