@@ -31,6 +31,7 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 | Core | `Block` trait | Implement `work()` to write your own block. `WorkStatus` is `Ok`, `Idle`, or `Done`. |
 | Core | `Flowgraph` scheduler | Single-threaded and cooperative. Runs blocks in insertion order until no progress is made. Look blocks up by type with `get` / `get_mut`. |
 | Core | Typed ports | Item types are checked when you connect. `InputPort` / `OutputPort` with any item type `T: Clone`. |
+| Core | Live control | Change live params and live variables while a flowgraph runs, from the flowgraph, a thread-safe `control::Handle`, or `param_setter` / `variable_setter` blocks. `Handle::stop` ends a run from another thread. See [Live control](docs/aether/live-control.md). |
 | Core | Fan-out | One output can feed any number of inputs. Each input receives a clone of every item. |
 | Core | Multi-input blocks | Inputs are paired element-wise, and the extra items on the longer stream are dropped when the shorter one closes. |
 | Messages | Message ports | Typed `MessageOutbox` → `MessageInbox` connections, separate from data ports, handled in their own pass each round. |
@@ -39,6 +40,7 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 | Sources | Files and streams | `BinaryFileSource`, `CsvFileSource`, `AetherFileSource`, `StdinSource`. |
 | Sources | Threaded / network | `ThreadedSource` (any blocking generator on a background thread), `TcpLineSource`. |
 | Transforms | Element-wise | `Map` (closure), `Scale`, `MovingAverage`, `Threshold` (passes data through and emits alert messages). |
+| Transforms | Switching | `Select` passes one of two inputs and `Route` sends to one of two outputs. Each has a live `active` param. |
 | Transforms | Scalar arithmetic | `Add`, `Subtract`, `Multiply`, `Divide`, `Max`, `Min`, or the generic `BinaryOp`. |
 | Transforms | Vector arithmetic | `VecAdd` … `VecMin` over `Vec<f32>` frames, or the generic `VecBinaryOp`. |
 | Sinks | Collection and display | `VectorSink`, `PrintSink`, `MessageLog`. |
@@ -49,6 +51,8 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 | Specs | Formats | JSON, TOML, and XML through `spec::from_json` / `from_toml` / `from_xml` / `from_file`. |
 | Specs | Header | `version` (checked against the crate version), `name`, `description`, `author`, `license`. |
 | Specs | Variables | Typed (`i32`, `f32`, `bool`, `string`) and referenced from params as `$name`. Type-checked at load time. |
+| Specs | Load-time choices | `enabled` conditions on blocks and connections, `"type": "$name"` to pick a block kind, `$name` scope references, and variable values passed in with `spec::LoadOptions`. |
+| Specs | Live variables | `"live": true` keeps a variable changeable while running, and every param bound to it follows it. |
 | Specs | Scopes | Reusable, nestable subgraphs with `entry` / `exit` boundaries, `scope_ref` instantiation, `variable_overrides`, lexical lookup, and dotted-path access (`"stage.capture"`). |
 | Specs | Message wiring | `message_connections`, plus per-scope and per-block `settings`. |
 | Specs | Errors | Structured `LoadError` variants for every failure mode, such as unknown block kinds, type mismatches, and bad scope wiring. |
@@ -56,9 +60,9 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 | Specs | Editing | `spec::parse` / `serialize` / `write_file` read and write specs without building them, round-tripping exactly in all three formats. |
 | Catalog | `aether::catalog` | One `BlockDescriptor` per block kind (params with kinds, defaults, and docs; typed data and message ports; summary). The loader builds through it, and `catalog::to_json()` exports it. |
 | Catalog | Reports | `Block::report` lets a block describe its state after a run (summary plus a plottable series). `LoadedFlowgraph::reports()` collects them. |
-| Studio | `aether-studio` | Optional node editor: catalog-driven palette, typed connections, generated param editors, scopes, variables, undo/redo, static checks, and Run with results drawn on the nodes. |
-| Bindings | `aether-python` | Optional Python package `aether`: build pipelines from catalog kinds, write blocks in Python with typed ports, load and extend specs. Ships `.pyi` stubs. |
-| Bindings | `aether-c` | Optional C library with `aether.h`: build pipelines from catalog kinds, write blocks in C, load and extend specs. Shared and static builds. |
+| Studio | `aether-studio` | Optional node editor: catalog-driven palette, typed connections, generated param editors, scopes, variables, undo/redo, static checks (including load-time conditions and live variables), and Run and Stop with results drawn on the nodes. |
+| Bindings | `aether-python` | Optional Python package `aether`: build pipelines from catalog kinds, write blocks in Python with typed ports, load and extend specs with variable values, and change a running flowgraph through a `Handle`. The GIL is released while it runs. Ships `.pyi` stubs. |
+| Bindings | `aether-c` | Optional C library with `aether.h`: build pipelines from catalog kinds, write blocks in C, load and extend specs with variable values, and change a running flowgraph through an `AetherHandle`. Shared and static builds. |
 | Bindings | `aether::dynamic` | Runtime-typed ports (`f32`, `i32`, `f64`, `bool`, `string`, `bytes`) that let blocks in other languages connect to built-in blocks. |
 | Variables | `SharedVar<T>` | A live, thread-shareable value, mutex-backed (`Access::Safe`) or lock-free atomic (`Access::Unsafe`). |
 
@@ -67,7 +71,7 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 The [Block reference](docs/aether/blocks.md) lists every kind with its params and ports.
 It is generated from the catalog and checked by the tests, so it is always current.
 `cargo run -p aether-studio -- --catalog` prints the same information as JSON.
-There are sources (vectors, sine tones, TCP lines, and CSV/binary/`.dat` files), transforms (scale, moving average, the two-input arithmetic operators, and threshold), sinks (vectors, printing, message log, and files), and the structural kinds `entry`, `exit`, and `scope_ref`.
+There are sources (vectors, sine tones, TCP lines, and CSV/binary/`.dat` files), transforms (scale, moving average, the two-input arithmetic operators, threshold, select, and route), sinks (vectors, printing, message log, files, and the `param_setter` / `variable_setter` blocks that change a running flowgraph), and the structural kinds `entry`, `exit`, and `scope_ref`.
 
 ### Adding a block kind
 
@@ -173,9 +177,10 @@ cargo run -p aether-studio -- --catalog                   # print the block cata
   `scope_ref` ports follow the definition's `entry`/`exit` blocks.
 - **Check and run:** problems appear live without building anything.
   **Run** (F5) builds with the real loader on a background thread and draws each block's report (item counts, a sparkline of collected values) on its node.
+  **Stop** (Shift+F5) ends a run that never finishes on its own.
 - **Files:** opens and saves `.json`, `.toml`, and `.xml`, so Save As also converts between formats.
   Node positions are stored next to the spec in `name.layout.json`, which keeps the spec itself clean.
-- **Shortcuts:** Ctrl+Z/Ctrl+Shift+Z undo/redo, Ctrl+D duplicate, Del delete, Ctrl+S/Ctrl+O/Ctrl+N, F5 run.
+- **Shortcuts:** Ctrl+Z/Ctrl+Shift+Z undo/redo, Ctrl+D duplicate, Del delete, Ctrl+S/Ctrl+O/Ctrl+N, F5 run, Shift+F5 stop.
 
 See the [studio user guide](docs/studio/user-guide.md) for details.
 
@@ -287,7 +292,7 @@ Every change is recorded in [CHANGES.md](CHANGES.md).
   - [ ] Make a live variable's `access` setting choose how its value is shared between threads.
   - [ ] Publish a JSON Schema for spec files.
 - **Tools and distribution**
-  - [ ] Add a Stop button to the studio for runs that never end.
+  - [x] Add a Stop button to the studio for runs that never end.
   - [ ] Add an `aether run` command-line runner for spec files.
   - [x] Release the Python GIL while a flowgraph runs.
   - [ ] Publish the crates to crates.io and the Python package to PyPI.

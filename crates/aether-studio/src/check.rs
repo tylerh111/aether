@@ -7,7 +7,7 @@
 
 use std::str::FromStr;
 
-use aether::spec::{self, BlockSpec, ParamValue};
+use aether::spec::{self, BlockSpec, Condition, ParamValue};
 use aether::variable::{Access, DataType, Value};
 
 use crate::document::{Channel, Document, ScopePath};
@@ -118,7 +118,48 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
         if scope.blocks[..i].iter().any(|b| b.id == block.id) {
             push(Error, id, format!("duplicate block id '{}'", block.id));
         }
-        match NodeKind::of(block) {
+        let kind = NodeKind::resolve(doc, path, block);
+        if let Some(var_name) = block.kind.strip_prefix('$') {
+            match variables.iter().find(|v| v.id == var_name) {
+                None => push(
+                    if in_root { Error } else { Warning },
+                    id,
+                    format!("type refers to unknown variable '${var_name}'"),
+                ),
+                Some(v) if v.data_type != DataType::String.name() => push(
+                    Error,
+                    id,
+                    format!(
+                        "type needs a string variable, but '${var_name}' is {}",
+                        v.data_type
+                    ),
+                ),
+                Some(_) => {}
+            }
+        }
+        if let Some(cond) = &block.enabled {
+            if matches!(kind, NodeKind::Entry | NodeKind::Exit) {
+                push(
+                    Error,
+                    id,
+                    format!("{} blocks can't be disabled", block.kind),
+                );
+            } else {
+                check_condition(doc, path, cond, &mut |severity, message| {
+                    push(severity, id, format!("enabled: {message}"))
+                });
+            }
+        }
+        match kind {
+            NodeKind::Unknown if block.kind.starts_with('$') => {
+                if let Some(Value::String(k)) = doc.variable_value(path, &block.kind[1..]) {
+                    push(
+                        Error,
+                        id,
+                        format!("unknown block type '{k}' (from {})", block.kind),
+                    );
+                }
+            }
             NodeKind::Unknown => push(Error, id, format!("unknown block type '{}'", block.kind)),
             NodeKind::Entry | NodeKind::Exit if in_root => push(
                 Error,
@@ -186,6 +227,13 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                                     v.data_type
                                 ),
                             ),
+                            Some(v) if v.live && !param.is_live() => push(
+                                Error,
+                                id,
+                                format!(
+                                    "'{name}' can't follow live variable '${var_name}': it can't change while the flowgraph runs"
+                                ),
+                            ),
                             Some(_) => {}
                         }
                         continue;
@@ -204,6 +252,25 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                         push(Error, id, format!("'{name}': {e}"));
                     }
                 }
+                if d.kind() == "variable_setter"
+                    && let Some(name) = block.params.scalar("variable")
+                {
+                    match variables.iter().find(|v| v.id == name) {
+                        Some(v) if v.live => {}
+                        Some(_) => push(
+                            Error,
+                            id,
+                            format!(
+                                "variable '{name}' isn't live, so it can't be set while running"
+                            ),
+                        ),
+                        None => push(
+                            if in_root { Error } else { Warning },
+                            id,
+                            format!("no live variable '{name}' is visible here"),
+                        ),
+                    }
+                }
                 for param in d.params().iter().filter(|p| p.is_required()) {
                     if block.params.get(param.name()).is_none() {
                         push(
@@ -214,6 +281,25 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                     }
                 }
             }
+        }
+    }
+
+    // Connection conditions.
+    let conditions = scope
+        .connections
+        .iter()
+        .map(|c| (&c.to_block, c.enabled.as_ref()))
+        .chain(
+            scope
+                .message_connections
+                .iter()
+                .map(|c| (&c.to_block, c.enabled.as_ref())),
+        );
+    for (to, cond) in conditions {
+        if let Some(cond) = cond {
+            check_condition(doc, path, cond, &mut |severity, message| {
+                push(severity, Some(to), format!("connection enabled: {message}"))
+            });
         }
     }
 
@@ -266,7 +352,7 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
         }
         if wire.channel == Channel::Message {
             for b in [from, to] {
-                if !matches!(NodeKind::of(b), NodeKind::Catalog(_)) {
+                if !matches!(NodeKind::resolve(doc, path, b), NodeKind::Catalog(_)) {
                     push(
                         Error,
                         Some(&b.id),
@@ -280,9 +366,10 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
     // Unconnected data inputs never close, so the block never finishes.
     for block in &scope.blocks {
         if !matches!(
-            NodeKind::of(block),
+            NodeKind::resolve(doc, path, block),
             NodeKind::Catalog(_) | NodeKind::ScopeRef
-        ) {
+        ) || doc.block_enabled(path, block) == Ok(false)
+        {
             continue;
         }
         let ports = node_ports(doc, path, block);
@@ -299,6 +386,28 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                 );
             }
         }
+    }
+}
+
+/// Checks an `enabled` condition. In a scope definition an unknown
+/// variable is only a warning: it may come from where the scope is used.
+fn check_condition(
+    doc: &Document,
+    path: &[usize],
+    cond: &Condition,
+    push: &mut impl FnMut(Severity, String),
+) {
+    if let Err(e) = doc.condition(path, Some(cond)) {
+        let name = cond.0.trim().trim_start_matches('!').trim_start();
+        let unknown = name
+            .strip_prefix('$')
+            .is_some_and(|n| !doc.visible_variables(path).iter().any(|v| v.id == n));
+        let severity = if unknown && !path.is_empty() {
+            Severity::Warning
+        } else {
+            Severity::Error
+        };
+        push(severity, e);
     }
 }
 

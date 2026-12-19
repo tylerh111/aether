@@ -74,12 +74,23 @@ impl Eq for NodeKind {}
 
 impl NodeKind {
     pub fn of(block: &BlockSpec) -> Self {
-        match block.kind.as_str() {
+        Self::of_kind(&block.kind)
+    }
+
+    /// The node kind for `type` text `kind`.
+    pub fn of_kind(kind: &str) -> Self {
+        match kind {
             k if k == spec::ENTRY_KIND => NodeKind::Entry,
             k if k == spec::EXIT_KIND => NodeKind::Exit,
             k if k == spec::SCOPE_REF_KIND => NodeKind::ScopeRef,
             k => catalog::find(k).map_or(NodeKind::Unknown, NodeKind::Catalog),
         }
+    }
+
+    /// Like [`NodeKind::of`], but a `$name` type is resolved through the
+    /// variables visible from scope `path`.
+    pub fn resolve(doc: &Document, path: &[usize], block: &BlockSpec) -> Self {
+        Self::of_kind(&doc.resolved_kind(path, block))
     }
 }
 
@@ -112,7 +123,7 @@ const MAX_DEPTH: usize = 16;
 
 fn node_ports_depth(doc: &Document, path: &[usize], block: &BlockSpec, depth: usize) -> NodePorts {
     let ports = |list: &[PortDescriptor]| list.iter().map(Port::from_descriptor).collect();
-    match NodeKind::of(block) {
+    match NodeKind::resolve(doc, path, block) {
         NodeKind::Catalog(d) => NodePorts {
             inputs: ports(d.inputs()),
             outputs: ports(d.outputs()),
@@ -181,7 +192,10 @@ fn boundary_port(doc: &Document, path: &[usize], id: &str, entry: bool, depth: u
     let Some(peer_block) = doc.block(path, peer_id) else {
         return Port::any();
     };
-    if matches!(NodeKind::of(peer_block), NodeKind::Entry | NodeKind::Exit) {
+    if matches!(
+        NodeKind::resolve(doc, path, peer_block),
+        NodeKind::Entry | NodeKind::Exit
+    ) {
         return Port::any();
     }
     let ports = node_ports_depth(doc, path, peer_block, depth + 1);
@@ -250,7 +264,7 @@ pub fn check_wire(doc: &Document, path: &[usize], wire: &Wire) -> Result<(), Str
     }
     if wire.channel == Channel::Message {
         for b in [from, to] {
-            if !matches!(NodeKind::of(b), NodeKind::Catalog(_)) {
+            if !matches!(NodeKind::resolve(doc, path, b), NodeKind::Catalog(_)) {
                 return Err(format!(
                     "'{}' is a {}; message connections only join concrete blocks",
                     b.id, b.kind
@@ -268,16 +282,18 @@ pub fn check_wire(doc: &Document, path: &[usize], wire: &Wire) -> Result<(), Str
                 }
         })
     };
-    if NodeKind::of(from) == NodeKind::Entry && boundary_taken(&from.id, true) {
+    if NodeKind::resolve(doc, path, from) == NodeKind::Entry && boundary_taken(&from.id, true) {
         return Err(format!(
             "entry '{}' already has its one connection",
             from.id
         ));
     }
-    if NodeKind::of(to) == NodeKind::Exit && boundary_taken(&to.id, false) {
+    if NodeKind::resolve(doc, path, to) == NodeKind::Exit && boundary_taken(&to.id, false) {
         return Err(format!("exit '{}' already has its one connection", to.id));
     }
-    if NodeKind::of(from) == NodeKind::Entry && NodeKind::of(to) == NodeKind::Exit {
+    if NodeKind::resolve(doc, path, from) == NodeKind::Entry
+        && NodeKind::resolve(doc, path, to) == NodeKind::Exit
+    {
         return Err("an entry can't connect straight to an exit".to_string());
     }
     if doc.wires(path).contains(wire) {

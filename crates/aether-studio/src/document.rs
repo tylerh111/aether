@@ -5,12 +5,14 @@
 //! block-specific comes from [`aether::catalog`].
 
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use aether::catalog;
 use aether::spec::{
-    self, BlockSpec, ConnectionSpec, FlowgraphSpec, MessageConnectionSpec, ParamValue, Params,
-    ScopeSpec, Settings, VariableSpec,
+    self, BlockSpec, Condition, ConnectionSpec, FlowgraphSpec, MessageConnectionSpec, ParamValue,
+    Params, ScopeSpec, Settings, VariableSpec,
 };
+use aether::variable::{DataType, Value};
 
 use crate::layout::Layout;
 
@@ -264,8 +266,20 @@ impl Document {
         out
     }
 
-    /// The definition a `scope_ref` in scope `path` naming `name` refers to.
+    /// The definition a `scope_ref` in scope `path` naming `name` refers
+    /// to. A `$name` is resolved through a visible string variable first.
     pub fn resolve_scope(&self, path: &[usize], name: &str) -> Option<ScopePath> {
+        let resolved;
+        let name = match name.strip_prefix('$') {
+            Some(var) => match self.variable_value(path, var)? {
+                Value::String(s) => {
+                    resolved = s;
+                    resolved.as_str()
+                }
+                _ => return None,
+            },
+            None => name,
+        };
         self.visible_scopes(path)
             .into_iter()
             .find(|(id, _)| id == name)
@@ -284,6 +298,44 @@ impl Document {
             }
         }
         out
+    }
+
+    /// The value of variable `name` as seen from scope `path`, or `None`
+    /// if no variable by that name is visible or its value doesn't parse.
+    pub fn variable_value(&self, path: &[usize], name: &str) -> Option<Value> {
+        let var = self
+            .visible_variables(path)
+            .into_iter()
+            .find(|v| v.id == name)?;
+        let data_type = DataType::from_str(&var.data_type).ok()?;
+        Value::parse(data_type, &var.value).ok()
+    }
+
+    /// The kind block `block` in scope `path` builds: its `type`, with a
+    /// `$name` reference resolved through a visible string variable.
+    /// Falls back to the text as written if it can't be resolved.
+    pub fn resolved_kind(&self, path: &[usize], block: &BlockSpec) -> String {
+        match block.kind.strip_prefix('$') {
+            Some(name) => match self.variable_value(path, name) {
+                Some(Value::String(kind)) => kind,
+                _ => block.kind.clone(),
+            },
+            None => block.kind.clone(),
+        }
+    }
+
+    /// Whether block `block` in scope `path` is built, from its
+    /// `enabled` condition and the variables visible there.
+    pub fn block_enabled(&self, path: &[usize], block: &BlockSpec) -> Result<bool, String> {
+        self.condition(path, block.enabled.as_ref())
+    }
+
+    /// Evaluates an optional `enabled` condition; none means enabled.
+    pub fn condition(&self, path: &[usize], cond: Option<&Condition>) -> Result<bool, String> {
+        match cond {
+            Some(cond) => cond.evaluate(|name| self.variable_value(path, name)),
+            None => Ok(true),
+        }
     }
 
     /// Adds a new scope definition inside scope `path`, with one entry
@@ -630,6 +682,24 @@ impl Document {
                 for name in names {
                     block.params.set(name, ParamValue::Scalar(new_ref.clone()));
                 }
+                if block.kind == old_ref {
+                    block.kind = new_ref.clone();
+                }
+                if block.kind == "variable_setter"
+                    && block.params.scalar("variable") == Some(old.as_str())
+                {
+                    block
+                        .params
+                        .set("variable", ParamValue::Scalar(new.to_string()));
+                }
+                rename_in_condition(&mut block.enabled, &old_ref, &new_ref);
+            }
+            let scope = self.scope_mut(&scope_path);
+            for c in &mut scope.connections {
+                rename_in_condition(&mut c.enabled, &old_ref, &new_ref);
+            }
+            for c in &mut scope.message_connections {
+                rename_in_condition(&mut c.enabled, &old_ref, &new_ref);
             }
         }
         Ok(())
@@ -671,6 +741,19 @@ fn rename_in(field: &mut String, old: &str, new: &str) {
 
 /// Block, scope, and variable ids end up in dotted paths and `$name`
 /// references, so they can't be empty or contain `.`, `$`, or spaces.
+/// Rewrites a `$old` or `!$old` condition to use `new_ref` instead.
+fn rename_in_condition(cond: &mut Option<Condition>, old_ref: &str, new_ref: &str) {
+    let Some(c) = cond else { return };
+    let text = c.0.trim();
+    let (negate, rest) = match text.strip_prefix('!') {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, text),
+    };
+    if rest == old_ref {
+        c.0 = format!("{}{new_ref}", if negate { "!" } else { "" });
+    }
+}
+
 pub fn validate_id(id: &str) -> Result<(), String> {
     if id.is_empty() {
         return Err("id can't be empty".to_string());

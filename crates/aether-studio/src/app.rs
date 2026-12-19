@@ -162,6 +162,13 @@ impl AetherApp {
         self.show_bottom = true;
     }
 
+    /// Asks a run in progress to stop (no-op if nothing is running).
+    pub fn stop_run(&mut self) {
+        if let Some(run) = &self.run {
+            run.stop();
+        }
+    }
+
     fn delete_selection(&mut self) {
         match std::mem::take(&mut self.selection) {
             Selection::Block(id) => self.doc.remove_block(&self.scope, &id),
@@ -174,7 +181,7 @@ impl AetherApp {
         let cmd = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
         let cmd_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
         let typing = ctx.egui_wants_keyboard_input();
-        let (save_as, save, open, new, redo, undo, run, dup) = ctx.input_mut(|i| {
+        let (save_as, save, open, new, redo, undo, stop, run, dup) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&cmd_shift(Key::S)),
                 i.consume_shortcut(&cmd(Key::S)),
@@ -183,6 +190,8 @@ impl AetherApp {
                 !typing
                     && (i.consume_shortcut(&cmd_shift(Key::Z)) || i.consume_shortcut(&cmd(Key::Y))),
                 !typing && i.consume_shortcut(&cmd(Key::Z)),
+                // Before F5, which would also match Shift+F5.
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::SHIFT, Key::F5)),
                 i.consume_shortcut(&cmd(Key::R))
                     || i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::F5)),
                 !typing && i.consume_shortcut(&cmd(Key::D)),
@@ -205,7 +214,9 @@ impl AetherApp {
         if redo {
             self.doc.redo();
         }
-        if run {
+        if stop {
+            self.stop_run();
+        } else if run {
             self.start_run();
         }
         if dup
@@ -312,6 +323,13 @@ impl AetherApp {
                     ui.close();
                 }
                 if ui
+                    .add_enabled(self.run.is_some(), egui::Button::new("Stop  (Shift+F5)"))
+                    .clicked()
+                {
+                    self.stop_run();
+                    ui.close();
+                }
+                if ui
                     .button("Copy catalog JSON")
                     .on_hover_text("Every block kind this build of aether knows, as JSON")
                     .clicked()
@@ -340,14 +358,29 @@ impl AetherApp {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let running = self.run.is_some();
-                let run_label = if running { "Running…" } else { "Run" };
-                if ui
-                    .add_enabled(!running, egui::Button::new(run_label))
-                    .on_hover_text("Build with the aether loader and run to completion (F5)")
-                    .clicked()
-                {
-                    self.start_run();
+                match &self.run {
+                    Some(run) => {
+                        let stopping = run.stopping();
+                        let label = if stopping { "Stopping…" } else { "Stop" };
+                        if ui
+                            .add_enabled(!stopping, egui::Button::new(label))
+                            .on_hover_text("Stop the run after the current round (Shift+F5)")
+                            .clicked()
+                        {
+                            self.stop_run();
+                        }
+                    }
+                    None => {
+                        if ui
+                            .button("Run")
+                            .on_hover_text(
+                                "Build with the aether loader and run to completion (F5)",
+                            )
+                            .clicked()
+                        {
+                            self.start_run();
+                        }
+                    }
                 }
                 let errors = self
                     .problems
@@ -513,11 +546,23 @@ impl AetherApp {
                     ui.spinner();
                     ui.label(format!("running for {:.1}s…", run.elapsed().as_secs_f32()));
                 }
-                (None, Some(RunOutcome::Finished { elapsed, reports })) => {
+                (
+                    None,
+                    Some(RunOutcome::Finished {
+                        elapsed,
+                        reports,
+                        stopped,
+                    }),
+                ) => {
+                    let (color, verb) = if *stopped {
+                        (Color32::from_rgb(220, 180, 60), "stopped after")
+                    } else {
+                        (Color32::from_rgb(120, 200, 140), "finished in")
+                    };
                     ui.colored_label(
-                        Color32::from_rgb(120, 200, 140),
+                        color,
                         format!(
-                            "finished in {:.1} ms, {} block report(s)",
+                            "{verb} {:.1} ms, {} block report(s)",
                             elapsed.as_secs_f64() * 1000.0,
                             reports.len()
                         ),

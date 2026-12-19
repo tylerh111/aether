@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use aether::BlockReport;
 use aether::catalog::{ParamDescriptor, ParamKind};
-use aether::spec::{self, ParamValue, VariableOverrideSpec};
+use aether::spec::{self, Condition, ParamValue, VariableOverrideSpec};
 use aether::variable::{Access, DataType, Value};
 use eframe::egui::{self, Color32, Id, RichText, TextEdit, Ui, vec2};
 
@@ -111,10 +111,13 @@ fn block_inspector(
     status: &mut Option<(String, bool)>,
 ) {
     let block = doc.block(path, id).unwrap().clone();
-    let kind = NodeKind::of(&block);
+    let kind = NodeKind::resolve(doc, path, &block);
 
     ui.horizontal(|ui| {
         ui.heading(&block.kind);
+        if block.kind.starts_with('$') {
+            ui.heading(format!("→ {}", doc.resolved_kind(path, &block)));
+        }
     });
     match kind {
         NodeKind::Catalog(d) => {
@@ -145,6 +148,22 @@ fn block_inspector(
                 }
             }
             ui.end_row();
+            if !matches!(kind, NodeKind::Entry | NodeKind::Exit) {
+                ui.label("enabled").on_hover_text(
+                    "true, false, $name or !$name (a bool variable); empty means always",
+                );
+                let mut text = block
+                    .enabled
+                    .as_ref()
+                    .map(|c| c.0.clone())
+                    .unwrap_or_default();
+                if live_text(ui, doc, &mut text, 160.0, "always")
+                    && let Some(b) = doc.block_mut(path, id)
+                {
+                    b.enabled = (!text.trim().is_empty()).then_some(Condition(text));
+                }
+                ui.end_row();
+            }
         });
     // The block may have just been renamed.
     let Selection::Block(id) = selection.clone() else {
@@ -433,7 +452,14 @@ fn scope_ref_editor(ui: &mut Ui, doc: &mut Document, path: &ScopePath, id: &str)
             &current
         })
         .show_ui(ui, |ui| {
-            for (name, _) in &choices {
+            // A string variable picks the definition when the spec loads.
+            let vars = doc
+                .visible_variables(path)
+                .into_iter()
+                .filter(|v| v.data_type == DataType::String.name())
+                .map(|v| format!("${}", v.id));
+            let names: Vec<String> = choices.iter().map(|(n, _)| n.clone()).chain(vars).collect();
+            for name in &names {
                 if ui.selectable_label(*name == current, name).clicked() && *name != current {
                     doc.checkpoint();
                     doc.block_mut(path, id)
@@ -559,11 +585,11 @@ fn scope_inspector(
     let count = doc.scope(path).variables.len();
     let mut remove = None;
     egui::Grid::new(("vars", path.clone()))
-        .num_columns(5)
+        .num_columns(6)
         .striped(true)
         .show(ui, |ui| {
             if count > 0 {
-                for h in ["id", "type", "value", "access", ""] {
+                for h in ["id", "type", "value", "access", "live", ""] {
                     ui.label(RichText::new(h).small().weak());
                 }
                 ui.end_row();
@@ -619,6 +645,17 @@ fn scope_inspector(
                             }
                         }
                     });
+                let mut live = var.live;
+                if ui
+                    .checkbox(&mut live, "")
+                    .on_hover_text(
+                        "Changeable while the flowgraph runs: every param that uses it must be a live param",
+                    )
+                    .changed()
+                {
+                    doc.checkpoint();
+                    doc.scope_mut(path).variables[i].live = live;
+                }
                 if ui
                     .small_button("x")
                     .on_hover_text("Remove variable")

@@ -121,6 +121,9 @@ struct NodeView<'a> {
     params: Vec<String>,
     report: Option<&'a BlockReport>,
     worst: Option<Severity>,
+    /// False when the block's `enabled` condition is false, so loading
+    /// the spec leaves it out.
+    enabled: bool,
     /// Top-left, in canvas units.
     pos: Pos2,
 }
@@ -238,7 +241,7 @@ pub fn show(
                 .min();
             NodeView {
                 block,
-                kind: NodeKind::of(block),
+                kind: NodeKind::resolve(doc, path, block),
                 ports: node_ports(doc, path, block),
                 params: param_lines(block),
                 report: if path.is_empty() {
@@ -247,6 +250,7 @@ pub fn show(
                     None
                 },
                 worst,
+                enabled: doc.block_enabled(path, block) != Ok(false),
                 pos: doc
                     .layout
                     .get(&scope_key, &block.id)
@@ -422,6 +426,14 @@ pub fn show(
         });
         let selected = *selection == Selection::Block(id.clone());
         paint_node(&painter, ui, view, node_rect, zoom, selected);
+        if !view.enabled {
+            // Fade disabled blocks into the background.
+            painter.rect_filled(
+                node_rect,
+                CornerRadius::same((6.0 * zoom) as u8),
+                ui.visuals().extreme_bg_color.gamma_multiply(0.65),
+            );
+        }
         node_tooltip(resp, view);
     }
     if let Some((id, delta)) = moved {
@@ -912,6 +924,10 @@ fn node_tooltip(resp: Response, view: &NodeView) {
             .find(|s| s.kind == view.block.kind)
             .map(|s| s.summary.to_string())
             .unwrap_or_default(),
+    };
+    let summary = match &view.block.enabled {
+        Some(cond) if !view.enabled => format!("{summary}\nDisabled: enabled is {}", cond.0),
+        _ => summary,
     };
     resp.on_hover_text_at_pointer(summary);
 }

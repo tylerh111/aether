@@ -31,10 +31,24 @@ fn wire(from: &str, fp: usize, to: &str, tp: usize) -> Wire {
     }
 }
 
+/// A new document with the live variable a new `variable_setter`
+/// points at.
+fn doc_with_live_gain() -> Document {
+    let mut doc = Document::new();
+    doc.spec.scope.variables.push(spec::VariableSpec {
+        id: "gain".into(),
+        data_type: "f32".into(),
+        value: "1.0".into(),
+        access: None,
+        live: true,
+    });
+    doc
+}
+
 #[test]
 fn every_catalog_kind_can_be_added_with_valid_defaults() {
     for d in catalog::blocks() {
-        let mut doc = Document::new();
+        let mut doc = doc_with_live_gain();
         let id = doc.add_block(&[], d.kind(), [0.0, 0.0]);
         let block = doc.block(&[], &id).unwrap().clone();
         assert!(matches!(NodeKind::of(&block), NodeKind::Catalog(_)));
@@ -77,15 +91,7 @@ fn every_catalog_kind_can_be_added_with_valid_defaults() {
 fn every_kind_built_from_gui_defaults_loads_with_the_real_loader() {
     // What the GUI writes must be what aether accepts.
     for d in catalog::blocks().iter().filter(|d| !d.is_opens_resources()) {
-        let mut doc = Document::new();
-        // The live variable a new variable_setter points at.
-        doc.spec.scope.variables.push(spec::VariableSpec {
-            id: "gain".into(),
-            data_type: "f32".into(),
-            value: "1.0".into(),
-            access: None,
-            live: true,
-        });
+        let mut doc = doc_with_live_gain();
         doc.add_block(&[], d.kind(), [0.0, 0.0]);
         for format in spec::SpecFormat::ALL {
             let text = spec::serialize(&doc.spec, format).unwrap();
@@ -320,4 +326,233 @@ fn save_writes_spec_and_layout_sidecar() {
         assert!(Layout::sidecar_path(&path).exists());
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A document with variables `kind` (string) and `on` (bool) and a block
+/// whose type is `$kind` and whose `enabled` is `!$on`.
+fn load_time_doc() -> (Document, String) {
+    let mut doc = Document::new();
+    for (id, data_type, value) in [
+        ("kind", "string", "vector_source_f32"),
+        ("on", "bool", "true"),
+    ] {
+        doc.add_variable(&[]);
+        let var = doc.scope_mut(&[]).variables.last_mut().unwrap();
+        var.id = id.into();
+        var.data_type = data_type.into();
+        var.value = value.into();
+    }
+    let src = doc.add_block(&[], "vector_source_f32", [0.0, 0.0]);
+    let block = doc.block_mut(&[], &src).unwrap();
+    block.kind = "$kind".into();
+    block.enabled = Some(spec::Condition("!$on".into()));
+    (doc, src)
+}
+
+#[test]
+fn variable_types_and_conditions_resolve_like_the_loader() {
+    let (mut doc, src) = load_time_doc();
+    let block = doc.block(&[], &src).unwrap().clone();
+    assert_eq!(doc.resolved_kind(&[], &block), "vector_source_f32");
+    assert!(matches!(
+        NodeKind::resolve(&doc, &[], &block),
+        NodeKind::Catalog(d) if d.kind() == "vector_source_f32"
+    ));
+    assert_eq!(node_ports(&doc, &[], &block).outputs.len(), 1);
+    assert_eq!(doc.block_enabled(&[], &block), Ok(false));
+    assert!(
+        check::check(&doc)
+            .iter()
+            .all(|p| p.severity == Severity::Warning),
+        "{:?}",
+        check::check(&doc)
+    );
+    // The real loader agrees: the disabled source isn't built.
+    let loaded = spec::build(doc.spec.clone()).unwrap();
+    assert!(loaded.reports().is_empty());
+
+    // Renaming follows the type and the condition.
+    doc.rename_variable(&[], 0, "source_kind").unwrap();
+    doc.rename_variable(&[], 1, "use_file").unwrap();
+    let block = doc.block(&[], &src).unwrap();
+    assert_eq!(block.kind, "$source_kind");
+    assert_eq!(block.enabled.as_ref().unwrap().0, "!$use_file");
+}
+
+#[test]
+fn checker_reports_load_time_choice_problems() {
+    let errors = |doc: &Document| -> Vec<String> {
+        check::check(doc)
+            .into_iter()
+            .filter(|p| p.severity == Severity::Error)
+            .map(|p| p.message)
+            .collect()
+    };
+    let (mut doc, src) = load_time_doc();
+    doc.scope_mut(&[]).variables[0].value = "no_such_kind".into();
+    assert!(errors(&doc).iter().any(|e| e.contains("'no_such_kind'")));
+
+    let (mut doc, src2) = load_time_doc();
+    assert_eq!(src, src2);
+    doc.block_mut(&[], &src).unwrap().kind = "$on".into();
+    assert!(
+        errors(&doc)
+            .iter()
+            .any(|e| e.contains("needs a string variable"))
+    );
+
+    let (mut doc, _) = load_time_doc();
+    doc.block_mut(&[], &src).unwrap().enabled = Some(spec::Condition("$kind".into()));
+    assert!(errors(&doc).iter().any(|e| e.contains("needs a bool")));
+
+    let (mut doc, _) = load_time_doc();
+    doc.block_mut(&[], &src).unwrap().enabled = Some(spec::Condition("$nope".into()));
+    assert!(
+        errors(&doc)
+            .iter()
+            .any(|e| e.contains("unknown variable '$nope'"))
+    );
+}
+
+#[test]
+fn disabled_blocks_are_not_warned_about_unconnected_inputs() {
+    let mut doc = Document::new();
+    let g = doc.add_block(&[], "scale", [0.0, 0.0]);
+    let warned = |doc: &Document| {
+        check::check(doc)
+            .iter()
+            .any(|p| p.message.contains("not connected"))
+    };
+    assert!(warned(&doc));
+    doc.block_mut(&[], &g).unwrap().enabled = Some(spec::Condition("false".into()));
+    assert!(!warned(&doc));
+}
+
+#[test]
+fn checker_knows_which_params_can_follow_live_variables() {
+    let errors = |doc: &Document| -> Vec<String> {
+        check::check(doc)
+            .into_iter()
+            .filter(|p| p.severity == Severity::Error)
+            .map(|p| p.message)
+            .collect()
+    };
+    let mut doc = Document::new();
+    doc.add_variable(&[]);
+    let var = doc.scope_mut(&[]).variables.last_mut().unwrap();
+    var.id = "rate".into();
+    var.data_type = "f32".into();
+    var.value = "100.0".into();
+    var.live = true;
+    let src = doc.add_block(&[], "signal_source", [0.0, 0.0]);
+    let set = |doc: &mut Document, param: &str| {
+        doc.block_mut(&[], &src)
+            .unwrap()
+            .params
+            .set(param, ParamValue::Scalar("$rate".into()))
+    };
+    set(&mut doc, "frequency_hz");
+    assert!(errors(&doc).is_empty(), "{:?}", errors(&doc));
+    set(&mut doc, "sample_rate_hz");
+    assert!(
+        errors(&doc)
+            .iter()
+            .any(|e| e.contains("'sample_rate_hz' can't follow live variable '$rate'"))
+    );
+
+    let setter = doc.add_block(&[], "variable_setter", [0.0, 0.0]);
+    let point = |doc: &mut Document, name: &str| {
+        doc.block_mut(&[], &setter)
+            .unwrap()
+            .params
+            .set("variable", ParamValue::Scalar(name.into()))
+    };
+    doc.block_mut(&[], &src)
+        .unwrap()
+        .params
+        .set("sample_rate_hz", ParamValue::Scalar("100.0".into()));
+    point(&mut doc, "rate");
+    assert!(errors(&doc).is_empty(), "{:?}", errors(&doc));
+    point(&mut doc, "other");
+    assert!(
+        errors(&doc)
+            .iter()
+            .any(|e| e.contains("no live variable 'other'"))
+    );
+    doc.scope_mut(&[]).variables[0].live = false;
+    point(&mut doc, "rate");
+    assert!(errors(&doc).iter().any(|e| e.contains("isn't live")));
+}
+
+#[test]
+fn a_run_can_be_stopped() {
+    use aether_studio::runner::{Run, RunOutcome};
+    let spec: spec::FlowgraphSpec = serde_json::from_str(&format!(
+        r#"{{
+            "version": "{}",
+            "name": "forever",
+            "scope": {{
+                "id": "root",
+                "blocks": [
+                    {{"id": "src", "type": "signal_source", "params": {{
+                        "frequency_hz": "5.0", "sample_rate_hz": "100.0",
+                        "amplitude": "1.0", "num_samples": "{}"}}}},
+                    {{"id": "out", "type": "vector_sink_f32"}}
+                ],
+                "connections": [
+                    {{"from_block": "src", "from_port": 0, "to_block": "out", "to_port": 0}}
+                ]
+            }}
+        }}"#,
+        spec::LIBRARY_VERSION,
+        usize::MAX
+    ))
+    .unwrap();
+    let run = Run::start(spec, None);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(run.poll().is_none(), "the run ended on its own");
+    run.stop();
+    assert!(run.stopping());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let outcome = loop {
+        if let Some(outcome) = run.poll() {
+            break outcome;
+        }
+        assert!(std::time::Instant::now() < deadline, "the run didn't stop");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    match outcome {
+        RunOutcome::Finished {
+            stopped, reports, ..
+        } => {
+            assert!(stopped);
+            assert!(!reports.is_empty());
+        }
+        RunOutcome::Failed(e) => panic!("{e}"),
+    }
+}
+
+#[test]
+fn a_stop_before_the_flowgraph_is_built_still_stops_it() {
+    use aether_studio::runner::{Run, RunOutcome};
+    let mut doc = Document::new();
+    let src = doc.add_block(&[], "signal_source", [0.0, 0.0]);
+    doc.block_mut(&[], &src)
+        .unwrap()
+        .params
+        .set("num_samples", ParamValue::Scalar(usize::MAX.to_string()));
+    let out = doc.add_block(&[], "vector_sink_f32", [0.0, 0.0]);
+    doc.connect(&[], wire(&src, 0, &out, 0)).unwrap();
+    let run = Run::start(doc.spec.clone(), None);
+    run.stop();
+    let outcome = loop {
+        if let Some(outcome) = run.poll() {
+            break outcome;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(matches!(
+        outcome,
+        RunOutcome::Finished { stopped: true, .. }
+    ));
 }

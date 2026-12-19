@@ -83,9 +83,18 @@ selection.
 
 ## Editing blocks
 
-Selecting a block shows it in the inspector:
+Selecting a block shows it in the inspector. A block whose type is a
+`$name` (a `string` variable that picks the kind when the spec loads)
+shows the kind it resolves to next to its heading, and its ports and
+params come from that kind.
 
 - **id**: rename the block. Connections that use it are updated.
+- **enabled**: a condition that decides when the spec loads whether
+  the block is built: `true`, `false`, `$name`, or `!$name`, where
+  `name` is a `bool` variable. Leave it empty to always build the block.
+  A disabled block is faded on the canvas, and its connections are
+  skipped. `entry` and `exit` blocks can't be disabled.
+  See [Choosing at load time](../aether/spec-format.md#choosing-at-load-time).
 - **Parameters**: one field per param the kind declares, with its type,
   whether it's required, its default, and its documentation (hover the
   name). Values are checked as you type. Some fields have extra
@@ -110,8 +119,12 @@ With nothing selected, the inspector shows:
 - **Flowgraph**: name, version, description, author, and license.
 - **This scope**: its id (except for the root), its `message_buffer`,
   and its **Variables** table. Add, rename, retype, or delete variables
-  there, and edit their value and access. Renaming a variable updates
-  every `$reference` to it in this scope and the scopes inside it.
+  there, and edit their value and access. Tick **live** to let the
+  variable change while the flowgraph runs (see
+  [Live control](../aether/live-control.md)): every param bound to it
+  must then be a live param. Renaming a variable updates every
+  `$reference` to it in this scope and the scopes inside it, including
+  `$name` types, `enabled` conditions, and `variable_setter` targets.
 
 ## Scopes
 
@@ -127,7 +140,8 @@ studio:
    order.
 3. Go back to the parent using the breadcrumb, and add a **`scope_ref`**
    block (under **Scope structure** in the palette). In the inspector,
-   pick which scope it instantiates. Its ports match the definition's
+   pick which scope it instantiates, or a `$name` string variable that
+   picks one when the spec loads. Its ports match the definition's
    entries and exits, and their types are inferred from what those
    entries and exits connect to.
 4. Optionally, add **variable overrides** on the `scope_ref` to give
@@ -153,7 +167,14 @@ blocks get a red (error) or yellow (warning) border. The checks include:
   never receives end-of-stream;
 - `entry`/`exit` misuse, unknown or cyclic `scope_ref` targets, and
   bad overrides;
+- `enabled` conditions that aren't `true`, `false`, or a visible
+  `bool` variable, and `$name` types that aren't a `string` variable
+  naming a known kind;
+- params bound to a live variable that can't change while running, and
+  `variable_setter` blocks that don't name a visible live variable;
 - invalid variables and a spec `version` that doesn't match this build.
+
+Disabled blocks aren't warned about for unconnected inputs.
 
 A variable used inside a scope definition but declared nowhere above it
 is only a warning, because it may be supplied where the scope is used.
@@ -176,9 +197,12 @@ responsive.
   error message.
 - Printed output, from `print_sink_*` and `message_log`, goes to the
   terminal that launched the studio.
-- A run can't be stopped from the studio yet. A flowgraph that never
-  ends, such as a `tcp_line_source` whose server stays open, keeps
-  running in the background until the studio quits.
+- While a run is going, the toolbar's **Run** button becomes **Stop**
+  (also Shift+F5 or **Run → Stop**). The flowgraph stops after the
+  scheduler's current round, and the bottom panel shows "stopped
+  after", with whatever the blocks reported so far. This is how to end a
+  flowgraph that never finishes on its own, such as a
+  `tcp_line_source` whose server stays open.
 
 ## Files
 
@@ -208,6 +232,7 @@ responsive.
 | Del or Backspace | Delete the selection |
 | Esc | Clear the selection |
 | F5 or Ctrl+R | Run |
+| Shift+F5 | Stop the run |
 
 On macOS, use Cmd instead of Ctrl. Undo keeps the last 200 edits.
 
