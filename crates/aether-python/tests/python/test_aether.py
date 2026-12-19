@@ -493,6 +493,38 @@ class LiveControl(unittest.TestCase):
         with self.assertRaisesRegex(aether.AetherError, "its writers are: external"):
             fg.add("setter", "set_ceiling", target="ceiling")
 
+    def test_subscribe(self):
+        fg = aether.Flowgraph()
+        fg.add(IterSource("src", [1.0, 2.0]))
+        fg.add("scale", "amp", gain=1.0)
+        out = Collect("out")
+        fg.add(out)
+        fg.connect("src", "amp")
+        fg.connect("amp", "out")
+        fg.add_variable("volume", 1.0)
+        handle = fg.handle()
+        heard = []
+        handle.subscribe("amp:gain", lambda target, value: heard.append((target, value)))
+        # A callback can make changes of its own, through a handle.
+        handle.subscribe("volume", lambda _, value: handle.set("amp:gain", value * 3))
+        handle.set("volume", 2.0)
+        fg.run()
+        self.assertEqual(heard, [("amp:gain", 6.0)])
+        self.assertEqual(out.items, [6.0, 12.0])
+
+        def broken(target, value):
+            raise RuntimeError("no thanks")
+        sub = handle.subscribe("amp:gain", broken)
+        fg.set("amp:gain", 1.0)
+        errors = fg.take_control_errors()
+        self.assertEqual(len(errors), 1)
+        self.assertIn("a hook on 'amp:gain' failed", errors[0])
+        self.assertIn("no thanks", errors[0])
+        self.assertTrue(handle.unsubscribe(sub))
+        self.assertFalse(handle.unsubscribe(sub))
+        with self.assertRaises(KeyError):
+            handle.subscribe("nope", print)
+
     def test_variable_writers_and_limits(self):
         fg = aether.Flowgraph()
         fg.add_variable("level", 0.5, at_least=0, at_most=1)

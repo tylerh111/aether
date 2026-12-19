@@ -4,7 +4,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use aether::control::{ControlError, LiveVariable, Target, Writer, Writers};
+use aether::control::{
+    Change, ControlError, LiveVariable, SubscriptionId, Target, Writer, Writers,
+};
 use aether::flowgraph::BlockId;
 use aether::spec::{self, LoadOptions, ParamValue, Params, SpecFormat};
 use aether::variable::Value;
@@ -300,6 +302,29 @@ impl PyHandle {
 
     fn stop(&self) {
         self.inner.stop();
+    }
+
+    /// Calls `callback(target, value)` after every change to `target`.
+    fn subscribe(&self, target: &str, callback: Py<PyAny>) -> PyResult<u64> {
+        let hook = move |change: &Change, _: &aether::control::Handle| {
+            Python::attach(|py| {
+                let value = value_to_python(py, &change.value)?;
+                callback.call1(py, (change.target.to_string(), value))?;
+                Ok::<_, PyErr>(())
+            })
+            .map_err(|e| ControlError::HookFailed {
+                target: change.target.to_string(),
+                message: e.to_string(),
+            })
+        };
+        self.inner
+            .subscribe(target, hook)
+            .map(|id| id.as_u64())
+            .map_err(control_err)
+    }
+
+    fn unsubscribe(&self, id: u64) -> bool {
+        self.inner.unsubscribe(SubscriptionId::from_u64(id))
     }
 
     fn __repr__(&self) -> String {

@@ -305,6 +305,72 @@ In code, declare one with `LiveVariable::new(name, value).access(Access::Atomic)
 
 On a variable that isn't live, `access` is checked but does nothing.
 
+## Reacting to changes
+
+`handle.subscribe(target, hook)` runs a hook after every change to a live
+param or live variable, so code can react to a change instead of polling
+for it:
+
+```rust
+use std::sync::{Arc, Mutex};
+use aether::control::Change;
+use aether::spec::Params;
+use aether::variable::Value;
+use aether::Flowgraph;
+
+let mut fg = Flowgraph::new();
+fg.add_kind("scale", "amp", &Params::new().with("gain", "1"), None).unwrap();
+fg.add_variable("volume", 1.0_f32).unwrap();
+
+let handle = fg.handle();
+// Keep the gain at twice the volume.
+handle
+    .subscribe("volume", |change: &Change, ctl| {
+        ctl.set("amp:gain", change.value.to_f32().unwrap() * 2.0)
+    })
+    .unwrap();
+let heard = Arc::new(Mutex::new(Vec::new()));
+let log = heard.clone();
+handle
+    .subscribe("amp:gain", move |change: &Change, _| {
+        log.lock().unwrap().push(change.value.clone());
+        Ok(())
+    })
+    .unwrap();
+
+handle.set("volume", 3.0_f32).unwrap();
+fg.run();
+assert_eq!(*heard.lock().unwrap(), [Value::F32(6.0)]);
+```
+
+The rules:
+
+- A hook runs once per change, after the change is applied: for a
+  param, once its block has accepted the value; for a variable, once
+  it's set.
+- Hooks run on the thread that runs the flowgraph, between rounds,
+  where queued changes are applied, so no block sees a value change in
+  the middle of `work()`.
+  A change made directly on the flowgraph (`fg.set`, `fg.set_variable`)
+  runs its hooks before the call returns.
+- A hook gets a `Change { target, value }` and a handle.
+  Changes it makes through the handle are queued and applied straight
+  after it, in the same step, and run their own hooks, up to
+  `HOOK_DEPTH` (8) rounds deep.
+  A chain that goes deeper (a cycle of hooks, say) is stopped and
+  reported as `ControlError::HookLoop`.
+- A hook that returns an error is reported as `ControlError::HookFailed`.
+  Both kinds of error are kept for `fg.take_control_errors()`.
+- The handle a hook gets makes changes as the subscribing handle does,
+  so it has the same [writers](#who-may-set-a-value).
+  Prefer it to a handle the hook captures, which would keep the
+  flowgraph's shared state alive until the hook is unsubscribed or the
+  flowgraph is dropped.
+
+`handle.unsubscribe(id)` stops a hook, using the id `subscribe` returned.
+Python's `Handle.subscribe(target, callback)` and C's
+`aether_handle_subscribe` work the same way.
+
 ## Switching with `select` and `route`
 
 `select_f32` and `select_i32` pass one of two inputs (`a` and `b`)

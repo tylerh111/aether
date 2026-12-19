@@ -97,6 +97,11 @@ pub enum ControlError {
     /// The live variable isn't shared between threads: it has no
     /// [`Access`].
     NotShared(String),
+    /// A hook subscribed to `target` failed (see [`Handle::subscribe`]).
+    HookFailed { target: String, message: String },
+    /// Hooks kept changing values for [`HOOK_DEPTH`] rounds in a row, so
+    /// the changes they made last were applied without running hooks.
+    HookLoop,
     /// `writer` may not change `target`. If the target is a param that
     /// follows a live variable, `follows` names it: the param changes only
     /// through that variable.
@@ -132,6 +137,13 @@ impl fmt::Display for ControlError {
             ControlError::NotShared(v) => write!(
                 f,
                 "live variable '{v}' isn't shared between threads; give it an access (\"safe\" or \"atomic\")"
+            ),
+            ControlError::HookFailed { target, message } => {
+                write!(f, "a hook on '{target}' failed: {message}")
+            }
+            ControlError::HookLoop => write!(
+                f,
+                "hooks kept changing values for {HOOK_DEPTH} rounds in a row; the last changes ran no hooks"
             ),
             ControlError::NotPermitted {
                 target,
@@ -571,6 +583,45 @@ impl IntoTarget for String {
     }
 }
 
+/// How many rounds of hooks one step between scheduler rounds runs at
+/// most: a hook's changes run hooks of their own, up to this depth, so a
+/// cycle of hooks can't loop forever (see [`ControlError::HookLoop`]).
+pub const HOOK_DEPTH: usize = 8;
+
+/// A change a hook hears about (see [`Handle::subscribe`]): the live
+/// param or live variable that changed, and its new value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    /// What changed. A param is named by its block's name.
+    pub target: Target,
+    pub value: Value,
+}
+
+/// Names a subscription, for [`Handle::unsubscribe`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SubscriptionId(u64);
+
+impl SubscriptionId {
+    /// The id as a number, for language bindings.
+    pub fn as_u64(self) -> u64 {
+        self.0
+    }
+
+    pub fn from_u64(id: u64) -> Self {
+        SubscriptionId(id)
+    }
+}
+
+type Hook = dyn FnMut(&Change, &Handle) -> Result<(), ControlError> + Send;
+
+struct Subscription {
+    id: SubscriptionId,
+    key: Key,
+    /// Whose changes the hook's handle makes.
+    writer: Writer,
+    hook: Arc<Mutex<Box<Hook>>>,
+}
+
 /// One queued param change.
 pub(crate) struct Command {
     pub(crate) block: BlockId,
@@ -702,6 +753,10 @@ pub(crate) struct State {
     /// checks each change itself.
     declares: Vec<bool>,
     properties: HashMap<Key, Property>,
+    subscriptions: Vec<Subscription>,
+    next_subscription: u64,
+    /// Changes some hook is subscribed to, not yet heard.
+    changes: Vec<(Key, Value)>,
 }
 
 impl State {
@@ -743,10 +798,94 @@ impl State {
 
     /// Records the value a block accepted.
     pub(crate) fn commit(&mut self, id: BlockId, param: &str, value: Value) {
+        let key = Key::param(id, param);
+        self.record(&key, &value);
         self.properties
-            .entry(Key::param(id, param))
+            .entry(key)
             .or_insert_with(Property::undeclared)
             .value = Some(value);
+    }
+
+    /// Notes a change for the hooks subscribed to it, if there are any.
+    fn record(&mut self, key: &Key, value: &Value) {
+        if self.subscriptions.iter().any(|s| s.key == *key) {
+            self.changes.push((key.clone(), value.clone()));
+        }
+    }
+
+    /// Subscribes `hook` to `target`'s changes.
+    pub(crate) fn subscribe(
+        &mut self,
+        target: Target,
+        writer: Writer,
+        hook: Box<Hook>,
+    ) -> Result<SubscriptionId, ControlError> {
+        let key = match target {
+            Target::Variable(name) => {
+                self.variable_property(&name)?;
+                Key::Variable(name)
+            }
+            Target::Param { block, param } => {
+                let id = self.resolve(&block)?;
+                if self.declares[id.index()] && self.param_property(id, &param).is_none() {
+                    return Err(ControlError::NotTunable {
+                        block: self.label(id).to_string(),
+                        param,
+                    });
+                }
+                Key::Param(id, param)
+            }
+        };
+        self.next_subscription += 1;
+        let id = SubscriptionId(self.next_subscription);
+        self.subscriptions.push(Subscription {
+            id,
+            key,
+            writer,
+            hook: Arc::new(Mutex::new(hook)),
+        });
+        Ok(id)
+    }
+
+    pub(crate) fn unsubscribe(&mut self, id: SubscriptionId) -> bool {
+        let before = self.subscriptions.len();
+        self.subscriptions.retain(|s| s.id != id);
+        self.subscriptions.len() != before
+    }
+
+    pub(crate) fn clear_subscriptions(&mut self) {
+        self.subscriptions.clear();
+        self.changes.clear();
+    }
+
+    /// Takes the changes not yet heard, each with the hooks to run for it.
+    #[allow(clippy::type_complexity)]
+    fn take_changes(&mut self) -> Vec<(Change, Vec<(Writer, Arc<Mutex<Box<Hook>>>)>)> {
+        let changes = std::mem::take(&mut self.changes);
+        changes
+            .into_iter()
+            .map(|(key, value)| {
+                let hooks = self
+                    .subscriptions
+                    .iter()
+                    .filter(|s| s.key == key)
+                    .map(|s| (s.writer, s.hook.clone()))
+                    .collect();
+                let target = match key {
+                    Key::Variable(name) => Target::Variable(name),
+                    Key::Param(id, param) => Target::param(self.label(id), param),
+                };
+                (Change { target, value }, hooks)
+            })
+            .collect()
+    }
+
+    pub(crate) fn has_changes(&self) -> bool {
+        !self.changes.is_empty()
+    }
+
+    pub(crate) fn drop_changes(&mut self) {
+        self.changes.clear();
     }
 
     /// The value param `param` of `block` last took, if known.
@@ -1039,6 +1178,7 @@ impl State {
                 value: converted,
             });
         }
+        self.record(&Key::Variable(name.to_string()), &value);
         let var = self.variable_property_mut(name);
         if let Some(slot) = &var.shared {
             (slot.write)(&value);
@@ -1078,6 +1218,31 @@ impl Shared {
         // updated in a way that matters, so a poisoned lock is still
         // usable.
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runs the hooks for every change not yet heard, once each, with the
+    /// state unlocked so hooks can make changes of their own (which are
+    /// queued). Returns whether there were any.
+    pub(crate) fn run_hooks(self: &Arc<Self>) -> bool {
+        let changes = self.state().take_changes();
+        let any = !changes.is_empty();
+        for (change, hooks) in changes {
+            for (writer, hook) in hooks {
+                let handle = Handle::new(self.clone()).as_writer(writer);
+                let mut hook = hook.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(e) = (*hook)(&change, &handle) {
+                    let error = match e {
+                        e @ ControlError::HookFailed { .. } => e,
+                        other => ControlError::HookFailed {
+                            target: change.target.to_string(),
+                            message: other.to_string(),
+                        },
+                    };
+                    self.state().push_error(error);
+                }
+            }
+        }
+        any
     }
 
     /// Clears a pending stop request, returning whether there was one.
@@ -1226,6 +1391,67 @@ impl Handle {
     /// Every live variable and its current value, sorted by name.
     pub fn variables(&self) -> Vec<(String, Value)> {
         self.shared.state().variables()
+    }
+
+    /// Runs `hook` after every change to `target`, a live param or live
+    /// variable, with the change and a handle for making changes of its
+    /// own. Returns an id for [`Handle::unsubscribe`].
+    ///
+    /// Hooks run on the thread that runs the flowgraph, between rounds,
+    /// once per change, after the change is applied: a param's hook when
+    /// its block accepts the new value, a variable's when it's set. So no
+    /// change is missed, and no block sees a value change in the middle
+    /// of `work()`. A change made directly on the flowgraph (such as
+    /// [`Flowgraph::set`](crate::Flowgraph::set)) runs its hooks before
+    /// the call returns.
+    ///
+    /// Changes a hook makes through its handle are queued like any
+    /// other, and applied straight after it, in the same step between
+    /// rounds; their own hooks run too, up to [`HOOK_DEPTH`] rounds deep.
+    /// A hook that returns an error, and a chain of hooks that runs too
+    /// deep, are reported through
+    /// [`Flowgraph::take_control_errors`](crate::Flowgraph::take_control_errors).
+    ///
+    /// The handle a hook is given makes changes as the subscribing
+    /// handle does (see [`Handle::writer`]). Use it rather than a
+    /// handle the hook captures: a hook kept by the flowgraph that holds
+    /// a handle of its own keeps the flowgraph's shared state alive until
+    /// it's unsubscribed or the flowgraph is dropped.
+    ///
+    /// ```
+    /// use std::sync::{Arc, Mutex};
+    /// use aether::blocks::Scale;
+    /// use aether::control::Change;
+    /// use aether::Flowgraph;
+    ///
+    /// let mut fg = Flowgraph::new();
+    /// fg.add_kind("scale", "amp", &aether::spec::Params::new().with("gain", "1"), None).unwrap();
+    /// let heard = Arc::new(Mutex::new(Vec::new()));
+    /// let log = heard.clone();
+    /// fg.handle()
+    ///     .subscribe("amp:gain", move |change: &Change, _| {
+    ///         log.lock().unwrap().push(change.value.clone());
+    ///         Ok(())
+    ///     })
+    ///     .unwrap();
+    /// fg.set("amp:gain", 2).unwrap();
+    /// assert_eq!(*heard.lock().unwrap(), [aether::variable::Value::F32(2.0)]);
+    /// ```
+    pub fn subscribe(
+        &self,
+        target: impl IntoTarget,
+        hook: impl FnMut(&Change, &Handle) -> Result<(), ControlError> + Send + 'static,
+    ) -> Result<SubscriptionId, ControlError> {
+        let target = target.into_target()?;
+        self.shared
+            .state()
+            .subscribe(target, self.writer, Box::new(hook))
+    }
+
+    /// Stops a hook from [`Handle::subscribe`]. Returns whether it was
+    /// still subscribed.
+    pub fn unsubscribe(&self, id: SubscriptionId) -> bool {
+        self.shared.state().unsubscribe(id)
     }
 
     /// A reader for live variable `name`, if it has an [`Access`]: any

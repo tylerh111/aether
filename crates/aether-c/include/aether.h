@@ -317,6 +317,27 @@ char *aether_handle_variable(const AetherHandle *handle, const char *name);
  *  their state, so running again carries on. */
 int aether_handle_stop(const AetherHandle *handle);
 
+/** Called after a subscribed target changes, with the user pointer given
+ *  to aether_handle_subscribe, the target ("amp:gain" or "volume"), and
+ *  its new value as text. Both strings live until it returns. Return 0,
+ *  or anything else to report a failure (see
+ *  aether_flowgraph_take_control_errors). */
+typedef int (*AetherHook)(void *user, const char *target, const char *value);
+
+/** Calls `hook` after every change to `target`, a live param or live
+ *  variable, once per change. Hooks run on the thread that runs the
+ *  flowgraph, between rounds, after the change is applied (or before the
+ *  call returns, for a change made with aether_flowgraph_set and
+ *  friends). A hook may make changes of its own through a handle; they
+ *  are applied in the same step, up to 8 rounds of hooks deep. `user` must
+ *  stay valid until aether_handle_unsubscribe or aether_flowgraph_free.
+ *  Returns an id for aether_handle_unsubscribe, or -1. */
+int64_t aether_handle_subscribe(const AetherHandle *handle, const char *target,
+                                AetherHook hook, void *user);
+
+/** Stops a hook. Returns 1 if it was subscribed, 0 if not, -1 on error. */
+int aether_handle_unsubscribe(const AetherHandle *handle, int64_t id);
+
 /* ------------------------------------------------------------------------ */
 /* Reports                                                                  */
 /* ------------------------------------------------------------------------ */

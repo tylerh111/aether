@@ -4,7 +4,8 @@ use std::sync::Arc;
 use crate::block::{Block, WorkStatus};
 use crate::catalog::{self, BlockParams, Built, Control};
 use crate::control::{
-    BlockRef, ControlError, Handle, IntoTarget, LiveVariable, ParamError, Shared, Target, Writer,
+    BlockRef, ControlError, HOOK_DEPTH, Handle, IntoTarget, LiveVariable, ParamError, Shared,
+    Target, Writer,
 };
 use crate::spec::{LoadError, Params};
 use crate::variable::{SharedReader, Value, ValueType};
@@ -167,7 +168,9 @@ impl Flowgraph {
             value.into(),
             Writer::External,
         )?;
-        self.apply(id, param, &value)
+        let result = self.apply(id, param, &value);
+        self.notify();
+        result
     }
 
     fn apply(&mut self, id: BlockId, param: &str, value: &Value) -> Result<(), ControlError> {
@@ -216,9 +219,11 @@ impl Flowgraph {
         param: &str,
     ) -> Result<(), ControlError> {
         let (id, value) = self.control.state().bind(variable, &block.into(), param)?;
-        self.apply(id, param, &value).inspect_err(|_| {
+        let result = self.apply(id, param, &value).inspect_err(|_| {
             self.control.state().unbind(variable, id, param);
-        })
+        });
+        self.notify();
+        result
     }
 
     /// Sets live variable `name`, and every param bound to it, now.
@@ -231,10 +236,11 @@ impl Flowgraph {
             self.control
                 .state()
                 .update_variable(name, value.into(), Writer::External)?;
-        for command in commands {
-            self.apply(command.block, &command.param, &command.value)?;
-        }
-        Ok(())
+        let result = commands
+            .iter()
+            .try_for_each(|command| self.apply(command.block, &command.param, &command.value));
+        self.notify();
+        result
     }
 
     /// The current value of live variable `name`.
@@ -387,7 +393,7 @@ impl Flowgraph {
             if self.control.take_stop() {
                 break;
             }
-            let mut progressed = self.apply_pending();
+            let mut progressed = self.settle();
 
             for (i, block) in self.blocks.iter_mut().enumerate() {
                 if self.done[i] {
@@ -416,6 +422,36 @@ impl Flowgraph {
                 break;
             }
         }
+        // Changes made in the last round, such as a param a block
+        // published, still get their hooks.
+        self.settle();
+    }
+
+    /// Applies every queued change and runs the hooks subscribed to what
+    /// changed, then applies the changes those hooks made, and so on, up
+    /// to [`HOOK_DEPTH`] rounds of hooks. Returns whether anything was
+    /// applied or heard.
+    fn settle(&mut self) -> bool {
+        let mut any = self.apply_pending();
+        for _ in 0..HOOK_DEPTH {
+            if !self.control.run_hooks() {
+                return any;
+            }
+            any = true;
+            self.apply_pending();
+        }
+        let mut state = self.control.state();
+        if state.has_changes() {
+            state.drop_changes();
+            state.push_error(ControlError::HookLoop);
+        }
+        any
+    }
+
+    /// Runs the hooks for changes made directly on the flowgraph. The
+    /// changes those hooks make are queued, for the next run.
+    fn notify(&mut self) {
+        self.control.run_hooks();
     }
 
     /// The block behind a [`BlockId`], as a trait object.
@@ -433,6 +469,13 @@ impl Flowgraph {
     /// [`BlockId`], if `T` matches the type it was added with.
     pub fn get_mut<T: Block>(&mut self, id: BlockId) -> Option<&mut T> {
         self.blocks[id.0].as_any_mut().downcast_mut::<T>()
+    }
+}
+
+impl Drop for Flowgraph {
+    /// Drops the hooks, which may hold handles to this flowgraph.
+    fn drop(&mut self) {
+        self.control.state().clear_subscriptions();
     }
 }
 

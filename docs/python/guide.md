@@ -382,6 +382,30 @@ assert fg.param("amp", "gain") == 4.0
 ```
 A Python block's `set_param` is called when the change is applied, so a refusal from a queued change shows up in `fg.take_control_errors()` after the run.
 
+`Handle.subscribe(target, callback)` calls `callback(target, value)` after every change to a live param or live variable, once per change, and returns an id for `Handle.unsubscribe(id)`:
+
+```python
+import aether
+
+fg = aether.Flowgraph()
+fg.add("scale", "amp", gain=1.0)
+fg.add_variable("volume", 1.0)
+
+handle = fg.handle()
+heard = []
+handle.subscribe("volume", lambda _, value: handle.set("amp:gain", value * 2))
+handle.subscribe("amp:gain", lambda target, value: heard.append((target, value)))
+
+handle.set("volume", 3.0)
+fg.run()
+assert heard == [("amp:gain", 6.0)]
+```
+
+Callbacks run on the thread that runs the flowgraph, between rounds, after the change is applied (at once, for a change made directly on the `Flowgraph`).
+Make changes from a callback through a `Handle`: the `Flowgraph` itself is busy while it runs.
+The changes a callback makes are applied in the same step, and an exception it raises is kept for `fg.take_control_errors()`.
+See [Reacting to changes](../aether/live-control.md#reacting-to-changes) for the rules.
+
 The `select_f32` / `select_i32`, `route_f32` / `route_i32`, `param_setter`, and `variable_setter` blocks build switching and message-driven changes out of these; see [Changing a running flowgraph](../aether/live-control.md).
 
 ## Notes and limits

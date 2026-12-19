@@ -1,9 +1,9 @@
 //! Live changes: `aether_flowgraph_set_param` and friends, and
 //! `AetherHandle`.
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{CString, c_char, c_int, c_void};
 
-use aether::control::{ControlError, Handle, Target};
+use aether::control::{Change, ControlError, Handle, SubscriptionId, Target};
 use aether::variable::{DataType, Value};
 
 use crate::flowgraph::AetherFlowgraph;
@@ -287,5 +287,72 @@ pub unsafe extern "C" fn aether_handle_stop(handle: *const AetherHandle) -> c_in
     guard(-1, || {
         unsafe { obj(handle, "handle") }?.inner.stop();
         Ok(0)
+    })
+}
+
+/// Called after a subscribed target changes, with the `user` pointer
+/// given to `aether_handle_subscribe`, the target, and its new value as
+/// text. Returns 0, or anything else to report a failure.
+pub type AetherHook = Option<
+    unsafe extern "C" fn(user: *mut c_void, target: *const c_char, value: *const c_char) -> c_int,
+>;
+
+/// The `user` pointer of a subscription. The caller promises it may be
+/// used from the thread that runs the flowgraph.
+struct UserData(*mut c_void);
+
+// SAFETY: `aether_handle_subscribe` documents that the hook and its user
+// data are used from the thread that runs the flowgraph.
+unsafe impl Send for UserData {}
+
+impl UserData {
+    fn get(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_handle_subscribe(
+    handle: *const AetherHandle,
+    target: *const c_char,
+    hook: AetherHook,
+    user: *mut c_void,
+) -> i64 {
+    guard(-1, || {
+        let handle = unsafe { obj(handle, "handle") }?;
+        let target = unsafe { str_arg(target, "target") }?;
+        let hook = hook.ok_or_else(|| Error::from("hook is NULL"))?;
+        let user = UserData(user);
+        let id = handle
+            .inner
+            .subscribe(target, move |change: &Change, _: &Handle| {
+                let name = change.target.to_string();
+                let text = |s: String| CString::new(s).unwrap_or_default();
+                let (t, v) = (text(name.clone()), text(change.value.to_string()));
+                // SAFETY: the caller gave a valid hook, and both strings
+                // live until it returns.
+                let code = unsafe { hook(user.get(), t.as_ptr(), v.as_ptr()) };
+                if code == 0 {
+                    Ok(())
+                } else {
+                    Err(ControlError::HookFailed {
+                        target: name,
+                        message: format!("the hook returned {code}"),
+                    })
+                }
+            })?;
+        Ok(id.as_u64() as i64)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_handle_unsubscribe(handle: *const AetherHandle, id: i64) -> c_int {
+    guard(-1, || {
+        let handle = unsafe { obj(handle, "handle") }?;
+        Ok(c_int::from(
+            handle
+                .inner
+                .unsubscribe(SubscriptionId::from_u64(id as u64)),
+        ))
     })
 }

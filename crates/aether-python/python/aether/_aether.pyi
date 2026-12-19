@@ -1,6 +1,6 @@
 """Type stubs for the native ``aether._aether`` extension module."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from os import PathLike
 from typing import Any, ClassVar, Final, Literal, Protocol, Sequence, final
 
@@ -143,6 +143,18 @@ class Handle:
         """Every live variable and its current value."""
     def stop(self) -> None:
         """End the current run before its next round (or the next run at once)."""
+    def subscribe(self, target: str, callback: Callable[[str, _Value], object]) -> int:
+        """Call ``callback(target, value)`` after every change to a live param or
+        live variable, once per change. Returns an id for :meth:`unsubscribe`.
+
+        Callbacks run on the thread that runs the flowgraph, between rounds,
+        after the change is applied (at once, for a change made directly on
+        the :class:`Flowgraph`). Make changes from a callback through a
+        :class:`Handle`, not the :class:`Flowgraph`, which is busy running.
+        An exception is kept for :meth:`Flowgraph.take_control_errors`."""
+    def unsubscribe(self, id: int) -> bool:
+        """Stop a callback from :meth:`subscribe`. Returns whether it was
+        still subscribed."""
 
 @final
 class Flowgraph:

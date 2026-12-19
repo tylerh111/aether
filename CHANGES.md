@@ -87,6 +87,7 @@ had a tagged release yet, so everything sits under Unreleased.
 - `#[param(type = "path")]` gives a param a type other than its field's (checked when it compiles), and `#[param(writers = ["external"])]` names its writers.
 - A live variable's `access` now chooses how its value is shared between threads: `"safe"` (under a lock, any type) or `"atomic"` (lock-free, for `i32`, `f32`, `usize`, and `bool`). `LoadedFlowgraph::shared::<T>`, `Flowgraph::shared`, and `Handle::shared` return a read-only `variable::SharedReader<T>` that any thread can read directly; changes still go through the flowgraph and write through at once. `LiveVariable::access` does the same in code. Asking for one without an access is `ControlError::NotShared`. The studio checks access settings.
 - `SharedVar<usize>` can be atomic (`AtomicBacked for usize`), and `DataType::has_atomic_form` says which types can.
+- Subscriptions: `Handle::subscribe(target, hook)` runs a hook after every change to a live param or live variable, once per change, on the thread that runs the flowgraph, between rounds (or before a direct change such as `Flowgraph::set` returns). A hook gets a `control::Change` and a handle; its changes are applied in the same step and run their own hooks, up to `control::HOOK_DEPTH` (8) rounds deep. Errors are kept as `ControlError::HookFailed` and `ControlError::HookLoop`. `Handle::unsubscribe` stops one. Python: `Handle.subscribe(target, callback)` / `unsubscribe`. C: `aether_handle_subscribe` / `aether_handle_unsubscribe` with an `AetherHook` callback.
 
 ### Changed
 
@@ -121,3 +122,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - **Breaking:** `#[derive(BlockParams)]`'s attributes match a spec variable's fields: `name` is now `id`, and `default` is now `value` (which also takes plain literals, as in `value = 1.0` or `value = [1, 2]`). The old spellings are compile errors that say what to write instead.
 - `BuildContext::get` reads a `path` param as a `String` as well as a `PathBuf`.
 - **Breaking:** `Access::Unsafe` is renamed `Access::Atomic` (it was always sound), and `SharedVar::unsafe_atomic` is renamed `SharedVar::atomic`. Specs may write `"atomic"`; `"unsafe"` still loads.
+- `Flowgraph::run` applies queued changes and runs hooks once more after its last round, so changes made in that round are heard. Dropping a `Flowgraph` drops its hooks.

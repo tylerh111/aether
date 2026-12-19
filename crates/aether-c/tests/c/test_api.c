@@ -434,6 +434,25 @@ static int is(char *s, const char *expected) {
     return same;
 }
 
+typedef struct {
+    int count;
+    char last[64];
+} Heard;
+
+static int record_hook(void *user, const char *target, const char *value) {
+    Heard *heard = user;
+    heard->count++;
+    snprintf(heard->last, sizeof heard->last, "%s=%s", target, value);
+    return 0;
+}
+
+static int failing_hook(void *user, const char *target, const char *value) {
+    (void)user;
+    (void)target;
+    (void)value;
+    return 3;
+}
+
 static void test_live_changes(void) {
     AetherFlowgraph *fg = aether_flowgraph_new();
     AetherHandle *h = aether_flowgraph_handle(fg);
@@ -517,6 +536,30 @@ static void test_live_changes(void) {
     CHECK(aether_flowgraph_value(fg, "nope") == NULL);
     CHECK(error_contains("no live variable named 'nope'"));
     CHECK(aether_handle_stop(NULL) == -1);
+
+    /* Hooks hear each change once it's applied. */
+    {
+        Heard heard = {0, ""};
+        int64_t sub = aether_handle_subscribe(h, "amp:gain", record_hook, &heard);
+        CHECK(sub > 0);
+        OK(aether_flowgraph_set(fg, "volume", "7"));
+        CHECK(heard.count == 1 && strcmp(heard.last, "amp:gain=7.0") == 0);
+        OK(aether_handle_set(h, "volume", "8"));
+        CHECK(heard.count == 1); /* queued until the next run */
+        CHECK(aether_handle_unsubscribe(h, sub) == 1);
+        CHECK(aether_handle_unsubscribe(h, sub) == 0);
+        CHECK(aether_handle_subscribe(h, "nope", record_hook, &heard) == -1);
+        CHECK(error_contains("no live variable named 'nope'"));
+        CHECK(aether_handle_subscribe(h, "volume", NULL, &heard) == -1);
+        CHECK(error_contains("hook is NULL"));
+        /* A failing hook is reported. */
+        sub = aether_handle_subscribe(h, "volume", failing_hook, NULL);
+        CHECK(sub > 0);
+        OK(aether_flowgraph_set(fg, "volume", "9"));
+        char *errors = aether_flowgraph_take_control_errors(fg);
+        CHECK(errors && strstr(errors, "a hook on 'volume' failed: the hook returned 3"));
+        aether_string_free(errors);
+    }
 
     aether_flowgraph_free(fg);
     /* The handle outlives the flowgraph harmlessly. */

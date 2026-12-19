@@ -279,6 +279,24 @@ static int clip_set_param(void *user, const char *name, const char *value) {
 
 Changes to built-in blocks are checked when they're made.
 A C block's `set_param` only runs when the change is applied, so a refusal of a queued change is kept: `aether_flowgraph_take_control_errors(fg)` returns those errors, one per line.
+
+To react to a change, subscribe a hook to a target.
+It's called after every change, once the change is applied, with your `user` pointer, the target, and the new value as text:
+
+```c
+static int on_gain(void *user, const char *target, const char *value) {
+    printf("%s is now %s\n", target, value);
+    return 0; /* anything else is reported as a failure */
+}
+
+int64_t sub = aether_handle_subscribe(h, "left:gain", on_gain, NULL);
+/* ... */
+aether_handle_unsubscribe(h, sub);
+```
+
+Hooks run on the thread that runs the flowgraph, between rounds (or before `aether_flowgraph_set` and friends return, for a change made directly).
+`user` must stay valid until the hook is unsubscribed or the flowgraph is freed.
+See [Reacting to changes](../aether/live-control.md#reacting-to-changes) for the rules.
 See [Changing a running flowgraph](../aether/live-control.md) for the `select`, `route`, and setter blocks.
 
 ## Testing
