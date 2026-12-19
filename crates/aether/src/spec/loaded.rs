@@ -42,6 +42,22 @@ impl LoadedFlowgraph {
         self.variables.get(id)
     }
 
+    /// Every block's (dotted) spec-file id and runtime [`BlockId`], in no
+    /// particular order.
+    pub fn blocks(&self) -> impl Iterator<Item = (&str, BlockId)> {
+        self.block_ids
+            .iter()
+            .map(|(id, &block)| (id.as_str(), block))
+    }
+
+    /// Every variable's (dotted) spec-file id and resolved value, in no
+    /// particular order.
+    pub fn variables(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.variables
+            .iter()
+            .map(|(id, value)| (id.as_str(), value))
+    }
+
     /// Every block's [`Block::report`], keyed by its (dotted) spec-file
     /// id and sorted by id. Blocks that report nothing are left out.
     pub fn reports(&self) -> Vec<(String, BlockReport)> {

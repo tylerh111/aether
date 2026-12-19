@@ -31,8 +31,8 @@ use std::sync::OnceLock;
 use serde::Serialize;
 
 use crate::Block;
-use crate::spec::LoadError;
-use crate::variable::DataType;
+use crate::spec::{LoadError, Params};
+use crate::variable::{DataType, Value};
 
 pub use context::BuildContext;
 
@@ -392,6 +392,50 @@ impl BlockDescriptor {
     pub fn build(&self, ctx: &BuildContext) -> Result<Box<dyn Block>, LoadError> {
         (self.build)(ctx)
     }
+
+    /// Builds a block of this kind called `name` from `params`, outside
+    /// any spec file: the entry point for code (and language bindings)
+    /// that create catalog blocks directly. A param the kind doesn't
+    /// declare is rejected with [`LoadError::UnknownParam`]. There are no
+    /// variables, so a `$name` value is a [`LoadError::UnknownVariable`].
+    ///
+    /// ```
+    /// use aether::spec::Params;
+    ///
+    /// let scale = aether::catalog::find("scale").unwrap();
+    /// let block = scale.instantiate("gain", &Params::new().with("gain", "0.5"), None).unwrap();
+    /// assert_eq!(block.name(), "gain");
+    /// assert!(scale.instantiate("gain", &Params::new().with("gian", "0.5"), None).is_err());
+    /// ```
+    pub fn instantiate(
+        &self,
+        name: &str,
+        params: &Params,
+        message_capacity: Option<usize>,
+    ) -> Result<Box<dyn Block>, LoadError> {
+        self.instantiate_with(name, name, params, &|_| None, message_capacity)
+    }
+
+    /// [`BlockDescriptor::instantiate`] with a dotted `full_id` for error
+    /// messages and a `lookup` for `$name` variables.
+    pub(crate) fn instantiate_with(
+        &self,
+        name: &str,
+        full_id: &str,
+        params: &Params,
+        lookup: &dyn Fn(&str) -> Option<Value>,
+        message_capacity: Option<usize>,
+    ) -> Result<Box<dyn Block>, LoadError> {
+        if let Some((param, _)) = params.iter().find(|(p, _)| self.param_named(p).is_none()) {
+            return Err(LoadError::UnknownParam {
+                id: full_id.to_string(),
+                kind: self.kind.to_string(),
+                param: param.to_string(),
+            });
+        }
+        let ctx = BuildContext::new(name, full_id, self, params, lookup, message_capacity);
+        self.build(&ctx)
+    }
 }
 
 /// Every block kind a spec file can use, in display order.
@@ -403,6 +447,23 @@ pub fn blocks() -> &'static [BlockDescriptor] {
 /// The descriptor for block kind `kind`, if there is one.
 pub fn find(kind: &str) -> Option<&'static BlockDescriptor> {
     blocks().iter().find(|d| d.kind == kind)
+}
+
+/// Builds a block of kind `kind` called `name`; see
+/// [`BlockDescriptor::instantiate`]. An unknown kind is a
+/// [`LoadError::UnknownBlockKind`].
+pub fn instantiate(
+    kind: &str,
+    name: &str,
+    params: &Params,
+    message_capacity: Option<usize>,
+) -> Result<Box<dyn Block>, LoadError> {
+    find(kind)
+        .ok_or_else(|| LoadError::UnknownBlockKind {
+            id: name.to_string(),
+            kind: kind.to_string(),
+        })?
+        .instantiate(name, params, message_capacity)
 }
 
 /// A spec-language construct that is not a real block.

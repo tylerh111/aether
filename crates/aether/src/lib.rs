@@ -55,6 +55,7 @@
 pub mod block;
 pub mod blocks;
 pub mod catalog;
+pub mod dynamic;
 pub mod flowgraph;
 pub mod io;
 pub mod message;

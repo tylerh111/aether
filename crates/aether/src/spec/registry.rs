@@ -2,7 +2,7 @@
 //! up in the [`crate::catalog`].
 
 use crate::Block;
-use crate::catalog::{self, BuildContext};
+use crate::catalog;
 
 use super::error::LoadError;
 use super::instantiate::{Frame, lookup_variable};
@@ -29,27 +29,6 @@ pub(super) fn build_block(
         id: full_id.to_string(),
         kind: spec.kind.clone(),
     })?;
-
-    if let Some((name, _)) = spec
-        .params
-        .iter()
-        .find(|(name, _)| descriptor.param_named(name).is_none())
-    {
-        return Err(LoadError::UnknownParam {
-            id: full_id.to_string(),
-            kind: spec.kind.clone(),
-            param: name.to_string(),
-        });
-    }
-
     let lookup = |name: &str| lookup_variable(env, name).cloned();
-    let ctx = BuildContext::new(
-        &spec.id,
-        full_id,
-        descriptor,
-        &spec.params,
-        &lookup,
-        message_capacity,
-    );
-    descriptor.build(&ctx)
+    descriptor.instantiate_with(&spec.id, full_id, &spec.params, &lookup, message_capacity)
 }

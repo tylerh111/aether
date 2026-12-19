@@ -48,6 +48,9 @@ had a tagged release yet, so everything sits under Unreleased.
 - README sections on the block catalog (including how to add a block kind) and the visual editor, with a screenshot (`docs/studio.png`). The roadmap is updated.
 - Guides in `docs/`: core concepts, spec files, a block reference, writing blocks, and file formats for `aether`; a user guide and an architecture overview for `aether-studio`. Each crate has a short README pointing to them.
 - `tests/docs.rs` keeps the guides correct: `docs/aether/blocks.md` is generated from the catalog and must match it (regenerate with `AETHER_BLESS=1 cargo test --test docs`), and every complete spec example in the docs and README must load and run. The Rust examples in the guides run as doctests.
+- `aether::dynamic`: runtime-typed ports for blocks whose item types are only known at runtime (such as blocks written in other languages). `ItemType` (`f32`, `i32`, `f64`, `bool`, `string`, `bytes`) creates real typed ports and message boxes, and `pop` / `push` / `recv` / `send` move `Item` values through them, so they connect to built-in blocks with the usual type checks.
+- `BlockDescriptor::instantiate` and `catalog::instantiate(kind, name, params, message_buffer)` build a catalog block directly from `Params`, outside a spec file, with the same unknown-param check as the loader.
+- `LoadedFlowgraph::blocks()` and `variables()` iterate over every block id and resolved variable.
 
 ### Changed
 
