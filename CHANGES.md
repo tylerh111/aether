@@ -85,6 +85,8 @@ had a tagged release yet, so everything sits under Unreleased.
 - Spec variables take `writers` (`["external"]`, `["graph"]`), `doc`, and limits (`at_least`, `at_most`, `one_of`), checked when loading (including values given at load time) and whenever a live variable is set. A setter whose target variable doesn't allow `graph` fails to load. In code, `Flowgraph::declare_variable(LiveVariable::new(..).at_least(..).writers(..))`; in Python, `add_variable(..., writers=, at_least=, at_most=, one_of=)`.
 - The studio's variable table has a writers column, and its checker reports bad writers, values outside a variable's limits, and setters that target something setter blocks may not set.
 - `#[param(type = "path")]` gives a param a type other than its field's (checked when it compiles), and `#[param(writers = ["external"])]` names its writers.
+- A live variable's `access` now chooses how its value is shared between threads: `"safe"` (under a lock, any type) or `"atomic"` (lock-free, for `i32`, `f32`, `usize`, and `bool`). `LoadedFlowgraph::shared::<T>`, `Flowgraph::shared`, and `Handle::shared` return a read-only `variable::SharedReader<T>` that any thread can read directly; changes still go through the flowgraph and write through at once. `LiveVariable::access` does the same in code. Asking for one without an access is `ControlError::NotShared`. The studio checks access settings.
+- `SharedVar<usize>` can be atomic (`AtomicBacked for usize`), and `DataType::has_atomic_form` says which types can.
 
 ### Changed
 
@@ -118,3 +120,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - **Breaking:** `ControlError::Follows` and `ControlError::Owned` are replaced by `ControlError::NotPermitted { target, writer, allowed, follows }`. A param that follows a variable still says "set the variable instead".
 - **Breaking:** `#[derive(BlockParams)]`'s attributes match a spec variable's fields: `name` is now `id`, and `default` is now `value` (which also takes plain literals, as in `value = 1.0` or `value = [1, 2]`). The old spellings are compile errors that say what to write instead.
 - `BuildContext::get` reads a `path` param as a `String` as well as a `PathBuf`.
+- **Breaking:** `Access::Unsafe` is renamed `Access::Atomic` (it was always sound), and `SharedVar::unsafe_atomic` is renamed `SharedVar::atomic`. Specs may write `"atomic"`; `"unsafe"` still loads.

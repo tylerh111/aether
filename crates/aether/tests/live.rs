@@ -750,3 +750,63 @@ fn variable_limits_are_checked_when_loading_and_when_set() {
     let err = spec::build_with(parsed, &options).unwrap_err();
     assert!(err.to_string().contains("less than the minimum"), "{err}");
 }
+
+#[test]
+fn a_shared_variable_can_be_read_from_another_thread() {
+    let text = alert_spec(
+        r#"{ "id": "volume", "type": "f32", "value": "1.0", "live": true, "access": "atomic" }"#,
+        r#"{ "id": "set", "type": "setter", "params": { "target": "volume", "value": "0" } }"#,
+        r#""$volume""#,
+    );
+    let mut loaded = spec::from_json(&text).unwrap();
+    let volume = loaded.shared::<f32>("volume").unwrap();
+    assert_eq!(volume.get(), 1.0);
+    loaded.handle().set("volume", 0.5_f32).unwrap();
+    // Visible at once, before the follower is updated between rounds.
+    let reader = volume.clone();
+    assert_eq!(
+        std::thread::spawn(move || reader.get()).join().unwrap(),
+        0.5
+    );
+    // The setter in the graph writes through, too.
+    loaded.run();
+    assert_muted_after_the_alert(&loaded);
+    assert_eq!(volume.get(), 0.0);
+}
+
+#[test]
+fn shared_variables_take_safe_or_atomic_access() {
+    let loaded = spec::from_json(&variables_spec(
+        r#"{ "id": "name", "type": "string", "value": "a", "live": true, "access": "safe" },
+           { "id": "count", "type": "usize", "value": "3", "live": true, "access": "unsafe" },
+           { "id": "plain", "type": "f32", "value": "1", "live": true },
+           { "id": "fixed", "type": "f32", "value": "1", "access": "atomic" }"#,
+    ))
+    .unwrap();
+    assert_eq!(loaded.shared::<String>("name").unwrap().get(), "a");
+    // "unsafe" is the older name for "atomic".
+    assert_eq!(loaded.shared::<usize>("count").unwrap().get(), 3);
+    assert_eq!(
+        loaded.shared::<f32>("plain").unwrap_err(),
+        ControlError::NotShared("plain".into())
+    );
+    assert!(matches!(
+        loaded.shared::<i32>("count").unwrap_err(),
+        ControlError::VariableType { .. }
+    ));
+    // A variable that isn't live has nothing to share.
+    assert!(matches!(
+        loaded.shared::<f32>("fixed").unwrap_err(),
+        ControlError::UnknownVariable(_)
+    ));
+
+    let err = spec::from_json(&variables_spec(
+        r#"{ "id": "name", "type": "string", "value": "a", "live": true, "access": "atomic" }"#,
+    ))
+    .unwrap_err();
+    assert!(
+        matches!(&err, LoadError::InvalidVariableAccess { .. })
+            && err.to_string().contains("a string has no atomic form"),
+        "{err}"
+    );
+}

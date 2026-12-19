@@ -208,7 +208,7 @@ overrides the scope's value.
 | `value` | Text, parsed according to `type`. A list is comma-separated, optionally in brackets (`"1.0, 2.5"` or `"[1.0, 2.5]"`). An invalid value is a load error. |
 | `live` | `true` makes the variable changeable while the flowgraph runs. Every param that references it follows it, so each must be a live param. Without it, a `$name` reference is resolved once, when the spec loads. See [Live variables](live-control.md#live-variables). |
 | `writers` | For a live variable, who may set it while it runs: `["external"]` (code), `["graph"]` (setter blocks), or both, the default. See [Who may set a value](live-control.md#who-may-set-a-value). |
-| `access` | `safe` (the default) or `unsafe`. Validated, but only used by a `SharedVar` wired up in code (see [Threads](concepts.md#threads)). |
+| `access` | For a live variable, shares its value so other threads can read it directly: `safe` (under a lock, any type) or `atomic` (lock-free, for `i32`, `f32`, `usize`, and `bool`; `unsafe` is the older name). See [Sharing a variable between threads](live-control.md#sharing-a-variable-between-threads). Checked, but without effect, on a variable that isn't live. |
 | `doc` | What the variable is for. Optional. |
 | `at_least`, `at_most` | Limits on a number, or on every number in a list. Checked when the spec loads (including values given at load time) and whenever a live variable is set. |
 | `one_of` | The allowed strings, as a list. Checked like the limits above. |

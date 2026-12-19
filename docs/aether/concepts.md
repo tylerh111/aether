@@ -219,18 +219,20 @@ read and write. It has two backings, chosen by an `Access` specifier:
 | Access | Backing | Types |
 |--------|---------|-------|
 | `Safe` (default) | `Mutex` | any `Clone + Send + Sync` type |
-| `Unsafe` | relaxed atomic, lock-free | `i32`, `f32`, `bool` |
+| `Atomic` | relaxed atomic, lock-free | `i32`, `f32`, `usize`, `bool` |
 
-Despite the name, `Unsafe` is still sound Rust. It means "unsynchronized
-apart from the atomic itself". `get` and `set` are the whole API. There
-is no read-modify-write, because relaxed atomics don't compose into
-one. `ThreadedSource::with_progress_counter` uses a `SharedVar<i32>` to
+`get` and `set` are the whole API. There is no read-modify-write,
+because relaxed atomics don't compose into one.
+`ThreadedSource::with_progress_counter` uses a `SharedVar<i32>` to
 publish how many items it has produced so far.
+A live spec variable with an `access` is shared the same way, so another
+thread can read it directly (see
+[Sharing a variable between threads](live-control.md#sharing-a-variable-between-threads)).
 
 ```rust
 use aether::variable::{Access, SharedVar};
 
-let counter = SharedVar::new(0_i32, Access::Unsafe);
+let counter = SharedVar::new(0_i32, Access::Atomic);
 let writer = counter.clone();
 std::thread::spawn(move || writer.set(42)).join().unwrap();
 assert_eq!(counter.get(), 42);

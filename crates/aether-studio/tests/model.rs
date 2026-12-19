@@ -722,3 +722,30 @@ fn variable_writers_and_limits_are_checked() {
         );
     }
 }
+
+#[test]
+fn variable_access_is_checked() {
+    let problems = |doc: &Document, severity: Severity| -> Vec<String> {
+        check::check(doc)
+            .into_iter()
+            .filter(|p| p.severity == severity)
+            .map(|p| p.message)
+            .collect()
+    };
+    let mut doc = doc_with_live_gain();
+    doc.spec.scope.variables[0].access = Some("atomic".into());
+    assert!(problems(&doc, Severity::Error).is_empty());
+    doc.spec.scope.variables[0].data_type = "string".into();
+    assert!(
+        problems(&doc, Severity::Error)
+            .iter()
+            .any(|m| m.contains("a string has no atomic form"))
+    );
+    doc.spec.scope.variables[0].data_type = "f32".into();
+    doc.spec.scope.variables[0].live = false;
+    assert!(
+        problems(&doc, Severity::Warning)
+            .iter()
+            .any(|m| m.contains("only has an effect on a live variable"))
+    );
+}

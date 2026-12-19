@@ -114,10 +114,13 @@ pub struct VariableSpec {
     /// [`crate::control::Writers`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writers: Option<Vec<String>>,
-    /// `"safe"` (mutual exclusion, the default) or `"unsafe"` (lock-free
-    /// atomic — see [`crate::variable::Access`]). Validated wherever a
-    /// variable is declared, but it only has an effect on a
-    /// [`crate::variable::SharedVar`] wired up in code.
+    /// For a live variable, shares its value between threads, so code
+    /// can read it directly with
+    /// [`LoadedFlowgraph::shared`](crate::spec::LoadedFlowgraph::shared):
+    /// `"safe"` (under a lock, any type) or `"atomic"` (lock-free, for
+    /// `i32`, `f32`, `usize`, and `bool`; `"unsafe"` is the older name).
+    /// See [`crate::variable::Access`]. On a variable that isn't live, it's
+    /// checked but has no effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<String>,
     /// What the variable is for, for people reading the spec and for

@@ -16,7 +16,7 @@ fn get_set_round_trips_safe() {
 
 #[test]
 fn get_set_round_trips_unsafe() {
-    let v = SharedVar::new(5, Access::Unsafe);
+    let v = SharedVar::new(5, Access::Atomic);
     assert_eq!(v.get(), 5);
     v.set(10);
     assert_eq!(v.get(), 10);
@@ -24,7 +24,7 @@ fn get_set_round_trips_unsafe() {
 
 #[test]
 fn get_set_round_trips_f32() {
-    let v = SharedVar::new(1.5f32, Access::Unsafe);
+    let v = SharedVar::new(1.5f32, Access::Atomic);
     assert_eq!(v.get(), 1.5);
     v.set(-2.5);
     assert_eq!(v.get(), -2.5);
@@ -32,7 +32,7 @@ fn get_set_round_trips_f32() {
 
 #[test]
 fn get_set_round_trips_bool() {
-    let v = SharedVar::new(false, Access::Unsafe);
+    let v = SharedVar::new(false, Access::Atomic);
     assert!(!v.get());
     v.set(true);
     assert!(v.get());
@@ -40,7 +40,7 @@ fn get_set_round_trips_bool() {
 
 #[test]
 fn string_has_no_atomic_form_so_only_safe_is_offered() {
-    // SharedVar::new/unsafe_atomic simply aren't callable for String (no
+    // SharedVar::new/atomic simply aren't callable for String (no
     // AtomicBacked impl); SharedVar::safe works for any type.
     let v: SharedVar<String> = SharedVar::safe("hello".to_string());
     assert_eq!(v.get(), "hello");
@@ -63,7 +63,7 @@ fn concurrent_writers_never_produce_a_torn_or_garbage_read_safe() {
 
 #[test]
 fn concurrent_writers_never_produce_a_torn_or_garbage_read_unsafe() {
-    assert_sound_under_concurrent_writes(Access::Unsafe);
+    assert_sound_under_concurrent_writes(Access::Atomic);
 }
 
 /// Proves `SharedVar` is race-free under real concurrent access for both

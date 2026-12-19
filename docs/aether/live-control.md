@@ -271,6 +271,40 @@ allowed, follows }`: who tried (`writer`), who may (`allowed`), and, for
 a param that follows a variable, which one.
 Anyone may read any live value.
 
+## Sharing a variable between threads
+
+A live variable is normally read through the flowgraph
+(`handle.variable(name)`), which takes the flowgraph's lock.
+Give it an `access` and its value is also shared, so any thread can read
+it directly:
+
+```json
+{ "id": "volume", "type": "f32", "value": "0.5", "live": true, "access": "atomic" }
+```
+
+| `access` | Reading costs | Types |
+|----------|---------------|-------|
+| `safe` | A lock of its own | any |
+| `atomic` | One atomic load | `i32`, `f32`, `usize`, `bool` |
+
+`"unsafe"` is the older name for `"atomic"`, and still loads.
+
+```rust,ignore
+let volume = loaded.shared::<f32>("volume")?; // a SharedReader<f32>
+std::thread::spawn(move || println!("volume is {}", volume.get()));
+```
+
+A `SharedReader` only reads: changes still go through the flowgraph, so
+they're checked, respect the variable's writers, and reach every param
+that follows it.
+A change shows in the reader as soon as it's made; the params that follow
+the variable change between rounds, as always.
+`T` is the type as Rust holds it (`String` for a `path`).
+Asking for a variable without an access is `ControlError::NotShared`.
+In code, declare one with `LiveVariable::new(name, value).access(Access::Atomic)`.
+
+On a variable that isn't live, `access` is checked but does nothing.
+
 ## Switching with `select` and `route`
 
 `select_f32` and `select_i32` pass one of two inputs (`a` and `b`)

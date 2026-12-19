@@ -44,6 +44,7 @@
 //! assert_eq!(fg.get::<VectorSink<f32>>(dst).unwrap().data(), &[10.0, 20.0]);
 //! ```
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,7 +52,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::catalog::ParamDescriptor;
 use crate::flowgraph::BlockId;
-use crate::variable::{DataType, Limits, Value};
+use crate::variable::{
+    Access, AtomicBacked, DataType, Limits, SharedReader, SharedVar, Value, ValueType,
+};
 
 /// Why [`Block::set_param`](crate::Block::set_param) refused a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +94,9 @@ pub enum ControlError {
     VariableType { variable: String, message: String },
     /// The text isn't a valid [`Target`].
     InvalidTarget(String),
+    /// The live variable isn't shared between threads: it has no
+    /// [`Access`].
+    NotShared(String),
     /// `writer` may not change `target`. If the target is a param that
     /// follows a live variable, `follows` names it: the param changes only
     /// through that variable.
@@ -123,6 +129,10 @@ impl fmt::Display for ControlError {
                 write!(f, "variable '{variable}': {message}")
             }
             ControlError::InvalidTarget(message) => f.write_str(message),
+            ControlError::NotShared(v) => write!(
+                f,
+                "live variable '{v}' isn't shared between threads; give it an access (\"safe\" or \"atomic\")"
+            ),
             ControlError::NotPermitted {
                 target,
                 follows: Some(variable),
@@ -348,6 +358,7 @@ pub struct LiveVariable {
     data_type: Option<DataType>,
     limits: Limits,
     writers: Writers,
+    access: Option<Access>,
 }
 
 impl LiveVariable {
@@ -360,7 +371,17 @@ impl LiveVariable {
             data_type: None,
             limits: Limits::default(),
             writers: Writers::LIVE,
+            access: None,
         }
+    }
+
+    /// Shares the value with other threads, which read it with
+    /// [`Handle::shared`]: under a lock ([`Access::Safe`]), or with one
+    /// atomic load ([`Access::Atomic`], for `i32`, `f32`, `usize`, and
+    /// `bool`). Without it, the value is read through the flowgraph.
+    pub fn access(mut self, access: Access) -> Self {
+        self.access = Some(access);
+        self
     }
 
     /// Gives the variable a type other than its value's, such as `path`
@@ -589,6 +610,60 @@ struct Property {
     /// The params that follow it, in the order they were bound
     /// (variables only).
     followers: Vec<(BlockId, String)>,
+    /// Its value, shared with other threads, if it has an access
+    /// (variables only).
+    shared: Option<SharedSlot>,
+}
+
+/// A live variable's value, shared with other threads.
+struct SharedSlot {
+    /// The `SharedVar<T>` for the variable's type.
+    var: Box<dyn Any + Send + Sync>,
+    /// Stores a new value, already of the variable's type.
+    write: Box<dyn Fn(&Value) + Send + Sync>,
+}
+
+impl SharedSlot {
+    fn new(data_type: DataType, value: &Value, access: Access) -> Result<Self, String> {
+        fn slot<T: ValueType + Clone + Send + Sync + 'static>(var: SharedVar<T>) -> SharedSlot {
+            let writer = var.clone();
+            SharedSlot {
+                var: Box::new(var),
+                write: Box::new(move |value| {
+                    if let Ok(v) = T::from_value(value) {
+                        writer.set(v);
+                    }
+                }),
+            }
+        }
+        fn safe<T: ValueType + Clone + Send + Sync + 'static>(
+            value: &Value,
+        ) -> Result<SharedSlot, String> {
+            Ok(slot(SharedVar::safe(T::from_value(value)?)))
+        }
+        fn atomic<T: ValueType + AtomicBacked + Clone>(
+            value: &Value,
+        ) -> Result<SharedSlot, String> {
+            Ok(slot(SharedVar::atomic(T::from_value(value)?)))
+        }
+        use DataType as T;
+        match (data_type.representation(), access) {
+            (T::I32, Access::Atomic) => atomic::<i32>(value),
+            (T::F32, Access::Atomic) => atomic::<f32>(value),
+            (T::Usize, Access::Atomic) => atomic::<usize>(value),
+            (T::Bool, Access::Atomic) => atomic::<bool>(value),
+            (t, Access::Atomic) => Err(format!(
+                "a {t} has no atomic form (atomic works for i32, f32, usize, and bool); use \"safe\""
+            )),
+            (T::I32, Access::Safe) => safe::<i32>(value),
+            (T::F32, Access::Safe) => safe::<f32>(value),
+            (T::Usize, Access::Safe) => safe::<usize>(value),
+            (T::Bool, Access::Safe) => safe::<bool>(value),
+            (T::String | T::Path, Access::Safe) => safe::<String>(value),
+            (T::F32List, Access::Safe) => safe::<Vec<f32>>(value),
+            (T::I32List, Access::Safe) => safe::<Vec<i32>>(value),
+        }
+    }
 }
 
 impl Property {
@@ -805,6 +880,7 @@ impl State {
             data_type,
             limits,
             writers,
+            access,
         } = variable;
         let key = Key::Variable(name.clone());
         if self.properties.contains_key(&key) {
@@ -822,9 +898,42 @@ impl State {
                 variable: name.clone(),
                 message,
             })?;
+        if let Some(access) = access {
+            let data_type = property.data_type.expect("set above");
+            let slot = SharedSlot::new(data_type, &value, access).map_err(|message| {
+                ControlError::VariableType {
+                    variable: name.clone(),
+                    message,
+                }
+            })?;
+            property.shared = Some(slot);
+        }
         property.value = Some(value);
         self.properties.insert(key, property);
         Ok(())
+    }
+
+    /// A reader for live variable `name`'s shared value.
+    pub(crate) fn shared<T: ValueType + 'static>(
+        &self,
+        name: &str,
+    ) -> Result<SharedReader<T>, ControlError> {
+        let var = self.variable_property(name)?;
+        let slot = var
+            .shared
+            .as_ref()
+            .ok_or_else(|| ControlError::NotShared(name.to_string()))?;
+        let data_type = var.data_type.expect("a variable's type is always known");
+        slot.var
+            .downcast_ref::<SharedVar<T>>()
+            .map(|v| SharedReader::new(v.clone()))
+            .ok_or_else(|| ControlError::VariableType {
+                variable: name.to_string(),
+                message: format!(
+                    "it's a {data_type}, so it can't be read as a {}",
+                    T::DATA_TYPE
+                ),
+            })
     }
 
     /// Who may set live variable `name`.
@@ -930,7 +1039,11 @@ impl State {
                 value: converted,
             });
         }
-        self.variable_property_mut(name).value = Some(value);
+        let var = self.variable_property_mut(name);
+        if let Some(slot) = &var.shared {
+            (slot.write)(&value);
+        }
+        var.value = Some(value);
         Ok(commands)
     }
 
@@ -1113,6 +1226,31 @@ impl Handle {
     /// Every live variable and its current value, sorted by name.
     pub fn variables(&self) -> Vec<(String, Value)> {
         self.shared.state().variables()
+    }
+
+    /// A reader for live variable `name`, if it has an [`Access`]: any
+    /// thread can read the variable's current value with it directly,
+    /// under a lock or with one atomic load, without the flowgraph's own
+    /// lock. `T` is the variable's type as Rust holds it (`String` for a
+    /// `path`).
+    ///
+    /// ```
+    /// use aether::control::LiveVariable;
+    /// use aether::variable::Access;
+    /// use aether::Flowgraph;
+    ///
+    /// let mut fg = Flowgraph::new();
+    /// fg.declare_variable(LiveVariable::new("volume", 0.5_f32).access(Access::Atomic))
+    ///     .unwrap();
+    /// let volume = fg.handle().shared::<f32>("volume").unwrap();
+    /// fg.set("volume", 0.8_f32).unwrap();
+    /// assert_eq!(std::thread::spawn(move || volume.get()).join().unwrap(), 0.8);
+    /// ```
+    pub fn shared<T: ValueType + 'static>(
+        &self,
+        name: &str,
+    ) -> Result<SharedReader<T>, ControlError> {
+        self.shared.state().shared(name)
     }
 
     /// The block called `name`, if there is one.

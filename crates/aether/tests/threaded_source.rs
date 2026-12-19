@@ -47,7 +47,7 @@ fn threaded_source_progress_counter_reaches_final_count_safe() {
 
 #[test]
 fn threaded_source_progress_counter_reaches_final_count_unsafe() {
-    threaded_source_progress_counter_reaches_final_count(Access::Unsafe);
+    threaded_source_progress_counter_reaches_final_count(Access::Atomic);
 }
 
 fn threaded_source_progress_counter_reaches_final_count(access: Access) {

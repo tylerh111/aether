@@ -111,10 +111,30 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                 Ok(_) => {}
             }
         }
-        if let Some(access) = &var.access
-            && let Err(e) = Access::from_str(access)
-        {
-            push(Error, None, format!("variable '{}': {e}", var.id));
+        if let Some(access) = &var.access {
+            match Access::from_str(access) {
+                Err(e) => push(Error, None, format!("variable '{}': {e}", var.id)),
+                Ok(_) if !var.live => push(
+                    Warning,
+                    None,
+                    format!(
+                        "variable '{}': access only has an effect on a live variable",
+                        var.id
+                    ),
+                ),
+                Ok(Access::Atomic) => {
+                    if let Ok(t) = DataType::from_str(&var.data_type)
+                        && !t.has_atomic_form()
+                    {
+                        push(
+                            Error,
+                            None,
+                            format!("variable '{}': a {t} has no atomic form; use safe", var.id),
+                        );
+                    }
+                }
+                Ok(Access::Safe) => {}
+            }
         }
     }
 

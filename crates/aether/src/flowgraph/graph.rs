@@ -7,7 +7,7 @@ use crate::control::{
     BlockRef, ControlError, Handle, IntoTarget, LiveVariable, ParamError, Shared, Target, Writer,
 };
 use crate::spec::{LoadError, Params};
-use crate::variable::Value;
+use crate::variable::{SharedReader, Value, ValueType};
 
 use super::block_id::BlockId;
 use super::error::ConnectError;
@@ -269,6 +269,15 @@ impl Flowgraph {
         param: &str,
     ) -> Result<Option<Value>, ControlError> {
         self.control.state().param(&block.into(), param)
+    }
+
+    /// A reader for live variable `name`, if it has an access; see
+    /// [`Handle::shared`].
+    pub fn shared<T: ValueType + 'static>(
+        &self,
+        name: &str,
+    ) -> Result<SharedReader<T>, ControlError> {
+        self.control.state().shared(name)
     }
 
     /// Every live variable and its current value, sorted by name.

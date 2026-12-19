@@ -31,7 +31,7 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 | Core | `Block` trait | Implement `work()` to write your own block. `WorkStatus` is `Ok`, `Idle`, or `Done`. |
 | Core | `Flowgraph` scheduler | Single-threaded and cooperative. Runs blocks in insertion order until no progress is made. Look blocks up by type with `get` / `get_mut`. |
 | Core | Typed ports | Item types are checked when you connect. `InputPort` / `OutputPort` with any item type `T: Clone`. |
-| Core | Live control | Change live params and live variables while a flowgraph runs, from the flowgraph, a thread-safe `control::Handle`, or `setter` blocks, naming either as a target (`"amp:gain"` or `"volume"`). The flowgraph tracks every live param's current value, and a param that follows a live variable changes only through it. `Handle::stop` ends a run from another thread. See [Live control](docs/aether/live-control.md). |
+| Core | Live control | Change live params and live variables while a flowgraph runs, from the flowgraph, a thread-safe `control::Handle`, or `setter` blocks, naming either as a target (`"amp:gain"` or `"volume"`). The flowgraph tracks every live param's current value, and a param that follows a live variable changes only through it. Each live value says who may set it (code, setter blocks, or its own block), and spec variables can carry limits. `Handle::stop` ends a run from another thread. See [Live control](docs/aether/live-control.md). |
 | Core | Fan-out | One output can feed any number of inputs. Each input receives a clone of every item. |
 | Core | Multi-input blocks | Inputs are paired element-wise, and the extra items on the longer stream are dropped when the shorter one closes. |
 | Messages | Message ports | Typed `MessageOutbox` → `MessageInbox` connections, separate from data ports, handled in their own pass each round. |
@@ -63,9 +63,9 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 | Studio | `aether-studio` | Optional node editor: catalog-driven palette, typed connections, generated param editors, scopes, variables, undo/redo, static checks (including load-time conditions and live variables), and Run and Stop with results drawn on the nodes. |
 | Bindings | `aether-python` | Optional Python package `aether`: build pipelines from catalog kinds, write blocks in Python with typed ports, load and extend specs with variable values, and change a running flowgraph through a `Handle`. The GIL is released while it runs. Ships `.pyi` stubs. |
 | Bindings | `aether-c` | Optional C library with `aether.h`: build pipelines from catalog kinds, write blocks in C, load and extend specs with variable values, and change a running flowgraph through an `AetherHandle`. Shared and static builds. |
-| Blocks | `aether-derive` | Optional `#[derive(BlockParams)]`: declare a block's params on its struct fields (type, docs, default, limits, live or owned), and get its catalog descriptors, param reading, and checked live changes generated. |
+| Blocks | `aether-derive` | Optional `#[derive(BlockParams)]`: declare a block's params on its struct fields (the same fields as a spec variable: id, type, value, live, writers, docs, and limits), and get its catalog descriptors, param reading, and checked live changes generated. |
 | Bindings | `aether::dynamic` | Runtime-typed ports (`f32`, `i32`, `f64`, `bool`, `string`, `bytes`) that let blocks in other languages connect to built-in blocks. |
-| Variables | `SharedVar<T>` | A live, thread-shareable value, mutex-backed (`Access::Safe`) or lock-free atomic (`Access::Unsafe`). |
+| Variables | `SharedVar<T>` | A live, thread-shareable value, mutex-backed (`Access::Safe`) or lock-free atomic (`Access::Atomic`). A live spec variable with an `access` is shared this way, and `LoadedFlowgraph::shared` reads it from any thread. |
 
 ### Spec block kinds
 
@@ -291,7 +291,7 @@ Every change is recorded in [CHANGES.md](CHANGES.md).
 - **Specs and extensibility**
   - [ ] Let applications and plugins register their own block kinds in the catalog.
   - [ ] Route message connections through scope `entry` and `exit` boundaries.
-  - [ ] Make a live variable's `access` setting choose how its value is shared between threads.
+  - [x] Make a live variable's `access` setting choose how its value is shared between threads.
   - [ ] Publish a JSON Schema for spec files.
 - **Tools and distribution**
   - [x] Add a Stop button to the studio for runs that never end.

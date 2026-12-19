@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use crate::Flowgraph;
-use crate::control::{LiveVariable, Writer, Writers};
+use crate::control::{ControlError, LiveVariable, Writer, Writers};
 use crate::flowgraph::BlockId;
 use crate::variable::{Access, DataType, Value, Variable};
 
@@ -209,23 +209,45 @@ fn build_frame<'a>(
                     message,
                 })?,
         };
-        // Validated for schema completeness even though nothing in the
-        // snapshot-resolution path below reads it yet -- see
-        // `VariableSpec::access`'s doc comment.
-        if let Some(access) = &var_spec.access {
-            Access::from_str(access).map_err(|message| LoadError::InvalidVariableAccess {
-                id: namespaced(namespace, &var_spec.id),
-                message,
-            })?;
-        }
+        // A live variable with an access shares its value between threads
+        // (see `LiveVariable::access`). Any other variable is resolved once,
+        // so its access is only checked.
+        let access = match &var_spec.access {
+            None => None,
+            Some(text) => {
+                let access =
+                    Access::from_str(text).map_err(|message| LoadError::InvalidVariableAccess {
+                        id: full_id.clone(),
+                        message,
+                    })?;
+                if var_spec.live && access == Access::Atomic && !data_type.has_atomic_form() {
+                    return Err(LoadError::InvalidVariableAccess {
+                        id: full_id,
+                        message: format!(
+                            "a {data_type} has no atomic form (atomic works for i32, f32, usize, and bool); use \"safe\""
+                        ),
+                    });
+                }
+                Some(access)
+            }
+        };
         if var_spec.live {
-            let variable = LiveVariable::new(&full_id, value.clone())
+            let mut variable = LiveVariable::new(&full_id, value.clone())
                 .data_type(data_type)
                 .limits(limits)
                 .writers(writers);
-            out.fg
-                .declare_variable(variable)
-                .map_err(|_| LoadError::DuplicateVariableId(full_id.clone()))?;
+            if let Some(access) = access {
+                variable = variable.access(access);
+            }
+            out.fg.declare_variable(variable).map_err(|e| match e {
+                ControlError::DuplicateVariable(_) => {
+                    LoadError::DuplicateVariableId(full_id.clone())
+                }
+                other => LoadError::InvalidVariableValue {
+                    id: full_id.clone(),
+                    message: other.to_string(),
+                },
+            })?;
             live.insert(var_spec.id.clone(), full_id.clone());
         }
         let variable = Variable {

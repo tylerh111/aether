@@ -2,7 +2,7 @@
 //! thread can write to while the main thread reads it concurrently.
 //! `ThreadedSource::with_progress_counter` uses exactly this pattern to
 //! report how many items it has produced so far, for both the
-//! mutex-backed (`Access::Safe`) and atomic-backed (`Access::Unsafe`)
+//! mutex-backed (`Access::Safe`) and atomic-backed (`Access::Atomic`)
 //! strategies.
 //!
 //! ```text
@@ -60,6 +60,6 @@ fn run_with(access: Access) {
 fn main() {
     println!("Access::Safe (mutex-backed):");
     run_with(Access::Safe);
-    println!("Access::Unsafe (atomic-backed, Ordering::Relaxed):");
-    run_with(Access::Unsafe);
+    println!("Access::Atomic (atomic-backed, Ordering::Relaxed):");
+    run_with(Access::Atomic);
 }

@@ -52,6 +52,16 @@ impl DataType {
         }
     }
 
+    /// Whether a live variable of this type can be shared with
+    /// [`Access::Atomic`](super::Access::Atomic): `i32`, `f32`, `usize`,
+    /// and `bool`.
+    pub const fn has_atomic_form(&self) -> bool {
+        matches!(
+            self,
+            DataType::I32 | DataType::F32 | DataType::Usize | DataType::Bool
+        )
+    }
+
     /// Whether the value is a list rather than a single value.
     pub fn is_list(&self) -> bool {
         matches!(self, DataType::F32List | DataType::I32List)

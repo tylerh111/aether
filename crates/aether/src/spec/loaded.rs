@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::control::{BlockRef, ControlError, Handle, IntoTarget, Target};
 use crate::flowgraph::BlockId;
-use crate::variable::Value;
+use crate::variable::{SharedReader, Value, ValueType};
 use crate::{Block, BlockReport, Flowgraph};
 
 /// A [`Flowgraph`] built from a spec file, its header metadata, and the
@@ -69,6 +69,15 @@ impl LoadedFlowgraph {
     /// Whether the variable with this (dotted) id is live.
     pub fn is_live(&self, id: &str) -> bool {
         self.flowgraph.variable(id).is_some()
+    }
+
+    /// A reader for live variable `id` (its dotted path), if it has an
+    /// `access`; see [`Handle::shared`].
+    pub fn shared<T: ValueType + 'static>(
+        &self,
+        id: &str,
+    ) -> Result<SharedReader<T>, ControlError> {
+        self.flowgraph.handle().shared(id)
     }
 
     /// A [`Handle`] for changing the flowgraph while it runs. Blocks are

@@ -8,11 +8,11 @@
 //! [`crate::spec`] for how variables are declared in a spec file and
 //! referenced from a block's params with `$name`.
 //!
-//! A variable also declares an [`Access`] specifier — `safe` or
-//! `unsafe` — describing how it should be synchronized if it's ever
-//! shared as live, concurrently-accessed state (a [`SharedVar`]) rather
-//! than resolved once into a snapshot [`Value`], which is what ordinary
-//! `$name` param references still do today.
+//! A live variable may also declare an [`Access`] specifier — `safe` or
+//! `atomic` — which shares its value between threads: code can then read
+//! it directly with a [`SharedReader`], under a lock or with one atomic
+//! load. [`SharedVar`] is the same shared value, for code that wires one
+//! up itself.
 
 mod access;
 mod data_type;
@@ -23,7 +23,7 @@ mod value;
 pub use access::Access;
 pub use data_type::DataType;
 pub use limits::Limits;
-pub use shared::{AtomicBacked, SharedVar};
+pub use shared::{AtomicBacked, SharedReader, SharedVar};
 pub use value::{Value, ValueType};
 
 /// A named, typed value declared in a flowgraph spec that block

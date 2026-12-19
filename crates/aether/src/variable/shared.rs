@@ -1,11 +1,12 @@
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::Access;
 
 /// A primitive type with a lock-free atomic representation, usable with
-/// [`Access::Unsafe`]. Implemented for `i32`, `f32` (bit-cast through
-/// `AtomicU32`), and `bool`; there is no atomic form for e.g. `String`,
+/// [`Access::Atomic`]. Implemented for `i32`, `f32` (bit-cast through
+/// `AtomicU32`), `usize`, and `bool`; there is no atomic form for e.g. `String`,
 /// so [`SharedVar`] only offers [`SharedVar::safe`] for those.
 pub trait AtomicBacked: Copy + Send + Sync + 'static {
     /// The `std::sync::atomic` type this value round-trips through.
@@ -44,6 +45,22 @@ impl AtomicBacked for f32 {
 
     fn store(a: &Self::Atomic, v: Self) {
         a.store(v.to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl AtomicBacked for usize {
+    type Atomic = AtomicUsize;
+
+    fn new_atomic(v: Self) -> Self::Atomic {
+        AtomicUsize::new(v)
+    }
+
+    fn load(a: &Self::Atomic) -> Self {
+        a.load(Ordering::Relaxed)
+    }
+
+    fn store(a: &Self::Atomic, v: Self) {
+        a.store(v, Ordering::Relaxed);
     }
 }
 
@@ -103,7 +120,7 @@ impl<T: AtomicBacked> Cell<T> for AtomicCell<T> {
 /// [`SharedVar::get`]/[`SharedVar::set`] are the whole API: a single
 /// atomic read or write each, torn-free under both backings. There is
 /// deliberately no compound read-modify-write (`fetch_add` and friends)
-/// — [`Access::Unsafe`]'s `Relaxed` atomics don't compose safely into
+/// — [`Access::Atomic`]'s `Relaxed` atomics don't compose safely into
 /// one without extra machinery (a naive load-then-store race-loses
 /// updates under concurrent writers, which isn't unsound but is still a
 /// real bug). If you need to update based on the current value, use
@@ -121,7 +138,7 @@ impl<T: Clone + Send + Sync + 'static> SharedVar<T> {
 impl<T: AtomicBacked> SharedVar<T> {
     /// A lock-free, atomic-backed shared variable. Only available for
     /// [`AtomicBacked`] types.
-    pub fn unsafe_atomic(initial: T) -> Self {
+    pub fn atomic(initial: T) -> Self {
         SharedVar(Arc::new(AtomicCell(T::new_atomic(initial))))
     }
 
@@ -129,7 +146,7 @@ impl<T: AtomicBacked> SharedVar<T> {
     pub fn new(initial: T, access: Access) -> Self {
         match access {
             Access::Safe => Self::safe(initial),
-            Access::Unsafe => Self::unsafe_atomic(initial),
+            Access::Atomic => Self::atomic(initial),
         }
     }
 }
@@ -149,5 +166,47 @@ impl<T> SharedVar<T> {
 impl<T> Clone for SharedVar<T> {
     fn clone(&self) -> Self {
         SharedVar(self.0.clone())
+    }
+}
+
+impl<T> fmt::Debug for SharedVar<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedVar").finish_non_exhaustive()
+    }
+}
+
+/// Reads a shared live variable directly, from any thread, without going
+/// through the flowgraph: a lock for an `access: "safe"` variable, one
+/// atomic load for an `"atomic"` one. Get one from
+/// [`Handle::shared`](crate::control::Handle::shared) or
+/// [`LoadedFlowgraph::shared`](crate::spec::LoadedFlowgraph::shared).
+///
+/// It can only read: changes go through the flowgraph
+/// ([`Handle::set`](crate::control::Handle::set) and friends), so they
+/// are checked, reach every param that follows the variable, and respect
+/// its writers. A change shows here as soon as it's made, before the
+/// params that follow it are updated between rounds.
+pub struct SharedReader<T>(SharedVar<T>);
+
+impl<T> SharedReader<T> {
+    pub(crate) fn new(var: SharedVar<T>) -> Self {
+        SharedReader(var)
+    }
+
+    /// Reads the current value.
+    pub fn get(&self) -> T {
+        self.0.get()
+    }
+}
+
+impl<T> Clone for SharedReader<T> {
+    fn clone(&self) -> Self {
+        SharedReader(self.0.clone())
+    }
+}
+
+impl<T> fmt::Debug for SharedReader<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedReader").finish_non_exhaustive()
     }
 }
