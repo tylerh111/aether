@@ -269,16 +269,28 @@ Every change is recorded in [CHANGES.md](CHANGES.md).
 
 ## Roadmap
 
-- **A sturdier core:** order blocks automatically, validate graphs before running, and stop, pause, or reconfigure a flowgraph while it runs.
-- **More data types and richer streams:** more item types (including complex numbers), structured messages, stream tags, and rate-changing blocks.
-- **Performance:** a multithreaded scheduler with backpressure, chunked zero-copy processing, SIMD and GPU offload, and benchmarks to track it.
-- **A signal-processing library:** filters, FFTs, oscillators, and modulation and demodulation blocks.
-- **Connecting to the world:** hardware (SDRs, audio, serial), network protocols, async runtimes, and standard data formats such as WAV, SigMF, and Arrow.
-- **Extensibility:** let applications and third-party plugins register their own block kinds, and define hierarchical blocks in code as well as in specs.
-- **A complete spec language:** generic block kinds, message wiring across scopes, live shared variables, and a published JSON Schema.
-- **A better studio:** live views of a running flowgraph, introspection and debugging, a web build, and everyday editing conveniences.
-- **More ways to use Aether:** a command-line runner, bindings for more languages, WebAssembly and embedded targets, and distributed flowgraphs.
-- **A stable release:** publish to crates.io with semver guarantees.
+- **Core engine**
+  - [ ] Count a round as progress only when a block actually drains its inbox, so a block that ignores its messages can't hang a run.
+  - [ ] Keep running while a threaded source is still alive, so a slow producer on its own isn't cut off early.
+  - [ ] Order blocks upstream-first automatically instead of relying on the order they were added.
+  - [ ] Check a graph before it runs and report unconnected inputs and outputs.
+  - [ ] Add a stop handle that cancels a running flowgraph from another thread.
+  - [ ] Add a multithreaded scheduler with bounded queues for backpressure.
+- **Blocks and data**
+  - [ ] Add a complex-number item type with its wire format.
+  - [ ] Add FIR filter, FFT, and oscillator blocks.
+  - [ ] Add rate-changing blocks that decimate and interpolate.
+  - [ ] Read and write WAV files and multi-column CSV.
+- **Specs and extensibility**
+  - [ ] Let applications and plugins register their own block kinds in the catalog.
+  - [ ] Route message connections through scope `entry` and `exit` boundaries.
+  - [ ] Wire spec variables to live `SharedVar`s, so a variable's `access` setting takes effect.
+  - [ ] Publish a JSON Schema for spec files.
+- **Tools and distribution**
+  - [ ] Add a Stop button to the studio for runs that never end.
+  - [ ] Add an `aether run` command-line runner for spec files.
+  - [ ] Release the Python GIL while a flowgraph runs.
+  - [ ] Publish the crates to crates.io and the Python package to PyPI.
 
 ## License
 

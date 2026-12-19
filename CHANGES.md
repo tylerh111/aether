@@ -77,3 +77,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - The README roadmap is now a short list of overarching directions instead of a detailed checklist, and the README puts each sentence on its own line, with a blank line after every heading.
 - The README states the MIT license (from `LICENSE.md`), and every crate declares `license = "MIT"` through `[workspace.package]`.
 - The roadmap no longer lists Python and C bindings as future work.
+- The README roadmap is triaged into 18 small, concrete tasks grouped under four categories: core engine, blocks and data, specs and extensibility, and tools and distribution.
