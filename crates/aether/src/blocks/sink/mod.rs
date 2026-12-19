@@ -13,7 +13,7 @@ pub use aether_file_sink::AetherFileSink;
 pub use binary_file_sink::BinaryFileSink;
 pub use csv_file_sink::CsvFileSink;
 pub use message_log::MessageLog;
-pub use param_setter::{ParamSetter, SetterTarget};
+pub use param_setter::ParamSetter;
 pub use print_sink::PrintSink;
 pub use stdout_sink::StdoutSink;
 pub use vector_sink::VectorSink;

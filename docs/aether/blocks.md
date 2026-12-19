@@ -50,8 +50,9 @@ directly or through a live variable. See
 | [`print_sink_i32`](#print_sink_i32) | sink | Prints every item it receives. |
 | [`print_sink_f32`](#print_sink_f32) | sink | Prints every item it receives. |
 | [`message_log`](#message_log) | sink | Prints every message it receives. |
-| [`param_setter`](#param_setter) | sink | Sets a live param of another block whenever a message arrives. |
-| [`variable_setter`](#variable_setter) | sink | Sets a live variable, and every param following it, whenever a message arrives. |
+| [`setter`](#setter) | sink | Sets a live param or variable whenever a message arrives. |
+| [`param_setter`](#param_setter) | sink | Sets a live param of another block whenever a message arrives. Same as setter with target block:param. |
+| [`variable_setter`](#variable_setter) | sink | Sets a live variable, and every param following it, whenever a message arrives. Same as setter with a variable target. |
 | [`csv_file_sink_i32`](#csv_file_sink_i32) | sink | Writes every item it receives to a single-column CSV file. |
 | [`binary_file_sink_i32`](#binary_file_sink_i32) | sink | Writes every item it receives to a raw little-endian binary file. |
 | [`dat_file_sink_i32`](#dat_file_sink_i32) | sink | Writes every item it receives to an Aether .dat file with a type header. |
@@ -347,9 +348,20 @@ No params.
 
 - Message inputs: `String`
 
+### `setter`
+
+Sets a live param or variable whenever a message arrives.
+
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `target` | string | yes | (suggested `gain`) |  | What to change: block:param for a param of a block in the same scope, or the name of a live variable visible here. |
+| `value` | string | no | `` |  | The value to set on every message. Leave empty to use each message's text. |
+
+- Message inputs: `String`
+
 ### `param_setter`
 
-Sets a live param of another block whenever a message arrives.
+Sets a live param of another block whenever a message arrives. Same as setter with target block:param.
 
 | Param | Type | Required | Default | Live | Description |
 |-------|------|----------|---------|------|-------------|
@@ -361,7 +373,7 @@ Sets a live param of another block whenever a message arrives.
 
 ### `variable_setter`
 
-Sets a live variable, and every param following it, whenever a message arrives.
+Sets a live variable, and every param following it, whenever a message arrives. Same as setter with a variable target.
 
 | Param | Type | Required | Default | Live | Description |
 |-------|------|----------|---------|------|-------------|

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::block::{Block, WorkStatus};
 use crate::catalog::{self, BlockParams, Built, Control};
-use crate::control::{BlockRef, ControlError, Handle, ParamError, Shared};
+use crate::control::{BlockRef, ControlError, Handle, IntoTarget, ParamError, Shared, Target};
 use crate::spec::{LoadError, Params};
 use crate::variable::Value;
 
@@ -234,6 +234,25 @@ impl Flowgraph {
     /// The current value of live variable `name`.
     pub fn variable(&self, name: &str) -> Option<Value> {
         self.control.state().variable(name)
+    }
+
+    /// Sets `target`, a param (`"amp:gain"`) or a live variable
+    /// (`"volume"`), now: [`Flowgraph::set_param`] or
+    /// [`Flowgraph::set_variable`]. See [`Target`].
+    pub fn set(
+        &mut self,
+        target: impl IntoTarget,
+        value: impl Into<Value>,
+    ) -> Result<(), ControlError> {
+        match target.into_target()? {
+            Target::Param { block, param } => self.set_param(block, &param, value),
+            Target::Variable(name) => self.set_variable(&name, value),
+        }
+    }
+
+    /// The current value of `target`; see [`Handle::value`].
+    pub fn value(&self, target: impl IntoTarget) -> Result<Option<Value>, ControlError> {
+        self.handle().value(target)
     }
 
     /// The value live param `param` of `block` last took. See

@@ -116,8 +116,22 @@ class Handle:
 
     Changes are queued and applied at the start of the scheduler's next
     round. Blocks are named as in :attr:`Flowgraph.blocks` (dotted paths
-    for a spec). Get one from :meth:`Flowgraph.handle`."""
+    for a spec). Get one from :meth:`Flowgraph.handle`.
 
+    A *target* names anything that can be set: ``"block:param"`` for a
+    live param (``"stage.amp:gain"`` in a scope instance), or a live
+    variable's name."""
+
+    def set(self, target: str, value: _ValueIn) -> None:
+        """Queue a change to a target: :meth:`set_param` or :meth:`set_variable`.
+        Raises ``ValueError`` for text that isn't a target."""
+    def value(self, target: str) -> _Value | None:
+        """A target's current value: what the block last accepted, not a
+        change still queued. ``None`` for a param whose value isn't known yet;
+        ``KeyError`` for an unknown block or variable."""
+    def param(self, block: str, param: str) -> _Value | None:
+        """The value a live param last took, or ``None`` if it isn't known
+        (a block that doesn't declare its params, before the param is set)."""
     def set_param(self, block: str, param: str, value: _ValueIn) -> None:
         """Queue a change to a live param. Raises ``KeyError`` for an unknown
         block, and ``AetherError`` for a param that can't change or a bad value."""
@@ -175,6 +189,15 @@ class Flowgraph:
         """Run until the flowgraph settles, or until :meth:`Handle.stop`.
         Re-raises the first exception a Python block raised, with a note
         naming the block. Other Python threads keep running meanwhile."""
+    def set(self, target: str, value: _ValueIn) -> None:
+        """Set a target now: ``"block:param"`` for a live param, or a live
+        variable's name. Raises ``AetherError`` for a param that follows a
+        live variable: set the variable instead."""
+    def value(self, target: str) -> _Value | None:
+        """A target's current value: a live param, or any variable (one a
+        spec resolved at load time included)."""
+    def param(self, block: _BlockRef, param: str) -> _Value | None:
+        """The value a live param last took, or ``None`` if it isn't known."""
     def set_param(self, block: _BlockRef, param: str, value: _ValueIn) -> None:
         """Change a live param now. Raises ``KeyError`` for an unknown block
         and ``AetherError`` if the param can't change or the value is refused."""

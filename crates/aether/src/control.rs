@@ -97,6 +97,8 @@ pub enum ControlError {
         param: String,
         variable: String,
     },
+    /// The text isn't a valid [`Target`].
+    InvalidTarget(String),
     /// The block sets this param itself (see
     /// [`ParamDescriptor::owned`](crate::catalog::ParamDescriptor::owned)):
     /// it can be read, but not set or bound from outside.
@@ -131,6 +133,7 @@ impl fmt::Display for ControlError {
                 f,
                 "block '{block}' param '{param}' follows live variable '{variable}'; set the variable instead"
             ),
+            ControlError::InvalidTarget(message) => f.write_str(message),
             ControlError::Owned { block, param } => write!(
                 f,
                 "block '{block}' sets param '{param}' itself; it can be read, but not set"
@@ -174,6 +177,122 @@ impl From<String> for BlockRef {
 impl From<&String> for BlockRef {
     fn from(name: &String) -> Self {
         BlockRef::Name(name.clone())
+    }
+}
+
+/// Something that can be set while a flowgraph runs: a block's live
+/// param, or a live variable.
+///
+/// As text, a param is `block:param` and a variable is its name, so
+/// `"amp:gain"` is param `gain` of block `amp`, and `"stage.amp:gain"`
+/// the same in scope instance `stage`, while `"volume"` and
+/// `"stage.factor"` are variables.
+///
+/// ```
+/// use aether::control::Target;
+///
+/// assert_eq!(Target::parse("stage.amp:gain").unwrap(), Target::param("stage.amp", "gain"));
+/// assert_eq!(Target::parse("volume").unwrap(), Target::variable("volume"));
+/// assert_eq!(Target::param("amp", "gain").to_string(), "amp:gain");
+/// assert!(Target::parse("amp:").is_err());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// Param `param` of `block`.
+    Param { block: BlockRef, param: String },
+    /// The live variable with this name (its dotted path in a spec).
+    Variable(String),
+}
+
+impl Target {
+    pub fn param(block: impl Into<BlockRef>, param: impl Into<String>) -> Self {
+        Target::Param {
+            block: block.into(),
+            param: param.into(),
+        }
+    }
+
+    pub fn variable(name: impl Into<String>) -> Self {
+        Target::Variable(name.into())
+    }
+
+    /// Reads `block:param` or a variable name.
+    pub fn parse(text: &str) -> Result<Target, ControlError> {
+        let text = text.trim();
+        let invalid = |why: &str| ControlError::InvalidTarget(format!("'{text}' {why}"));
+        match text.rsplit_once(':') {
+            Some((block, param)) => {
+                let (block, param) = (block.trim(), param.trim());
+                if block.is_empty() || param.is_empty() {
+                    return Err(invalid("is not a target: a param is written block:param"));
+                }
+                Ok(Target::param(block, param))
+            }
+            None if text.is_empty() => Err(ControlError::InvalidTarget(
+                "an empty target names nothing (write block:param or a variable name)".to_string(),
+            )),
+            None => Ok(Target::variable(text)),
+        }
+    }
+}
+
+impl std::str::FromStr for Target {
+    type Err = ControlError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Target::parse(s)
+    }
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Target::Param {
+                block: BlockRef::Name(block),
+                param,
+            } => write!(f, "{block}:{param}"),
+            Target::Param {
+                block: BlockRef::Id(id),
+                param,
+            } => write!(f, "#{}:{param}", id.index()),
+            Target::Variable(name) => f.write_str(name),
+        }
+    }
+}
+
+/// A [`Target`], or text to parse as one: what
+/// [`Handle::set`] and [`Handle::value`] take.
+pub trait IntoTarget {
+    fn into_target(self) -> Result<Target, ControlError>;
+}
+
+impl IntoTarget for Target {
+    fn into_target(self) -> Result<Target, ControlError> {
+        Ok(self)
+    }
+}
+
+impl IntoTarget for &Target {
+    fn into_target(self) -> Result<Target, ControlError> {
+        Ok(self.clone())
+    }
+}
+
+impl IntoTarget for &str {
+    fn into_target(self) -> Result<Target, ControlError> {
+        Target::parse(self)
+    }
+}
+
+impl IntoTarget for &String {
+    fn into_target(self) -> Result<Target, ControlError> {
+        Target::parse(self)
+    }
+}
+
+impl IntoTarget for String {
+    fn into_target(self) -> Result<Target, ControlError> {
+        Target::parse(&self)
     }
 }
 
@@ -558,6 +677,32 @@ impl Handle {
             value,
         });
         Ok(())
+    }
+
+    /// Sets `target`, a param (`"amp:gain"`) or a live variable
+    /// (`"volume"`): [`Handle::set_param`] or [`Handle::set_variable`].
+    pub fn set(
+        &self,
+        target: impl IntoTarget,
+        value: impl Into<Value>,
+    ) -> Result<(), ControlError> {
+        match target.into_target()? {
+            Target::Param { block, param } => self.set_param(block, &param, value),
+            Target::Variable(name) => self.set_variable(&name, value),
+        }
+    }
+
+    /// The current value of `target`: [`Handle::param`] or
+    /// [`Handle::variable`]. `None` for a param whose value isn't known
+    /// yet; an unknown variable is an error.
+    pub fn value(&self, target: impl IntoTarget) -> Result<Option<Value>, ControlError> {
+        match target.into_target()? {
+            Target::Param { block, param } => self.param(block, &param),
+            Target::Variable(name) => self
+                .variable(&name)
+                .map(Some)
+                .ok_or(ControlError::UnknownVariable(name)),
+        }
     }
 
     /// Sets live variable `name` and queues a change to every param bound

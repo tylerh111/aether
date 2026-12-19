@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use aether::control::ControlError;
+use aether::control::{ControlError, Target};
 use aether::flowgraph::BlockId;
 use aether::spec::{self, LoadOptions, ParamValue, Params, SpecFormat};
 use aether::variable::Value;
@@ -206,6 +206,7 @@ pub(crate) fn control_err(e: ControlError) -> PyErr {
         ControlError::UnknownBlock(_) | ControlError::UnknownVariable(_) => {
             PyKeyError::new_err(e.to_string())
         }
+        ControlError::InvalidTarget(_) => PyValueError::new_err(e.to_string()),
         other => aether_err(other),
     }
 }
@@ -256,6 +257,20 @@ pub struct PyHandle {
 
 #[pymethods]
 impl PyHandle {
+    fn set(&self, target: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner
+            .set(target, value_from_python(value)?)
+            .map_err(control_err)
+    }
+
+    fn value(&self, py: Python<'_>, target: &str) -> PyResult<Option<Py<PyAny>>> {
+        optional_value(py, self.inner.value(target).map_err(control_err)?)
+    }
+
+    fn param(&self, py: Python<'_>, block: &str, param: &str) -> PyResult<Option<Py<PyAny>>> {
+        optional_value(py, self.inner.param(block, param).map_err(control_err)?)
+    }
+
     fn set_param(&self, block: &str, param: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner
             .set_param(block, param, value_from_python(value)?)
@@ -290,6 +305,10 @@ impl PyHandle {
     fn __repr__(&self) -> String {
         "<aether.Handle>".to_string()
     }
+}
+
+fn optional_value(py: Python<'_>, value: Option<Value>) -> PyResult<Option<Py<PyAny>>> {
+    value.map(|v| value_to_python(py, &v)).transpose()
 }
 
 pub(crate) fn value_to_python(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
@@ -654,6 +673,36 @@ impl Flowgraph {
         self.inner
             .set_variable(name, value_from_python(value)?)
             .map_err(control_err)
+    }
+
+    fn set(&mut self, target: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let result = self.inner.set(target, value_from_python(value)?);
+        result.map_err(control_err)?;
+        match self.take_error() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    fn value(&self, py: Python<'_>, target: &str) -> PyResult<Option<Py<PyAny>>> {
+        match Target::parse(target).map_err(control_err)? {
+            // Any variable, including one a spec resolved at load time.
+            Target::Variable(name) => match self.variable(py, &name)? {
+                Some(value) => Ok(Some(value)),
+                None => Err(control_err(ControlError::UnknownVariable(name))),
+            },
+            target => optional_value(py, self.inner.value(target).map_err(control_err)?),
+        }
+    }
+
+    fn param(
+        &self,
+        py: Python<'_>,
+        block: &Bound<'_, PyAny>,
+        param: &str,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let (_, id) = self.id_of(block)?;
+        optional_value(py, self.inner.param(id, param).map_err(control_err)?)
     }
 
     fn variable(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {

@@ -435,6 +435,88 @@ fn a_failed_setter_change_is_kept_as_a_control_error() {
 }
 
 #[test]
+fn setter_changes_a_param_named_block_colon_param() {
+    let text = alert_spec(
+        "",
+        r#"{ "id": "set", "type": "setter", "params": { "target": "gain:gain", "value": "0" } }"#,
+        "1.0",
+    );
+    let mut loaded = spec::from_json(&text).unwrap();
+    loaded.run();
+    assert_muted_after_the_alert(&loaded);
+    assert_eq!(loaded.value("gain:gain"), Ok(Some(Value::F32(0.0))));
+}
+
+#[test]
+fn setter_changes_a_live_variable_named_on_its_own() {
+    let text = alert_spec(
+        r#"{ "id": "volume", "type": "f32", "value": "1.0", "live": true }"#,
+        r#"{ "id": "set", "type": "setter", "params": { "target": "volume", "value": "0" } }"#,
+        r#""$volume""#,
+    );
+    let mut loaded = spec::from_json(&text).unwrap();
+    loaded.run();
+    assert_muted_after_the_alert(&loaded);
+    assert_eq!(loaded.value("volume"), Ok(Some(Value::F32(0.0))));
+}
+
+#[test]
+fn setter_targets_are_checked_at_load_time() {
+    for (target, expected) in [
+        ("gain:", "a param is written block:param"),
+        ("volume", "no live variable 'volume'"),
+    ] {
+        let text = alert_spec(
+            "",
+            &format!(
+                r#"{{ "id": "set", "type": "setter", "params": {{ "target": "{target}" }} }}"#
+            ),
+            "1.0",
+        );
+        let err = spec::from_json(&text).unwrap_err();
+        assert!(err.to_string().contains(expected), "{target}: {err}");
+    }
+}
+
+#[test]
+fn set_and_value_take_either_kind_of_target() {
+    let text = alert_spec(
+        r#"{ "id": "volume", "type": "f32", "value": "1.0", "live": true },
+           { "id": "fixed", "type": "i32", "value": "7" }"#,
+        r#"{ "id": "set", "type": "setter", "params": { "target": "watch:threshold" } }"#,
+        r#""$volume""#,
+    );
+    let mut loaded = spec::from_json(&text).unwrap();
+    let handle = loaded.handle();
+    handle.set("volume", 2).unwrap();
+    assert_eq!(handle.value("volume"), Ok(Some(Value::F32(2.0))));
+    loaded.set("watch:threshold", 0.5_f32).unwrap();
+    assert_eq!(loaded.value("watch:threshold"), Ok(Some(Value::F32(0.5))));
+    // A param that follows a variable is still refused.
+    let err = loaded.set("gain:gain", 3).unwrap_err();
+    assert!(matches!(err, ControlError::Follows { .. }), "{err}");
+    // A spec variable that isn't live can be read, but not set.
+    assert_eq!(loaded.value("fixed"), Ok(Some(Value::I32(7))));
+    assert!(matches!(
+        loaded.set("fixed", 1),
+        Err(ControlError::UnknownVariable(_))
+    ));
+    assert!(matches!(
+        handle.value("nope"),
+        Err(ControlError::UnknownVariable(_))
+    ));
+    assert!(matches!(
+        handle.set(":gain", 1),
+        Err(ControlError::InvalidTarget(_))
+    ));
+    // Targets can name blocks by id too.
+    let id = loaded.block_id("watch").unwrap();
+    handle
+        .set(aether::control::Target::param(id, "threshold"), 0.25_f32)
+        .unwrap();
+}
+
+#[test]
 fn select_passes_the_active_input_and_drops_the_rest() {
     let mut fg = Flowgraph::new();
     let a = fg.add(VectorSource::new("a", vec![1.0_f32, 2.0]));

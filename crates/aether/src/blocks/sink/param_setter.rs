@@ -1,23 +1,14 @@
 use std::any::Any;
 
 use crate::block::{Block, BlockReport, WorkStatus};
-use crate::control::{ControlError, Handle};
+use crate::control::{Handle, Target};
 use crate::message::MessageInbox;
 use crate::port::{InputPort, OutputPort};
 use crate::variable::Value;
 
-/// What a [`ParamSetter`] changes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SetterTarget {
-    /// Param `param` of the block called `block`.
-    Param { block: String, param: String },
-    /// The live variable called `variable`, and so every param bound to
-    /// it.
-    Variable(String),
-}
-
-/// Turns messages into live changes: each message it receives sets a
-/// param of another block, or a live variable (see [`crate::control`]).
+/// Turns messages into live changes: each message it receives sets its
+/// [`Target`], a param of another block or a live variable (see
+/// [`crate::control`]).
 ///
 /// The new value is the message text itself, or a fixed `value` given
 /// when the block is built (so any message, such as a
@@ -29,7 +20,7 @@ pub enum SetterTarget {
 pub struct ParamSetter {
     name: String,
     handle: Handle,
-    target: SetterTarget,
+    target: Target,
     value: Option<String>,
     inbox: MessageInbox,
     applied: usize,
@@ -42,7 +33,7 @@ impl ParamSetter {
     pub fn new(
         name: impl Into<String>,
         handle: Handle,
-        target: SetterTarget,
+        target: Target,
         value: Option<String>,
     ) -> Self {
         Self {
@@ -67,14 +58,9 @@ impl ParamSetter {
         self.applied
     }
 
-    fn apply(&self, text: String) -> Result<(), ControlError> {
-        let value = Value::String(text);
-        match &self.target {
-            SetterTarget::Param { block, param } => {
-                self.handle.set_param(block.as_str(), param, value)
-            }
-            SetterTarget::Variable(variable) => self.handle.set_variable(variable, value),
-        }
+    /// What it changes.
+    pub fn target(&self) -> &Target {
+        &self.target
     }
 }
 
@@ -121,7 +107,7 @@ impl Block for ParamSetter {
     fn handle_messages(&mut self) {
         while let Some(message) = self.inbox.try_recv::<String>() {
             let text = self.value.clone().unwrap_or(message);
-            match self.apply(text.clone()) {
+            match self.handle.set(&self.target, Value::String(text.clone())) {
                 Ok(()) => {
                     self.applied += 1;
                     self.last = Some(text);

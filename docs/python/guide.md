@@ -354,8 +354,29 @@ fg.run()
 assert out.items == [9.0]
 ```
 
-Values convert to the param's or variable's type: an `int` works for an `f32` param, and text works for anything.
+Values convert to the param's or variable's type: an `int` works for an `f32` param, a `list` for an `f32_list`, and text works for anything.
 An unknown block or variable raises `KeyError`, and a param that can't change or a bad value raises `AetherError`.
+A param that follows a live variable can only change through it: setting it directly raises `AetherError` ("set the variable instead").
+
+`set(target, value)` and `value(target)` take either kind of target, on the flowgraph or a handle: `"block:param"` for a param (`"stage.amp:gain"` in a scope instance), or a variable's name.
+`value` reports what the block last accepted, not a change still queued:
+
+```python
+import aether
+
+fg = aether.Flowgraph()
+fg.add(aether.IterSource("src", [1.0]))
+fg.add("scale", "amp", gain=1.0)
+fg.add("vector_sink_f32", "dst")
+fg.connect("src", "amp")
+fg.connect("amp", "dst")
+fg.add_variable("volume", 2.0)
+fg.bind_variable("volume", "amp", "gain")
+
+fg.set("volume", 4)
+assert fg.value("amp:gain") == 4.0
+assert fg.param("amp", "gain") == 4.0
+```
 A Python block's `set_param` is called when the change is applied, so a refusal from a queued change shows up in `fg.take_control_errors()` after the run.
 
 The `select_f32` / `select_i32`, `route_f32` / `route_i32`, `param_setter`, and `variable_setter` blocks build switching and message-driven changes out of these; see [Changing a running flowgraph](../aether/live-control.md).

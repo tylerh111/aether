@@ -76,6 +76,9 @@ had a tagged release yet, so everything sits under Unreleased.
 - A param that follows a live variable can only change through it: setting it directly is refused with `ControlError::Follows`, and a param follows at most one variable.
 - `ParamDescriptor::owned()` for params a block sets itself: readable, but setting or binding them is refused with `ControlError::Owned`. The block reports new values with `Handle::publish_param`.
 - `catalog::BlockParams` lets a block declare its params and report their values; `Flowgraph::add_tunable` adds such a block so its changes are checked like a catalog block's.
+- Targets: `control::Target` names a param (`"block:param"`, `"stage.amp:gain"`) or a live variable (`"volume"`). `set(target, value)` and `value(target)` on `Flowgraph`, `Handle`, and `LoadedFlowgraph` take either.
+- A `setter` block kind whose `target` is a param or a live variable; `param_setter` and `variable_setter` remain as the split-up forms. The studio checks setter targets and updates them when a block or variable is renamed.
+- Python: `Flowgraph.set` / `value` / `param` and `Handle.set` / `value` / `param`. C: `aether_flowgraph_set` / `value` / `param` and `aether_handle_set` / `value`.
 
 ### Changed
 
@@ -104,3 +107,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - Python `Flowgraph.run()` releases the GIL while it runs; Python blocks take it back for each call. `Flowgraph.add`'s first two arguments are positional-only, so catalog params named `block` or `name` can be passed by keyword.
 - `cargo test -p aether-python` and `cargo test -p aether-c` build their library first. `cargo test` doesn't rebuild a cdylib for integration tests, so they could test a stale build.
 - **Breaking:** `catalog::ParamKind` is replaced by `variable::DataType`, and `ParamDescriptor::kind()` by `data_type()` (`"type"` in the catalog JSON). `ParamKind::coerce` and `validate_literal` moved to `ParamDescriptor`, which also checks limits. A `usize` param's `set_param` receives a `Value::Usize`. The list types are named `f32_list` and `i32_list` in docs and messages.
+- **Breaking:** `blocks::SetterTarget` is replaced by `control::Target`; `ParamSetter::new` takes a `Target`.

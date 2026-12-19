@@ -460,6 +460,36 @@ class LiveControl(unittest.TestCase):
         fg.run()
         self.assertEqual(fg.report("dst").series, [4.0])
 
+    def test_targets(self):
+        fg = aether.Flowgraph.from_spec(PICK_SOURCE)
+        fg.set("gain", 3)
+        self.assertEqual(fg.value("gain"), 3.0)
+        self.assertEqual(fg.value("amp:gain"), 3.0)
+        self.assertEqual(fg.param("amp", "gain"), 3.0)
+        self.assertEqual(fg.value("use_b"), False)  # resolved at load time
+        with self.assertRaisesRegex(aether.AetherError, "set the variable instead"):
+            fg.set("amp:gain", 1.0)
+        with self.assertRaises(ValueError):
+            fg.set("amp:", 1.0)
+        with self.assertRaises(KeyError):
+            fg.value("nope")
+        handle = fg.handle()
+        handle.set("gain", 2)
+        self.assertEqual(handle.value("gain"), 2.0)
+        self.assertEqual(handle.value("amp:gain"), 3.0)  # queued, not applied
+        fg.run()
+        self.assertEqual(handle.value("amp:gain"), 2.0)
+        self.assertEqual(handle.param("amp", "gain"), 2.0)
+        self.assertEqual(fg.report("dst").series, [2.0])
+
+    def test_setter_block(self):
+        fg = aether.Flowgraph()
+        fg.add("scale", "amp", gain=1.0)
+        fg.add("setter", "set", target="amp:gain", value="4")
+        self.assertEqual(fg.param("amp", "gain"), 1.0)
+        fg.add_variable("volume", 1.0)
+        fg.add("setter", "set_volume", target="volume")
+
     def test_list_and_usize_values(self):
         spec = json.dumps({
             "version": aether.version(),

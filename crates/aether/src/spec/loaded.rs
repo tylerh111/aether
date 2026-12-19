@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::control::{BlockRef, ControlError, Handle};
+use crate::control::{BlockRef, ControlError, Handle, IntoTarget, Target};
 use crate::flowgraph::BlockId;
 use crate::variable::Value;
 use crate::{Block, BlockReport, Flowgraph};
@@ -85,6 +85,28 @@ impl LoadedFlowgraph {
         value: impl Into<Value>,
     ) -> Result<(), ControlError> {
         self.flowgraph.set_param(block, param, value)
+    }
+
+    /// Sets `target`, a param (`"stage.amp:gain"`) or a live variable
+    /// (`"stage.factor"`), now; see [`crate::Flowgraph::set`].
+    pub fn set(
+        &mut self,
+        target: impl IntoTarget,
+        value: impl Into<Value>,
+    ) -> Result<(), ControlError> {
+        self.flowgraph.set(target, value)
+    }
+
+    /// The current value of `target`: a param, or any variable (a
+    /// variable that isn't live has the value it was loaded with).
+    pub fn value(&self, target: impl IntoTarget) -> Result<Option<Value>, ControlError> {
+        match target.into_target()? {
+            Target::Variable(name) => self
+                .variable(&name)
+                .map(Some)
+                .ok_or(ControlError::UnknownVariable(name)),
+            target => self.flowgraph.value(target),
+        }
     }
 
     /// The value live param `param` of `block` last took; see

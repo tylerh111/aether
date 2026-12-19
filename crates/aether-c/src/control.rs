@@ -3,7 +3,7 @@
 
 use std::ffi::{c_char, c_int};
 
-use aether::control::Handle;
+use aether::control::{ControlError, Handle, Target};
 use aether::variable::{DataType, Value};
 
 use crate::flowgraph::AetherFlowgraph;
@@ -20,6 +20,70 @@ unsafe fn text_value(value: *const c_char) -> Result<Value> {
     Ok(Value::String(
         unsafe { str_arg(value, "value") }?.to_string(),
     ))
+}
+
+/// A known value as owned text, or an error saying why there's none.
+fn value_text(
+    value: std::result::Result<Option<Value>, ControlError>,
+    target: &str,
+) -> Result<*mut c_char> {
+    match value? {
+        Some(value) => owned_string(value.to_string()),
+        None => Err(Error(format!(
+            "the value of '{target}' isn't known yet (it hasn't been set)"
+        ))),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_flowgraph_set(
+    fg: *mut AetherFlowgraph,
+    target: *const c_char,
+    value: *const c_char,
+) -> c_int {
+    guard(-1, || {
+        let fg = unsafe { obj_mut(fg, "fg") }?;
+        let target = unsafe { str_arg(target, "target") }?;
+        fg.inner.set(target, unsafe { text_value(value) }?)?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_flowgraph_value(
+    fg: *const AetherFlowgraph,
+    target: *const c_char,
+) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        let fg = unsafe { obj(fg, "fg") }?;
+        let text = unsafe { str_arg(target, "target") }?;
+        let value = match Target::parse(text)? {
+            // Any variable, including one a spec resolved at load time.
+            Target::Variable(name) => fg
+                .inner
+                .variable(&name)
+                .or_else(|| fg.variables.get(&name).cloned())
+                .map(Some)
+                .ok_or(ControlError::UnknownVariable(name)),
+            target => fg.inner.value(target),
+        };
+        value_text(value, text)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_flowgraph_param(
+    fg: *const AetherFlowgraph,
+    block: *const c_char,
+    param: *const c_char,
+) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        let fg = unsafe { obj(fg, "fg") }?;
+        let block = unsafe { str_arg(block, "block") }?;
+        let id = fg.block_id(block)?;
+        let param = unsafe { str_arg(param, "param") }?;
+        value_text(fg.inner.param(id, param), &format!("{block}:{param}"))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -157,6 +221,32 @@ pub unsafe extern "C" fn aether_handle_set_param(
             .inner
             .set_param(block, param, unsafe { text_value(value) }?)?;
         Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_handle_set(
+    handle: *const AetherHandle,
+    target: *const c_char,
+    value: *const c_char,
+) -> c_int {
+    guard(-1, || {
+        let handle = unsafe { obj(handle, "handle") }?;
+        let target = unsafe { str_arg(target, "target") }?;
+        handle.inner.set(target, unsafe { text_value(value) }?)?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_handle_value(
+    handle: *const AetherHandle,
+    target: *const c_char,
+) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        let handle = unsafe { obj(handle, "handle") }?;
+        let target = unsafe { str_arg(target, "target") }?;
+        value_text(handle.inner.value(target), target)
     })
 }
 

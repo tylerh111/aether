@@ -8,6 +8,7 @@
 use std::str::FromStr;
 
 use aether::catalog::ParamDescriptor;
+use aether::control::{BlockRef, Target};
 use aether::spec::{self, BlockSpec, Condition, ParamValue, VariableSpec};
 use aether::variable::{Access, DataType, Value};
 
@@ -254,24 +255,10 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                         push(Error, id, format!("'{name}': {e}"));
                     }
                 }
-                if d.kind() == "variable_setter"
-                    && let Some(name) = block.params.scalar("variable")
-                {
-                    match variables.iter().find(|v| v.id == name) {
-                        Some(v) if v.live => {}
-                        Some(_) => push(
-                            Error,
-                            id,
-                            format!(
-                                "variable '{name}' isn't live, so it can't be set while running"
-                            ),
-                        ),
-                        None => push(
-                            if in_root { Error } else { Warning },
-                            id,
-                            format!("no live variable '{name}' is visible here"),
-                        ),
-                    }
+                if let Some(target) = setter_target(d.kind(), block) {
+                    check_setter_target(doc, path, &target, &mut |severity, message| {
+                        push(severity, id, message)
+                    });
                 }
                 for param in d.params().iter().filter(|p| p.is_required()) {
                     if block.params.get(param.name()).is_none() {
@@ -386,6 +373,75 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                     Some(&block.id),
                     format!("input {i} is not connected"),
                 );
+            }
+        }
+    }
+}
+
+/// What a setter block changes, if `block` is one: `setter`'s `target`,
+/// `param_setter`'s `block` and `param`, or `variable_setter`'s
+/// `variable`. Unparsable text comes back as an `Err`.
+pub fn setter_target(kind: &str, block: &BlockSpec) -> Option<Result<Target, String>> {
+    let scalar = |name| block.params.scalar(name).map(str::to_string);
+    match kind {
+        "setter" => Some(Target::parse(&scalar("target")?).map_err(|e| e.to_string())),
+        "param_setter" => Some(Ok(Target::param(scalar("block")?, scalar("param")?))),
+        "variable_setter" => Some(Ok(Target::variable(scalar("variable")?))),
+        _ => None,
+    }
+}
+
+/// Checks that a setter's target exists: a live param of a block in the
+/// same scope, or a live variable visible from it.
+fn check_setter_target(
+    doc: &Document,
+    path: &[usize],
+    target: &Result<Target, String>,
+    push: &mut impl FnMut(Severity, String),
+) {
+    use Severity::{Error, Warning};
+    match target {
+        Err(e) => push(Error, format!("target: {e}")),
+        Ok(Target::Variable(name)) => {
+            match doc.visible_variables(path).iter().find(|v| v.id == *name) {
+                Some(v) if v.live => {}
+                Some(_) => push(
+                    Error,
+                    format!("variable '{name}' isn't live, so it can't be set while running"),
+                ),
+                // In a scope definition, it may come from where the scope
+                // is used.
+                None => push(
+                    if path.is_empty() { Error } else { Warning },
+                    format!("no live variable '{name}' is visible here"),
+                ),
+            }
+        }
+        // The loader doesn't check these (a change to a missing block
+        // fails when the setter fires), so they're warnings.
+        Ok(Target::Param { block, param }) => {
+            let BlockRef::Name(block) = block else {
+                return;
+            };
+            let Some(spec) = doc.block(path, block) else {
+                push(
+                    Warning,
+                    format!("no block '{block}' in this scope to change"),
+                );
+                return;
+            };
+            if let NodeKind::Catalog(d) = NodeKind::resolve(doc, path, spec) {
+                match d.param_named(param) {
+                    Some(p) if p.is_owned() => push(
+                        Warning,
+                        format!("'{block}' sets '{param}' itself, so it can't be changed"),
+                    ),
+                    Some(p) if p.is_live() => {}
+                    _ => push(
+                        Warning,
+                        format!("'{block}' ({}) has no live param '{param}'", d.kind()),
+                    ),
+                }
             }
         }
     }

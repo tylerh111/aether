@@ -254,6 +254,21 @@ int aether_flowgraph_add_variable(AetherFlowgraph *fg, const char *name, const c
 int aether_flowgraph_bind_variable(AetherFlowgraph *fg, const char *variable,
                                    const char *block, const char *param);
 
+/** Sets a target now. A target is "block:param" for a live param
+ *  ("stage.amp:gain" in a scope instance) or a live variable's name.
+ *  Fails for a param that follows a live variable: set the variable
+ *  instead. */
+int aether_flowgraph_set(AetherFlowgraph *fg, const char *target, const char *value);
+
+/** A target's current value as text: a live param's last accepted value,
+ *  or any variable's. Free with aether_string_free. NULL (with the reason
+ *  in aether_last_error) if it's unknown. */
+char *aether_flowgraph_value(const AetherFlowgraph *fg, const char *target);
+
+/** The value live param `param` of `block` last took, as text. Free with
+ *  aether_string_free. NULL if it isn't known. */
+char *aether_flowgraph_param(const AetherFlowgraph *fg, const char *block, const char *param);
+
 /** Sets live variable `name`, and every param bound to it, now. */
 int aether_flowgraph_set_variable(AetherFlowgraph *fg, const char *name, const char *value);
 
@@ -279,6 +294,14 @@ void aether_handle_free(AetherHandle *handle);
  *  param a built-in block can't change, or a value of the wrong type. */
 int aether_handle_set_param(const AetherHandle *handle, const char *block, const char *param,
                             const char *value);
+
+/** Queues a change to a target ("block:param" or a live variable's name;
+ *  see aether_flowgraph_set). */
+int aether_handle_set(const AetherHandle *handle, const char *target, const char *value);
+
+/** A target's current value as text: what the block last accepted, not a
+ *  change still queued. Free with aether_string_free. NULL if unknown. */
+char *aether_handle_value(const AetherHandle *handle, const char *target);
 
 /** Sets a live variable and queues a change to every param bound to it. */
 int aether_handle_set_variable(const AetherHandle *handle, const char *name,

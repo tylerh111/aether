@@ -484,6 +484,23 @@ static void test_live_changes(void) {
     CHECK(error_contains("not a valid f32"));
     CHECK(aether_handle_variable(h, "nope") == NULL);
     CHECK(aether_flowgraph_variable(fg, "nope") == NULL);
+
+    /* Targets: "block:param" or a variable's name. */
+    CHECK(is(aether_flowgraph_param(fg, "amp", "gain"), "3.0"));
+    CHECK(aether_flowgraph_set(fg, "amp:gain", "1") == -1);
+    CHECK(error_contains("set the variable instead"));
+    OK(aether_flowgraph_set(fg, "volume", "5"));
+    CHECK(is(aether_flowgraph_value(fg, "amp:gain"), "5.0"));
+    CHECK(is(aether_flowgraph_value(fg, "volume"), "5.0"));
+    CHECK(is(aether_handle_value(h, "amp:gain"), "5.0"));
+    OK(aether_handle_set(h, "volume", "6"));
+    CHECK(is(aether_handle_value(h, "volume"), "6.0"));
+    CHECK(aether_handle_set(h, ":gain", "1") == -1);
+    CHECK(error_contains("is not a target"));
+    CHECK(aether_flowgraph_param(fg, "dst", "nothing") == NULL);
+    CHECK(error_contains("isn't known yet"));
+    CHECK(aether_flowgraph_value(fg, "nope") == NULL);
+    CHECK(error_contains("no live variable named 'nope'"));
     CHECK(aether_handle_stop(NULL) == -1);
 
     aether_flowgraph_free(fg);

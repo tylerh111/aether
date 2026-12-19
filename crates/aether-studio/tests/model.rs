@@ -31,10 +31,12 @@ fn wire(from: &str, fp: usize, to: &str, tp: usize) -> Wire {
     }
 }
 
-/// A new document with the live variable a new `variable_setter`
-/// points at.
+/// A new document with what a new setter points at: a live variable
+/// called `gain`, and a `scale` block called `gain`.
 fn doc_with_live_gain() -> Document {
     let mut doc = Document::new();
+    let block = doc.add_block(&[], "scale", [0.0, 0.0]);
+    doc.rename_block(&[], &block, "gain").unwrap();
     doc.spec.scope.variables.push(spec::VariableSpec {
         id: "gain".into(),
         data_type: "f32".into(),
@@ -72,7 +74,10 @@ fn every_catalog_kind_can_be_added_with_valid_defaults() {
 
         // The pre-filled params pass the checker: the only problems are
         // the unconnected-input warnings every fresh transform or sink has.
-        let problems = check::check(&doc);
+        let problems: Vec<_> = check::check(&doc)
+            .into_iter()
+            .filter(|p| p.block.as_deref() == Some(id.as_str()))
+            .collect();
         assert!(
             problems.iter().all(|p| p.severity == Severity::Warning),
             "{}: {problems:?}",
@@ -595,4 +600,75 @@ fn checker_applies_param_limits_to_literals_and_variables() {
     );
     doc.scope_mut(&[]).variables[0].value = "3".into();
     assert!(errors(&doc).is_empty(), "{:?}", errors(&doc));
+}
+
+#[test]
+fn setter_targets_are_checked_and_follow_renames() {
+    let messages = |doc: &Document, severity: Severity| -> Vec<String> {
+        check::check(doc)
+            .into_iter()
+            .filter(|p| p.severity == severity)
+            .map(|p| p.message)
+            .collect()
+    };
+    let mut doc = doc_with_live_gain();
+    let set = doc.add_block(&[], "setter", [0.0, 0.0]);
+    let target = |doc: &mut Document, t: &str| {
+        doc.block_mut(&[], &set)
+            .unwrap()
+            .params
+            .set("target", ParamValue::Scalar(t.into()))
+    };
+    let errors_and_warnings = |doc: &Document| {
+        let mut all = messages(doc, Severity::Error);
+        all.extend(messages(doc, Severity::Warning));
+        all
+    };
+
+    target(&mut doc, "gain:gain");
+    assert!(
+        !errors_and_warnings(&doc)
+            .iter()
+            .any(|m| m.contains("target") || m.contains("live param") || m.contains("to change")),
+        "{:?}",
+        errors_and_warnings(&doc)
+    );
+    target(&mut doc, "gain:volume");
+    assert!(
+        messages(&doc, Severity::Warning)
+            .iter()
+            .any(|m| m.contains("has no live param 'volume'"))
+    );
+    target(&mut doc, "nope:gain");
+    assert!(
+        messages(&doc, Severity::Warning)
+            .iter()
+            .any(|m| m.contains("no block 'nope'"))
+    );
+    target(&mut doc, ":gain");
+    assert!(
+        messages(&doc, Severity::Error)
+            .iter()
+            .any(|m| m.contains("target:"))
+    );
+    target(&mut doc, "missing");
+    assert!(
+        messages(&doc, Severity::Error)
+            .iter()
+            .any(|m| m.contains("no live variable 'missing'"))
+    );
+
+    // Renaming the block or the variable updates the target.
+    target(&mut doc, "gain:gain");
+    doc.rename_block(&[], "gain", "amp").unwrap();
+    assert_eq!(
+        doc.block(&[], &set).unwrap().params.scalar("target"),
+        Some("amp:gain")
+    );
+    target(&mut doc, "gain");
+    doc.rename_variable(&[], 0, "volume").unwrap();
+    assert_eq!(
+        doc.block(&[], &set).unwrap().params.scalar("target"),
+        Some("volume")
+    );
 }

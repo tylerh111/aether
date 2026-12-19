@@ -124,7 +124,8 @@ With nothing selected, the inspector shows:
   [Live control](../aether/live-control.md)): every param bound to it
   must then be a live param. Renaming a variable updates every
   `$reference` to it in this scope and the scopes inside it, including
-  `$name` types, `enabled` conditions, and `variable_setter` targets.
+  `$name` types, `enabled` conditions, and setter targets. Renaming a
+  block likewise updates the setters that change it.
 
 ## Scopes
 
@@ -171,7 +172,9 @@ blocks get a red (error) or yellow (warning) border. The checks include:
   `bool` variable, and `$name` types that aren't a `string` variable
   naming a known kind;
 - params bound to a live variable that can't change while running, and
-  `variable_setter` blocks that don't name a visible live variable;
+  setter targets that aren't a visible live variable (an error) or a
+  live param of a block in the same scope (a warning, since the loader
+  only finds out when the setter fires);
 - invalid variables and a spec `version` that doesn't match this build.
 
 Disabled blocks aren't warned about for unconnected inputs.

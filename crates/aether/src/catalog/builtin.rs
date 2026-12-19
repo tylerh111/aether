@@ -9,9 +9,10 @@ use crate::Block;
 use crate::blocks::{
     Add, AetherFileSink, AetherFileSource, BinaryFileSink, BinaryFileSource, CsvFileSink,
     CsvFileSource, Divide, Max, MessageLog, Min, MovingAverage, Multiply, ParamSetter, PrintSink,
-    Route, Scale, Select, SetterTarget, SignalSource, Subtract, TcpLineSource, Threshold,
-    VectorSink, VectorSource,
+    Route, Scale, Select, SignalSource, Subtract, TcpLineSource, Threshold, VectorSink,
+    VectorSource,
 };
+use crate::control::{BlockRef, Target};
 use crate::io::{IoFormatError, WireFormat};
 use crate::spec::LoadError;
 
@@ -208,9 +209,40 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
                 Ok(Box::new(log))
             }),
         BlockDescriptor::new(
+            "setter",
+            Sink,
+            "Sets a live param or variable whenever a message arrives.",
+        )
+        .param(ParamDescriptor::required(
+            "target",
+            DataType::String,
+            "gain",
+            "What to change: block:param for a param of a block in the same scope, or the name of a live variable visible here.",
+        ))
+        .param(setter_value_param())
+        .message_input::<String>()
+        .build_with(|ctx| {
+            let target = match Target::parse(&ctx.string("target")?) {
+                Ok(Target::Param {
+                    block: BlockRef::Name(block),
+                    param,
+                }) => Target::param(ctx.block_path(&block), param),
+                Ok(Target::Variable(name)) => Target::variable(live_variable(ctx, "target", &name)?),
+                Ok(other) => other,
+                Err(e) => {
+                    return Err(LoadError::InvalidParamValue {
+                        id: ctx.full_id().to_string(),
+                        param: "target",
+                        message: e.to_string(),
+                    });
+                }
+            };
+            build_setter(ctx, target)
+        }),
+        BlockDescriptor::new(
             "param_setter",
             Sink,
-            "Sets a live param of another block whenever a message arrives.",
+            "Sets a live param of another block whenever a message arrives. Same as setter with target block:param.",
         )
         .param(ParamDescriptor::required(
             "block",
@@ -227,16 +259,13 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         .param(setter_value_param())
         .message_input::<String>()
         .build_with(|ctx| {
-            let target = SetterTarget::Param {
-                block: ctx.block_path(&ctx.string("block")?),
-                param: ctx.string("param")?,
-            };
+            let target = Target::param(ctx.block_path(&ctx.string("block")?), ctx.string("param")?);
             build_setter(ctx, target)
         }),
         BlockDescriptor::new(
             "variable_setter",
             Sink,
-            "Sets a live variable, and every param following it, whenever a message arrives.",
+            "Sets a live variable, and every param following it, whenever a message arrives. Same as setter with a variable target.",
         )
         .param(ParamDescriptor::required(
             "variable",
@@ -248,14 +277,8 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         .message_input::<String>()
         .build_with(|ctx| {
             let name = ctx.string("variable")?;
-            let variable = ctx
-                .live_variable(&name)
-                .ok_or_else(|| LoadError::InvalidParamValue {
-                    id: ctx.full_id().to_string(),
-                    param: "variable",
-                    message: format!("no live variable '{name}' is visible here"),
-                })?;
-            build_setter(ctx, SetterTarget::Variable(variable))
+            let variable = live_variable(ctx, "variable", &name)?;
+            build_setter(ctx, Target::Variable(variable))
         }),
     ];
 
@@ -345,7 +368,18 @@ fn setter_value_param() -> ParamDescriptor {
     )
 }
 
-fn build_setter(ctx: &BuildContext, target: SetterTarget) -> Result<Box<dyn Block>, LoadError> {
+/// The dotted path of live variable `name` as seen from the block being
+/// built, or an error on param `param` if none is visible.
+fn live_variable(ctx: &BuildContext, param: &'static str, name: &str) -> Result<String, LoadError> {
+    ctx.live_variable(name)
+        .ok_or_else(|| LoadError::InvalidParamValue {
+            id: ctx.full_id().to_string(),
+            param,
+            message: format!("no live variable '{name}' is visible here"),
+        })
+}
+
+fn build_setter(ctx: &BuildContext, target: Target) -> Result<Box<dyn Block>, LoadError> {
     let value = ctx.string("value")?;
     let value = (!value.is_empty()).then_some(value);
     let mut setter = ParamSetter::new(ctx.name(), ctx.handle()?, target, value);

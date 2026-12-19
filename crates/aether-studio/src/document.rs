@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use aether::catalog;
+use aether::control::{BlockRef, Target};
 use aether::spec::{
     self, BlockSpec, Condition, ConnectionSpec, FlowgraphSpec, MessageConnectionSpec, ParamValue,
     Params, ScopeSpec, Settings, VariableSpec,
@@ -557,6 +558,23 @@ impl Document {
             rename_in(&mut c.from_block, old, new);
             rename_in(&mut c.to_block, old, new);
         }
+        // Setters that change the block.
+        for b in &mut scope.blocks {
+            match crate::check::setter_target(&b.kind, b) {
+                Some(Ok(Target::Param {
+                    block: BlockRef::Name(block),
+                    param,
+                })) if block == old => {
+                    let (name, text) = if b.kind == "param_setter" {
+                        ("block", new.to_string())
+                    } else {
+                        ("target", Target::param(new, param).to_string())
+                    };
+                    b.params.set(name, ParamValue::Scalar(text));
+                }
+                _ => {}
+            }
+        }
         let key = self.scope_key(path);
         self.layout.rename(&key, old, new);
         Ok(())
@@ -685,12 +703,16 @@ impl Document {
                 if block.kind == old_ref {
                     block.kind = new_ref.clone();
                 }
-                if block.kind == "variable_setter"
-                    && block.params.scalar("variable") == Some(old.as_str())
+                if let Some(Ok(Target::Variable(name))) =
+                    crate::check::setter_target(&block.kind, block)
+                    && name == old
                 {
-                    block
-                        .params
-                        .set("variable", ParamValue::Scalar(new.to_string()));
+                    let param = if block.kind == "setter" {
+                        "target"
+                    } else {
+                        "variable"
+                    };
+                    block.params.set(param, ParamValue::Scalar(new.to_string()));
                 }
                 rename_in_condition(&mut block.enabled, &old_ref, &new_ref);
             }

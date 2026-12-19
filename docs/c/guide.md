@@ -251,6 +251,17 @@ aether_string_free(now);
 ```
 
 A spec declares them with `"live": true`.
+A param that follows a live variable can only change through it; setting it directly fails ("set the variable instead").
+
+`aether_flowgraph_set` and `aether_handle_set` take a *target*: `"block:param"` for a param (`"stage.amp:gain"` in a scope instance), or a live variable's name.
+`aether_flowgraph_value` and `aether_handle_value` read one back as text, reporting what the block last accepted rather than a change still queued:
+
+```c
+check(aether_handle_set(h, "volume", "0.5"));                  /* a variable */
+check(aether_flowgraph_set(fg, "avg:window", "8"));            /* a param */
+char *gain = aether_flowgraph_value(fg, "left:gain");
+aether_string_free(gain);
+```
 
 To let a C block's param change, give it a `set_param` callback.
 It receives the param name and the new value as text, and returns `AETHER_PARAM_OK`, `AETHER_PARAM_UNKNOWN` (no such live param), or `AETHER_PARAM_INVALID` (value refused):

@@ -105,7 +105,10 @@ assert!(!fg.get::<VectorSink<f32>>(dst).unwrap().data().is_empty());
 
 | Method | Does |
 |--------|------|
+| `set(target, value)` | Queues a change to a [target](#targets): a param or a live variable. |
+| `value(target)` | A target's current value: what the block last accepted, not a change still queued. |
 | `set_param(block, param, value)` | Queues a change to a live param. |
+| `param(block, param)` | The value a live param last took. |
 | `set_variable(name, value)` | Sets a live variable and queues a change to every param bound to it. |
 | `variable(name)` / `variables()` | Reads live variables. |
 | `find(name)` | Looks a block up by name. |
@@ -126,6 +129,39 @@ A block added with `fg.add(...)` checks its own values when the change
 is applied.
 If it refuses, the error is kept, and `fg.take_control_errors()`
 returns it after the run.
+
+## Targets
+
+Params and live variables can be named the same way, as a **target**:
+
+| Target | Names |
+|--------|-------|
+| `"amp:gain"` | Param `gain` of block `amp`. |
+| `"stage.amp:gain"` | The same, in scope instance `stage`. |
+| `"volume"` | Live variable `volume`. |
+| `"stage.factor"` | Live variable `factor` of scope instance `stage`. |
+
+`set(target, value)` and `value(target)` take either kind, on the
+flowgraph, a handle, or a loaded spec, so code that changes things
+doesn't need to know which it's changing:
+
+```rust
+# let text = r#"{ "version": "0.0.0", "name": "t", "scope": { "id": "global",
+#   "variables": [{ "id": "volume", "type": "f32", "value": "1.0", "live": true }],
+#   "blocks": [
+#     { "id": "amp", "type": "scale", "params": { "gain": "$volume" } },
+#     { "id": "avg", "type": "moving_average", "params": { "window": 4 } } ] } }"#;
+use aether::variable::Value;
+
+let mut loaded = aether::spec::from_json(text).unwrap();
+loaded.set("volume", 2).unwrap();
+loaded.set("avg:window", 8).unwrap();
+assert_eq!(loaded.value("amp:gain"), Ok(Some(Value::F32(2.0))));
+assert_eq!(loaded.value("avg:window"), Ok(Some(Value::Usize(8))));
+```
+
+In code, `aether::control::Target` builds one without text:
+`Target::param(block_id, "gain")` or `Target::variable("volume")`.
 
 ## Live variables
 
@@ -241,12 +277,14 @@ Setting `source` to 1 while it runs switches to the 20 Hz tone.
 
 ## Changing things from inside the graph
 
-Two message-driven blocks make changes when a message arrives:
+The `setter` block makes a change whenever a message arrives.
+Its `target` is a [target](#targets): `block:param` for a param of a
+block in the same scope, or the name of a live variable visible from
+it (looked up like a `$name` reference), which also changes every param
+following it.
 
-| Kind | Changes |
-|------|---------|
-| `param_setter` | Param `param` of block `block` (in the same scope). |
-| `variable_setter` | Live variable `variable` (looked up like a `$name` reference), and every param following it. |
+`param_setter` (with `block` and `param`) and `variable_setter` (with
+`variable`) do the same with the target split into params.
 
 The new value is the `value` param if it is set, or otherwise the
 message's text.
@@ -265,7 +303,7 @@ This mutes a tone from the round after it first goes above 0.9:
       { "id": "watch", "type": "threshold", "params": { "threshold": 0.9 } },
       { "id": "gain", "type": "scale", "params": { "gain": 1.0 } },
       { "id": "dst", "type": "vector_sink_f32" },
-      { "id": "mute", "type": "param_setter", "params": { "block": "gain", "param": "gain", "value": "0" } }
+      { "id": "mute", "type": "setter", "params": { "target": "gain:gain", "value": "0" } }
     ],
     "connections": [
       { "from_block": "tone", "to_block": "watch" },

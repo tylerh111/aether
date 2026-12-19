@@ -31,7 +31,7 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 | Core | `Block` trait | Implement `work()` to write your own block. `WorkStatus` is `Ok`, `Idle`, or `Done`. |
 | Core | `Flowgraph` scheduler | Single-threaded and cooperative. Runs blocks in insertion order until no progress is made. Look blocks up by type with `get` / `get_mut`. |
 | Core | Typed ports | Item types are checked when you connect. `InputPort` / `OutputPort` with any item type `T: Clone`. |
-| Core | Live control | Change live params and live variables while a flowgraph runs, from the flowgraph, a thread-safe `control::Handle`, or `param_setter` / `variable_setter` blocks. `Handle::stop` ends a run from another thread. See [Live control](docs/aether/live-control.md). |
+| Core | Live control | Change live params and live variables while a flowgraph runs, from the flowgraph, a thread-safe `control::Handle`, or `setter` blocks, naming either as a target (`"amp:gain"` or `"volume"`). The flowgraph tracks every live param's current value, and a param that follows a live variable changes only through it. `Handle::stop` ends a run from another thread. See [Live control](docs/aether/live-control.md). |
 | Core | Fan-out | One output can feed any number of inputs. Each input receives a clone of every item. |
 | Core | Multi-input blocks | Inputs are paired element-wise, and the extra items on the longer stream are dropped when the shorter one closes. |
 | Messages | Message ports | Typed `MessageOutbox` → `MessageInbox` connections, separate from data ports, handled in their own pass each round. |
@@ -71,7 +71,7 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 The [Block reference](docs/aether/blocks.md) lists every kind with its params and ports.
 It is generated from the catalog and checked by the tests, so it is always current.
 `cargo run -p aether-studio -- --catalog` prints the same information as JSON.
-There are sources (vectors, sine tones, TCP lines, and CSV/binary/`.dat` files), transforms (scale, moving average, the two-input arithmetic operators, threshold, select, and route), sinks (vectors, printing, message log, files, and the `param_setter` / `variable_setter` blocks that change a running flowgraph), and the structural kinds `entry`, `exit`, and `scope_ref`.
+There are sources (vectors, sine tones, TCP lines, and CSV/binary/`.dat` files), transforms (scale, moving average, the two-input arithmetic operators, threshold, select, and route), sinks (vectors, printing, message log, files, and the `setter` blocks that change a running flowgraph), and the structural kinds `entry`, `exit`, and `scope_ref`.
 
 ### Adding a block kind
 
