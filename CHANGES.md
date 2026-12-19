@@ -43,6 +43,7 @@ had a tagged release yet, so everything sits under Unreleased.
 - `LoadError::UnknownParam`: a param the block kind does not declare is now an error instead of being silently ignored.
 - `DataType::ALL`, `Access::ALL`, and the `spec::ENTRY_KIND` / `EXIT_KIND` / `SCOPE_REF_KIND` / `SCOPE_PARAM` constants.
 - `Block::report` (default: none) and `BlockReport { summary, series }`: a block can describe its state after a run. `VectorSink` reports its item count and, for `f32`/`i32`/`f64`, the values. `MessageLog` reports how many messages it received and the last one. Read them with `LoadedFlowgraph::reports` or `Flowgraph::block`.
+- `aether-gui`, an optional visual pipeline editor (egui) in its own workspace member (`gui/`). It has no per-block code: the palette, node ports and type colors, inspector param editors, `$variable` pickers, and static checks all come from `aether::catalog`, so new block kinds appear automatically. It can open and save JSON/TOML/XML specs (node positions go in a `*.layout.json` sidecar), edit nested scopes, variables, and message connections, undo and redo, check without building, and run on a background thread with the real loader, drawing each block's `report` (summary and sparkline) on its node.
 
 ### Changed
 
@@ -57,3 +58,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - **Breaking:** `spec::Params` is now an ordered, generic name → `ParamValue` map instead of a struct with one field per param, so adding a param never touches the schema. Existing spec files load unchanged, and param values may now also be written as plain numbers or booleans (`0.5` as well as `"0.5"`).
 - The spec loader builds every block through the catalog. `registry.rs` is a thin lookup, and adding a block kind means adding one catalog entry.
 - TOML output keeps key order (the `toml` crate's `preserve_order` feature).
+- The repository is now a Cargo workspace. `default-members` is only the core crate, so `cargo build` / `cargo test` never compile the GUI. Use `cargo run -p aether-gui`.
