@@ -8,10 +8,13 @@ is generated from the block catalog (`aether::catalog`), so it always
 matches the code. The same information is available as JSON from
 `aether::catalog::to_json()` or `cargo run -p aether-studio -- --catalog`.
 
-Param values may be written as strings or plain numbers and booleans. A
-scalar param can also be a `$variable` reference whose type matches the
-param (`usize` params take `i32` variables). List params take literals
-only. See [Spec files](spec-format.md) for the file format.
+Param values may be written as strings or plain numbers and booleans, and
+lists as arrays or comma-separated text. Any param can also be a
+`$variable` reference whose type matches the param's (a `usize` param also
+takes an `i32` variable, a `path` a `string`, and an `f32_list` an
+`i32_list`). Limits shown with a type, such as `usize (≥ 1)`, are checked
+wherever a value arrives. See [Spec files](spec-format.md) for the file
+format.
 
 A param marked **Live** can also change while the flowgraph runs, set
 directly or through a live variable. See
@@ -64,7 +67,7 @@ Emits a fixed list of i32 items, then finishes.
 
 | Param | Type | Required | Default | Live | Description |
 |-------|------|----------|---------|------|-------------|
-| `items_i32` | list of i32 | yes | (suggested `1, 2, 3`) |  | The items to emit, in order. |
+| `items_i32` | i32_list | yes | (suggested `1, 2, 3`) |  | The items to emit, in order. |
 
 - Data outputs: `i32`
 
@@ -74,7 +77,7 @@ Emits a fixed list of f32 items, then finishes.
 
 | Param | Type | Required | Default | Live | Description |
 |-------|------|----------|---------|------|-------------|
-| `items_f32` | list of f32 | yes | (suggested `1.0, 2.0, 3.0`) |  | The items to emit, in order. |
+| `items_f32` | f32_list | yes | (suggested `1.0, 2.0, 3.0`) |  | The items to emit, in order. |
 
 - Data outputs: `f32`
 
@@ -187,7 +190,7 @@ Averages each sample with the ones before it.
 
 | Param | Type | Required | Default | Live | Description |
 |-------|------|----------|---------|------|-------------|
-| `window` | usize | yes | (suggested `4`) | yes | How many samples to average over. |
+| `window` | usize (≥ 1) | yes | (suggested `4`) | yes | How many samples to average over. |
 
 - Data inputs: `f32`
 - Data outputs: `f32`
@@ -264,7 +267,7 @@ Passes one input through and drops the other. Finishes when every connected inpu
 
 | Param | Type | Required | Default | Live | Description |
 |-------|------|----------|---------|------|-------------|
-| `active` | usize | no | `0` | yes | The input to pass through: 0 for a, 1 for b. |
+| `active` | usize (≤ 1) | no | `0` | yes | The input to pass through: 0 for a, 1 for b. |
 
 - Data inputs: `a: f32`, `b: f32`
 - Data outputs: `f32`
@@ -275,7 +278,7 @@ Passes one input through and drops the other. Finishes when every connected inpu
 
 | Param | Type | Required | Default | Live | Description |
 |-------|------|----------|---------|------|-------------|
-| `active` | usize | no | `0` | yes | The input to pass through: 0 for a, 1 for b. |
+| `active` | usize (≤ 1) | no | `0` | yes | The input to pass through: 0 for a, 1 for b. |
 
 - Data inputs: `a: i32`, `b: i32`
 - Data outputs: `i32`
@@ -286,7 +289,7 @@ Sends its input to one of two outputs.
 
 | Param | Type | Required | Default | Live | Description |
 |-------|------|----------|---------|------|-------------|
-| `active` | usize | no | `0` | yes | The output to send to: 0 for a, 1 for b. |
+| `active` | usize (≤ 1) | no | `0` | yes | The output to send to: 0 for a, 1 for b. |
 
 - Data inputs: `f32`
 - Data outputs: `a: f32`, `b: f32`
@@ -297,7 +300,7 @@ Sends its input to one of two outputs.
 
 | Param | Type | Required | Default | Live | Description |
 |-------|------|----------|---------|------|-------------|
-| `active` | usize | no | `0` | yes | The output to send to: 0 for a, 1 for b. |
+| `active` | usize (≤ 1) | no | `0` | yes | The output to send to: 0 for a, 1 for b. |
 
 - Data inputs: `i32`
 - Data outputs: `a: i32`, `b: i32`
@@ -446,4 +449,4 @@ These kinds are part of the spec language rather than real blocks. See
 
 ## Variable types
 
-`i32`, `f32`, `bool`, `string`
+`i32`, `f32`, `usize`, `bool`, `string`, `path`, `f32_list`, `i32_list`

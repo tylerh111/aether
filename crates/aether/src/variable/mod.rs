@@ -2,8 +2,9 @@
 //! embedding a literal — the same role GNU Radio's flowgraph variables
 //! play.
 //!
-//! A [`Variable`] always carries an explicit [`DataType`] from a small,
-//! fixed set of primitives; there is no type inference. See
+//! A [`Variable`] always carries an explicit [`DataType`]; there is no
+//! type inference. Block params use the same types, so any param can
+//! reference a variable. See
 //! [`crate::spec`] for how variables are declared in a spec file and
 //! referenced from a block's params with `$name`.
 //!
@@ -21,7 +22,7 @@ mod value;
 pub use access::Access;
 pub use data_type::DataType;
 pub use shared::{AtomicBacked, SharedVar};
-pub use value::Value;
+pub use value::{Value, ValueType};
 
 /// A named, typed value declared in a flowgraph spec that block
 /// parameters can reference by name (`$id`) instead of embedding a

@@ -242,8 +242,10 @@ AetherReport *aether_flowgraph_report(AetherFlowgraph *fg, const char *name);
 int aether_flowgraph_set_param(AetherFlowgraph *fg, const char *block, const char *param,
                                const char *value);
 
-/** Declares a live variable called `name`. type is "i32", "f32", "bool",
- *  or "string"; value is its starting value. */
+/** Declares a live variable called `name`. type is any spec type name:
+ *  "i32", "f32", "usize", "bool", "string", "path", "f32_list", or
+ *  "i32_list"; value is its starting value as text (a list is
+ *  comma-separated, such as "1.0, 2.5"). */
 int aether_flowgraph_add_variable(AetherFlowgraph *fg, const char *name, const char *type,
                                   const char *value);
 

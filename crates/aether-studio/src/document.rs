@@ -463,7 +463,7 @@ impl Document {
         let mut params = Params::new();
         if let Some(descriptor) = catalog::find(kind) {
             for p in descriptor.params().iter().filter(|p| p.is_required()) {
-                let value = if p.kind().is_list() {
+                let value = if p.data_type().is_list() {
                     ParamValue::List(ParamValue::Scalar(p.default().to_string()).to_list())
                 } else {
                     ParamValue::Scalar(p.default().to_string())

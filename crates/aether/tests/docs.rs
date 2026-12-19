@@ -61,7 +61,10 @@ fn describe(out: &mut String, d: &BlockDescriptor) {
                 out,
                 "| `{}` | {} | {required} | {} | {} | {} |",
                 p.name(),
-                p.kind().name(),
+                match p.constraint_text() {
+                    c if c.is_empty() => p.data_type().name().to_string(),
+                    c => format!("{} ({c})", p.data_type().name()),
+                },
                 escape(&default),
                 if p.is_live() { "yes" } else { "" },
                 escape(p.doc())
@@ -102,10 +105,13 @@ fn block_reference() -> String {
          is generated from the block catalog (`aether::catalog`), so it always\n\
          matches the code. The same information is available as JSON from\n\
          `aether::catalog::to_json()` or `cargo run -p aether-studio -- --catalog`.\n\n\
-         Param values may be written as strings or plain numbers and booleans. A\n\
-         scalar param can also be a `$variable` reference whose type matches the\n\
-         param (`usize` params take `i32` variables). List params take literals\n\
-         only. See [Spec files](spec-format.md) for the file format.\n\n\
+         Param values may be written as strings or plain numbers and booleans, and\n\
+         lists as arrays or comma-separated text. Any param can also be a\n\
+         `$variable` reference whose type matches the param's (a `usize` param also\n\
+         takes an `i32` variable, a `path` a `string`, and an `f32_list` an\n\
+         `i32_list`). Limits shown with a type, such as `usize (≥ 1)`, are checked\n\
+         wherever a value arrives. See [Spec files](spec-format.md) for the file\n\
+         format.\n\n\
          A param marked **Live** can also change while the flowgraph runs, set\n\
          directly or through a live variable. See\n\
          [Changing a running flowgraph](live-control.md).\n\n",

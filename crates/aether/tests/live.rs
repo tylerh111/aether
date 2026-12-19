@@ -188,9 +188,12 @@ fn changes_are_checked_when_they_are_made() {
     // Text and integers are converted to the param's type.
     handle.set_param("avg", "window", "2").unwrap();
     handle.set_param("avg", "window", 3).unwrap();
-    // A value the type allows but the block refuses fails when applied.
-    let err = fg.set_param("avg", "window", 0).unwrap_err();
-    assert!(err.to_string().contains("at least 1"), "{err}");
+    // So is a value outside the param's limits.
+    let err = handle.set_param("avg", "window", 0).unwrap_err();
+    assert!(
+        err.to_string().contains("less than the minimum, 1"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -518,7 +521,10 @@ fn select_follows_a_live_spec_variable() {
     let mut loaded = spec::from_json(&wrap(scope)).unwrap();
     loaded.set_variable("source", 1).unwrap();
     let err = loaded.set_variable("source", 5).unwrap_err();
-    assert!(err.to_string().contains("only 2 ports"), "{err}");
+    assert!(
+        err.to_string().contains("more than the maximum, 1"),
+        "{err}"
+    );
     loaded.run();
     assert_eq!(loaded.get::<VectorSink<i32>>("dst").unwrap().data(), &[2]);
 }
@@ -530,5 +536,8 @@ fn select_rejects_a_starting_port_that_does_not_exist() {
         "blocks": [{ "id": "pick", "type": "select_f32", "params": { "active": 2 } }]
     }"#;
     let err = spec::from_json(&wrap(scope)).unwrap_err();
-    assert!(err.to_string().contains("only 2 ports"), "{err}");
+    assert!(
+        err.to_string().contains("more than the maximum, 1"),
+        "{err}"
+    );
 }

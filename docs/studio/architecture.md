@@ -12,14 +12,14 @@ block-specific is read from `aether::catalog` at runtime:
 |----------------|----------------|
 | Palette, right-click menu, tooltips | `catalog::blocks()`: `kind`, `category`, `summary` |
 | Node ports and their colors | `inputs`, `outputs`, `message_inputs`, `message_outputs` (`PortDescriptor::type_name`) |
-| Inspector param editors | `params()`: `ParamKind`, `is_required`, `default`, `doc` |
-| `$` variable picker | `ParamKind::variable_type()` |
-| Inline validation | `ParamKind::validate_literal` |
-| File picker, path resolution on Run | `ParamKind::Path` |
+| Inspector param editors | `params()`: `data_type`, `is_required`, `default`, `doc`, `constraint_text` |
+| `$` variable picker | `DataType::accepts` |
+| Inline validation | `ParamDescriptor::validate_literal` (type and limits) |
+| File picker, path resolution on Run | `DataType::Path` |
 | Structural kinds | `catalog::STRUCTURAL_KINDS` and the `spec::*_KIND` constants |
 
 When a feature seems to need knowledge of a particular kind, add that
-knowledge to the catalog as data (a new `ParamKind`, a descriptor flag)
+knowledge to the catalog as data (a new `DataType`, a descriptor flag)
 and read it here. That keeps the studio current as blocks are added. The
 same applies to the spec language: use the `aether::spec` types and
 constants rather than string literals.

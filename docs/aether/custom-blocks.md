@@ -164,7 +164,7 @@ block, add one `BlockDescriptor` there:
 BlockDescriptor::new("clip", Transform, "Limits every sample to [-limit, limit].")
     .param(ParamDescriptor::required(
         "limit",              // name used in spec files
-        ParamKind::F32,       // how it's parsed and validated
+        DataType::F32,        // how it's parsed and validated
         "1.0",                // value pre-filled for new blocks
         "The largest magnitude passed through.",
     ))
@@ -191,20 +191,23 @@ That is the whole change. The block can now be used in spec files:
 | `.param(ParamDescriptor::required(name, kind, suggested, doc))` | A required param. `suggested` pre-fills new blocks. |
 | `.param(ParamDescriptor::optional(name, kind, default, doc))` | An optional param and the value used when it's left out. |
 | `.param(ParamDescriptor::required(..).live())` | A param that can change while the block runs. The block's `set_param` must accept it. |
+| `.param(ParamDescriptor::required(..).at_least(1.0))` | Limits: `.at_least(min)`, `.at_most(max)` (numbers, and every number in a list), and `.one_of(&["a", "b"])` (strings). Checked wherever a value arrives, before the block sees it. |
+| `.with_params(list)` | Every param in a list, such as the one `#[derive(Params)]` generates. |
 | `.input::<T>()` / `.input_labeled::<T>("a")` | A data input, optionally labeled. |
 | `.output::<T>()` / `.output_labeled::<T>("a")` | A data output, optionally labeled. |
 | `.message_input::<M>()` / `.message_output::<M>()` | A message port. |
 | `.opens_resources()` | Building opens a file or socket, so tools won't build it just to inspect it. |
 | `.build_with(fn)` | The constructor. It receives a `BuildContext` and returns `Result<Box<dyn Block>, LoadError>`. |
 
-`ParamKind` is one of `F32`, `I32`, `Usize`, `Bool`, `String`, `Path`
-(a string the studio offers a file picker for), `F32List`, or
-`I32List`.
+The type is an `aether::variable::DataType`, the same type variables
+have: `I32`, `F32`, `Usize`, `Bool`, `String`, `Path` (a string the
+studio offers a file picker for), `F32List`, or `I32List`.
 
 Inside `build_with`, read params through the `BuildContext`:
 `ctx.f32("gain")?`, `ctx.usize(..)`, `ctx.bool(..)`, `ctx.string(..)`,
-`ctx.path(..)`, `ctx.f32_list(..)`, `ctx.i32_list(..)`. These resolve
-`$variables`, apply defaults, and produce precise `LoadError`s.
+`ctx.path(..)`, `ctx.f32_list(..)`, `ctx.i32_list(..)`, or generically
+`ctx.get::<T>(..)` and `ctx.value(..)`. These resolve `$variables`,
+apply defaults, check limits, and produce precise `LoadError`s.
 `ctx.name()` is the block's id, and `ctx.message_capacity()` is the
 `message_buffer` setting that applies to it. A block that changes other
 blocks gets the flowgraph's handle from `ctx.handle()?`, and names them

@@ -2,7 +2,7 @@
 //! kind that a spec file (and so the GUI) can create.
 //!
 //! Each [`BlockDescriptor`] records a kind's name, category, docs, the
-//! params it accepts (with their [`ParamKind`], default, and docs), and
+//! params it accepts (with their [`DataType`], default, and docs), and
 //! its typed data and message ports. It also holds the function that
 //! builds the block. The spec loader builds every block through
 //! [`find`], so a descriptor can't drift from what actually loads:
@@ -63,92 +63,30 @@ impl Category {
     }
 }
 
-/// How a param's text is parsed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ParamKind {
-    F32,
-    I32,
-    /// A non-negative integer (a count or size).
-    Usize,
-    Bool,
-    String,
-    /// A filesystem path. Parsed like [`ParamKind::String`], but a
-    /// front end can offer a file picker for it.
-    Path,
-    /// A literal list of `f32`s (`[1.0, 2.0]` or `"1.0, 2.0"`).
-    F32List,
-    /// A literal list of `i32`s.
-    I32List,
-}
-
-impl ParamKind {
-    /// The variable type a `$name` reference must have to be used for
-    /// this param, or `None` for list params, which only take literals.
-    pub fn variable_type(&self) -> Option<DataType> {
-        match self {
-            ParamKind::F32 => Some(DataType::F32),
-            ParamKind::I32 | ParamKind::Usize => Some(DataType::I32),
-            ParamKind::Bool => Some(DataType::Bool),
-            ParamKind::String | ParamKind::Path => Some(DataType::String),
-            ParamKind::F32List | ParamKind::I32List => None,
-        }
-    }
-
-    /// Whether the value is a list rather than a scalar.
-    pub fn is_list(&self) -> bool {
-        matches!(self, ParamKind::F32List | ParamKind::I32List)
-    }
-
-    /// The name used in docs and error messages.
-    pub fn name(&self) -> &'static str {
-        match self {
-            ParamKind::F32 => "f32",
-            ParamKind::I32 => "i32",
-            ParamKind::Usize => "usize",
-            ParamKind::Bool => "bool",
-            ParamKind::String => "string",
-            ParamKind::Path => "path",
-            ParamKind::F32List => "list of f32",
-            ParamKind::I32List => "list of i32",
-        }
-    }
-
-    /// Checks that `text` is a valid literal for this kind. A `$name`
-    /// variable reference is not a literal and is not accepted here.
-    pub fn validate_literal(&self, text: &str) -> Result<(), String> {
-        context::validate_literal(*self, text)
-    }
-
-    /// Converts `value` (see [`Value::coerce`]) to the type a
-    /// [`crate::Block::set_param`] call for this kind
-    /// receives: an `i32` for [`ParamKind::Usize`] (never negative), a
-    /// `string` for [`ParamKind::Path`]. List params can't be changed
-    /// while a block runs.
-    pub fn coerce(&self, value: &Value) -> Result<Value, String> {
-        let Some(data_type) = self.variable_type() else {
-            return Err(format!(
-                "{} params can't change while a block runs",
-                self.name()
-            ));
-        };
-        let value = value.coerce(data_type)?;
-        if *self == ParamKind::Usize {
-            value.to_usize()?;
-        }
-        Ok(value)
-    }
-}
-
 /// One param a block kind accepts.
+///
+/// A param has a [`DataType`], the same set of types variables have, so
+/// a `$name` reference can feed any param. It may also carry constraints
+/// ([`ParamDescriptor::at_least`], [`ParamDescriptor::at_most`],
+/// [`ParamDescriptor::one_of`]), which are checked wherever a value
+/// arrives: in a spec, at load time, and when it changes while running.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ParamDescriptor {
     name: &'static str,
-    kind: ParamKind,
+    #[serde(rename = "type")]
+    data_type: DataType,
     required: bool,
     default: &'static str,
     doc: &'static str,
     live: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    owned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max: Option<f64>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    choices: &'static [&'static str],
 }
 
 impl ParamDescriptor {
@@ -156,43 +94,42 @@ impl ParamDescriptor {
     /// pre-fills when it creates a new block of this kind.
     pub const fn required(
         name: &'static str,
-        kind: ParamKind,
+        data_type: DataType,
         suggested: &'static str,
         doc: &'static str,
     ) -> Self {
         Self {
             name,
-            kind,
+            data_type,
             required: true,
             default: suggested,
             doc,
             live: false,
+            owned: false,
+            min: None,
+            max: None,
+            choices: &[],
         }
     }
 
     /// A param that falls back to `default` when it is left out.
     pub const fn optional(
         name: &'static str,
-        kind: ParamKind,
+        data_type: DataType,
         default: &'static str,
         doc: &'static str,
     ) -> Self {
-        Self {
-            name,
-            kind,
-            required: false,
-            default,
-            doc,
-            live: false,
-        }
+        let mut p = Self::required(name, data_type, default, doc);
+        p.required = false;
+        p
     }
 
     pub fn name(&self) -> &'static str {
         self.name
     }
 
-    pub fn kind(&self) -> ParamKind {
-        self.kind
+    pub fn data_type(&self) -> DataType {
+        self.data_type
     }
 
     pub fn is_required(&self) -> bool {
@@ -222,6 +159,124 @@ impl ParamDescriptor {
     /// [`crate::control`]).
     pub fn is_live(&self) -> bool {
         self.live
+    }
+
+    /// Marks a live param as one the block changes itself (an automatic
+    /// gain, say). Its current value can be read while running, but not
+    /// set from outside or bound to a variable. The block publishes each
+    /// new value with `Handle::publish_param`.
+    pub const fn owned(mut self) -> Self {
+        self.live = true;
+        self.owned = true;
+        self
+    }
+
+    /// Whether the block changes this param itself (see
+    /// [`ParamDescriptor::owned`]).
+    pub fn is_owned(&self) -> bool {
+        self.owned
+    }
+
+    /// Requires a number (or every number in a list) to be at least
+    /// `min`.
+    pub const fn at_least(mut self, min: f64) -> Self {
+        self.min = Some(min);
+        self
+    }
+
+    /// Requires a number (or every number in a list) to be at most
+    /// `max`.
+    pub const fn at_most(mut self, max: f64) -> Self {
+        self.max = Some(max);
+        self
+    }
+
+    /// Requires a string to be one of `choices`.
+    pub const fn one_of(mut self, choices: &'static [&'static str]) -> Self {
+        self.choices = choices;
+        self
+    }
+
+    /// The smallest allowed number, if there is a limit.
+    pub fn min(&self) -> Option<f64> {
+        self.min
+    }
+
+    /// The largest allowed number, if there is a limit.
+    pub fn max(&self) -> Option<f64> {
+        self.max
+    }
+
+    /// The allowed strings, or empty for any.
+    pub fn choices(&self) -> &'static [&'static str] {
+        self.choices
+    }
+
+    /// The constraints as short text, such as `≥ 1` or `one of: a, b`,
+    /// or empty if there are none.
+    pub fn constraint_text(&self) -> String {
+        let mut parts = Vec::new();
+        match (self.min, self.max) {
+            (Some(lo), Some(hi)) => parts.push(format!("{lo} to {hi}")),
+            (Some(lo), None) => parts.push(format!("≥ {lo}")),
+            (None, Some(hi)) => parts.push(format!("≤ {hi}")),
+            (None, None) => {}
+        }
+        if !self.choices.is_empty() {
+            parts.push(format!("one of: {}", self.choices.join(", ")));
+        }
+        parts.join("; ")
+    }
+
+    /// Checks `value`, already of this param's type, against the
+    /// constraints.
+    pub fn check(&self, value: &Value) -> Result<(), String> {
+        let in_range = |x: f64| -> Result<(), String> {
+            if let Some(lo) = self.min
+                && x < lo
+            {
+                return Err(format!("{x} is less than the minimum, {lo}"));
+            }
+            if let Some(hi) = self.max
+                && x > hi
+            {
+                return Err(format!("{x} is more than the maximum, {hi}"));
+            }
+            Ok(())
+        };
+        match value {
+            Value::I32(v) => in_range(f64::from(*v)),
+            Value::F32(v) => in_range(f64::from(*v)),
+            Value::Usize(v) => in_range(*v as f64),
+            Value::F32List(items) => items.iter().try_for_each(|v| in_range(f64::from(*v))),
+            Value::I32List(items) => items.iter().try_for_each(|v| in_range(f64::from(*v))),
+            Value::String(s) if !self.choices.is_empty() && !self.choices.contains(&s.as_str()) => {
+                Err(format!("'{s}' is not one of: {}", self.choices.join(", ")))
+            }
+            Value::Bool(_) | Value::String(_) => Ok(()),
+        }
+    }
+
+    /// Converts `value` to this param's type (see [`Value::coerce`]) and
+    /// checks it against the constraints.
+    pub fn coerce(&self, value: &Value) -> Result<Value, String> {
+        let value = value.coerce(self.data_type)?;
+        self.check(&value)?;
+        Ok(value)
+    }
+
+    /// Parses `text` as this param's type and checks it against the
+    /// constraints. A `$name` variable reference is not a literal and is
+    /// not accepted here.
+    pub fn parse(&self, text: &str) -> Result<Value, String> {
+        let value = Value::parse(self.data_type, text)?;
+        self.check(&value)?;
+        Ok(value)
+    }
+
+    /// [`ParamDescriptor::parse`], keeping only whether it succeeded.
+    pub fn validate_literal(&self, text: &str) -> Result<(), String> {
+        self.parse(text).map(drop)
     }
 }
 
@@ -339,6 +394,13 @@ impl BlockDescriptor {
                 })
             },
         }
+    }
+
+    /// Adds every param in `params`, in order: for example the list a
+    /// block's `#[derive(Params)]` generates.
+    pub fn with_params(mut self, params: impl IntoIterator<Item = ParamDescriptor>) -> Self {
+        self.params.extend(params);
+        self
     }
 
     pub fn param(mut self, param: ParamDescriptor) -> Self {

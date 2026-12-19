@@ -812,7 +812,7 @@ fn descriptor_tooltip(ui: &mut Ui, d: &catalog::BlockDescriptor) {
         ui.label(format!(
             "• {}: {}{req} — {}",
             p.name(),
-            p.kind().name(),
+            p.data_type().name(),
             p.doc()
         ));
     }

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 
 use aether::catalog::{self, BuildContext, STRUCTURAL_KINDS, short_type_name};
 use aether::spec::{self, LoadError, ParamValue, Params, SpecFormat};
+use aether::variable::DataType;
 
 /// A param set holding every param's suggested value.
 fn suggested_params(descriptor: &catalog::BlockDescriptor) -> Params {
@@ -79,7 +80,7 @@ fn live_params_are_exactly_the_ones_blocks_accept() {
             .with_handle(fg.handle());
         let mut block = d.build(&ctx).unwrap();
         for p in d.params() {
-            let result = match p.kind().coerce(&p.default().into()) {
+            let result = match p.coerce(&p.default().into()) {
                 Ok(value) => block.set_param(p.name(), &value),
                 // List params can't be live.
                 Err(_) => {
@@ -140,10 +141,7 @@ fn resource_kinds_declare_their_params_correctly() {
     for d in catalog::blocks().iter().filter(|d| d.is_opens_resources()) {
         let mut params = suggested_params(d);
         for p in d.params() {
-            if matches!(
-                p.kind(),
-                catalog::ParamKind::Path | catalog::ParamKind::String
-            ) {
+            if matches!(p.data_type(), DataType::Path | DataType::String) {
                 // Somewhere that can't be opened or connected to.
                 params.set(p.name(), ParamValue::Scalar("/nonexistent/dir/x".into()));
             }
@@ -175,8 +173,7 @@ fn kinds_and_param_names_are_unique_and_defaults_are_valid() {
                 p.name()
             );
             assert_ne!(p.name(), spec::VARIABLE_OVERRIDES);
-            p.kind()
-                .validate_literal(p.default())
+            p.validate_literal(p.default())
                 .unwrap_or_else(|e| panic!("{}.{}: bad default: {e}", d.kind(), p.name()));
         }
     }

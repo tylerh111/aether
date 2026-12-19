@@ -136,7 +136,8 @@ pub trait Block: Any {
     /// in its catalog entry.
     ///
     /// For a catalog block, `value` has already been converted to the
-    /// param's type ([`ParamKind::coerce`](crate::catalog::ParamKind::coerce)).
+    /// param's type and checked against its limits
+    /// ([`ParamDescriptor::coerce`](crate::catalog::ParamDescriptor::coerce)).
     /// Other blocks get it as the caller gave it; [`Value::to_f32`] and
     /// its siblings convert leniently.
     fn set_param(&mut self, name: &str, value: &Value) -> Result<(), ParamError> {

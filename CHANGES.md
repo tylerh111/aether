@@ -68,6 +68,10 @@ had a tagged release yet, so everything sits under Unreleased.
 - Python and C guide sections on load-time variables and changing a running flowgraph.
 - Studio: an **enabled** field on blocks, `$name` block types (the resolved kind drives ports, params, and checks), `$name` scope references in the `scope_ref` picker, and a **live** column in the Variables table. Disabled blocks are faded on the canvas. New checks: bad `enabled` conditions (on blocks and connections) and `$name` types, `enabled` on `entry`/`exit`, params bound to a live variable that can't change while running, and `variable_setter` targets that aren't visible live variables. Renaming a variable also renames it in types, conditions, and setter targets.
 - Studio **Stop** button (Shift+F5, **Run → Stop**) for runs that never end. `Run::stop` works even before the flowgraph has finished building, and `RunOutcome::Finished` records whether the run was stopped.
+- Variables and params share one set of types, `variable::DataType`: `i32`, `f32`, `usize`, `bool`, `string`, `path`, `f32_list`, and `i32_list`. Spec variables can have any of them, so any param, lists included, can take a `$name` (a `usize` param also takes an `i32` variable, a `path` a `string`, and an `f32_list` an `i32_list`). `Value` gains `Usize`, `F32List`, and `I32List`, and the `ValueType` trait maps Rust types to data types (`Value::get::<T>()`).
+- Param limits: `ParamDescriptor::at_least`, `at_most`, and `one_of`, checked in specs, at load time (including values from variables), and on live changes. `moving_average.window` is at least 1, and `select`/`route` `active` at most 1. The block reference and the studio show them, and the studio checks them.
+- `BuildContext::value` and `get::<T>`, and `BlockDescriptor::with_params`.
+- Python values may be lists (an `i32_list` or `f32_list`), path-like objects, and ints past the `i32` range (a `usize`). `Flowgraph.add_variable` takes `type=`.
 
 ### Changed
 
@@ -95,3 +99,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - `Scale` keeps its gain as a field instead of wrapping `Map`. `Flowgraph::run` applies queued changes and checks for a stop at the start of each round.
 - Python `Flowgraph.run()` releases the GIL while it runs; Python blocks take it back for each call. `Flowgraph.add`'s first two arguments are positional-only, so catalog params named `block` or `name` can be passed by keyword.
 - `cargo test -p aether-python` and `cargo test -p aether-c` build their library first. `cargo test` doesn't rebuild a cdylib for integration tests, so they could test a stale build.
+- **Breaking:** `catalog::ParamKind` is replaced by `variable::DataType`, and `ParamDescriptor::kind()` by `data_type()` (`"type"` in the catalog JSON). `ParamKind::coerce` and `validate_literal` moved to `ParamDescriptor`, which also checks limits. A `usize` param's `set_param` receives a `Value::Usize`. The list types are named `f32_list` and `i32_list` in docs and messages.

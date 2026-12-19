@@ -149,14 +149,51 @@ pub(crate) fn value_from_python(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(b) = value.cast::<PyBool>() {
         Ok(Value::Bool(b.is_true()))
     } else if value.is_instance_of::<PyInt>() {
-        Ok(Value::I32(value.extract()?))
+        // Past i32's range, a non-negative int can still be a usize.
+        match value.extract::<i32>() {
+            Ok(i) => Ok(Value::I32(i)),
+            Err(e) => value.extract::<usize>().map(Value::Usize).map_err(|_| e),
+        }
     } else if value.is_instance_of::<PyFloat>() {
         Ok(Value::F32(value.extract::<f64>()? as f32))
     } else if let Ok(s) = value.cast::<PyString>() {
         Ok(Value::String(s.to_string()))
+    } else if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+        // A list of ints is an i32_list (which widens to an f32_list
+        // where one is needed); any float makes it an f32_list.
+        let items: Vec<Bound<'_, PyAny>> = value.extract()?;
+        let mut ints = Vec::with_capacity(items.len());
+        let mut floats = Vec::with_capacity(items.len());
+        let mut all_ints = true;
+        for item in &items {
+            if item.is_instance_of::<PyBool>() {
+                return Err(PyTypeError::new_err(
+                    "a list value holds numbers, not bools",
+                ));
+            } else if item.is_instance_of::<PyInt>() {
+                let i: i32 = item.extract()?;
+                ints.push(i);
+                floats.push(i as f32);
+            } else if item.is_instance_of::<PyFloat>() {
+                all_ints = false;
+                floats.push(item.extract::<f64>()? as f32);
+            } else {
+                return Err(PyTypeError::new_err(format!(
+                    "a list value holds ints or floats, not {}",
+                    item.get_type().name()?
+                )));
+            }
+        }
+        Ok(if all_ints {
+            Value::I32List(ints)
+        } else {
+            Value::F32List(floats)
+        })
+    } else if value.hasattr("__fspath__")? {
+        Ok(Value::String(value.call_method0("__fspath__")?.extract()?))
     } else {
         Err(PyTypeError::new_err(format!(
-            "expected a bool, int, float, or str, not {}",
+            "expected a bool, int, float, str, path, or list of numbers, not {}",
             value.get_type().name()?
         )))
     }
@@ -176,7 +213,10 @@ pub(crate) fn control_err(e: ControlError) -> PyErr {
 fn load_options(variables: Option<&Bound<'_, PyDict>>) -> PyResult<LoadOptions> {
     let mut options = LoadOptions::new();
     for (key, value) in variables.into_iter().flatten() {
-        options.set_variable(key.extract::<String>()?, param_text(&value)?);
+        options.set_variable(
+            key.extract::<String>()?,
+            value_from_python(&value)?.to_string(),
+        );
     }
     Ok(options)
 }
@@ -257,7 +297,14 @@ pub(crate) fn value_to_python(py: Python<'_>, value: &Value) -> PyResult<Py<PyAn
         Value::I32(v) => v.into_py_any(py),
         Value::F32(v) => f64::from(*v).into_py_any(py),
         Value::Bool(v) => v.into_py_any(py),
+        Value::Usize(v) => v.into_py_any(py),
         Value::String(v) => v.into_py_any(py),
+        Value::F32List(v) => v
+            .iter()
+            .map(|&f| f64::from(f))
+            .collect::<Vec<_>>()
+            .into_py_any(py),
+        Value::I32List(v) => v.into_py_any(py),
     }
 }
 
@@ -573,10 +620,22 @@ impl Flowgraph {
         }
     }
 
-    fn add_variable(&mut self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.inner
-            .add_variable(name, value_from_python(value)?)
-            .map_err(control_err)
+    /// The variable's type is `type` if given (any spec type name, such
+    /// as `"usize"` or `"f32_list"`), otherwise inferred from `value`.
+    #[pyo3(signature = (name, value, *, r#type = None))]
+    fn add_variable(
+        &mut self,
+        name: &str,
+        value: &Bound<'_, PyAny>,
+        r#type: Option<&str>,
+    ) -> PyResult<()> {
+        let mut value = value_from_python(value)?;
+        if let Some(type_name) = r#type {
+            let data_type: aether::variable::DataType =
+                type_name.parse().map_err(PyValueError::new_err)?;
+            value = value.coerce(data_type).map_err(PyValueError::new_err)?;
+        }
+        self.inner.add_variable(name, value).map_err(control_err)
     }
 
     fn bind_variable(

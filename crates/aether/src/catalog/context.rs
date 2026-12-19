@@ -3,9 +3,9 @@
 
 use crate::control::Handle;
 use crate::spec::{LoadError, ParamValue, Params};
-use crate::variable::Value;
+use crate::variable::{Value, ValueType};
 
-use super::{BlockDescriptor, ParamDescriptor, ParamKind};
+use super::{BlockDescriptor, ParamDescriptor};
 
 /// Hands a [`BlockDescriptor`]'s build function its block name and
 /// typed param values.
@@ -131,53 +131,69 @@ impl<'a> BuildContext<'a> {
         self.message_capacity
     }
 
+    /// Param `name` as a [`Value`] of its declared type: the literal, or
+    /// the value of the `$variable` it references, converted and checked
+    /// against the param's constraints. Optional params left out get
+    /// their default.
+    pub fn value(&self, name: &'static str) -> Result<Value, LoadError> {
+        let param = self.declared(name)?;
+        self.resolve(param)
+    }
+
+    /// Param `name` as a `T`, whose [`ValueType::DATA_TYPE`] must be the
+    /// param's declared type.
+    pub fn get<T: ValueType>(&self, name: &'static str) -> Result<T, LoadError> {
+        let param = self.declared(name)?;
+        if param.data_type() != T::DATA_TYPE {
+            return Err(self.invalid(
+                name,
+                format!(
+                    "block kind '{}' reads param '{name}' as {}, but its catalog entry declares {}",
+                    self.descriptor.kind(),
+                    T::DATA_TYPE,
+                    param.data_type()
+                ),
+            ));
+        }
+        let value = self.resolve(param)?;
+        T::from_value(&value).map_err(|message| self.invalid(name, message))
+    }
+
     pub fn f32(&self, name: &'static str) -> Result<f32, LoadError> {
-        self.scalar(name, ParamKind::F32, parse_f32, Value::as_f32)
+        self.get(name)
     }
 
     pub fn i32(&self, name: &'static str) -> Result<i32, LoadError> {
-        self.scalar(name, ParamKind::I32, parse_i32, Value::as_i32)
+        self.get(name)
     }
 
     pub fn usize(&self, name: &'static str) -> Result<usize, LoadError> {
-        self.scalar(name, ParamKind::Usize, parse_usize, |v| match v.as_i32() {
-            Some(i) if i >= 0 => Some(i as usize),
-            _ => None,
-        })
+        self.get(name)
     }
 
     pub fn bool(&self, name: &'static str) -> Result<bool, LoadError> {
-        self.scalar(name, ParamKind::Bool, parse_bool, Value::as_bool)
+        self.get(name)
     }
 
     pub fn string(&self, name: &'static str) -> Result<String, LoadError> {
-        self.scalar(
-            name,
-            ParamKind::String,
-            |text| Ok(text.to_string()),
-            |v| v.as_str().map(str::to_string),
-        )
+        self.get(name)
     }
 
     pub fn path(&self, name: &'static str) -> Result<String, LoadError> {
-        self.scalar(
-            name,
-            ParamKind::Path,
-            |text| Ok(text.to_string()),
-            |v| v.as_str().map(str::to_string),
-        )
+        self.get::<std::path::PathBuf>(name)
+            .map(|p| p.to_string_lossy().into_owned())
     }
 
     pub fn f32_list(&self, name: &'static str) -> Result<Vec<f32>, LoadError> {
-        self.list(name, ParamKind::F32List, parse_f32)
+        self.get(name)
     }
 
     pub fn i32_list(&self, name: &'static str) -> Result<Vec<i32>, LoadError> {
-        self.list(name, ParamKind::I32List, parse_i32)
+        self.get(name)
     }
 
-    fn declared(&self, name: &'static str, kind: ParamKind) -> Result<&ParamDescriptor, LoadError> {
-        let param = self.descriptor.param_named(name).ok_or_else(|| {
+    fn declared(&self, name: &'static str) -> Result<&ParamDescriptor, LoadError> {
+        self.descriptor.param_named(name).ok_or_else(|| {
             self.invalid(
                 name,
                 format!(
@@ -185,19 +201,7 @@ impl<'a> BuildContext<'a> {
                     self.descriptor.kind()
                 ),
             )
-        })?;
-        if param.kind() != kind {
-            return Err(self.invalid(
-                name,
-                format!(
-                    "block kind '{}' reads param '{name}' as {}, but its catalog entry declares {}",
-                    self.descriptor.kind(),
-                    kind.name(),
-                    param.kind().name()
-                ),
-            ));
-        }
-        Ok(param)
+        })
     }
 
     /// The param's raw value, or its default if it is optional and left
@@ -213,56 +217,41 @@ impl<'a> BuildContext<'a> {
         }
     }
 
-    fn scalar<T>(
-        &self,
-        name: &'static str,
-        kind: ParamKind,
-        parse: impl Fn(&str) -> Result<T, String>,
-        narrow: impl Fn(&Value) -> Option<T>,
-    ) -> Result<T, LoadError> {
-        let param = self.declared(name, kind)?;
+    fn resolve(&self, param: &ParamDescriptor) -> Result<Value, LoadError> {
+        let name = param.name();
+        let data_type = param.data_type();
         let raw = self.raw(param)?;
-        let text = raw
-            .as_scalar()
-            .ok_or_else(|| self.invalid(name, "expected a single value, not a list".to_string()))?;
-
-        if let Some(var) = text.strip_prefix('$') {
+        if let Some(var) = raw.as_scalar().and_then(|t| t.strip_prefix('$')) {
             let value = (self.lookup)(var).ok_or_else(|| LoadError::UnknownVariable {
                 id: self.full_id.to_string(),
                 param: name,
                 name: var.to_string(),
             })?;
-            let expected = kind
-                .variable_type()
-                .expect("scalar kinds have a variable type");
-            narrow(&value).ok_or_else(|| LoadError::VariableTypeMismatch {
-                id: self.full_id.to_string(),
-                param: name,
-                name: var.to_string(),
-                expected: if kind == ParamKind::Usize {
-                    "usize"
-                } else {
-                    expected.name()
-                },
-                found: value.data_type().name(),
-            })
-        } else {
-            parse(text).map_err(|message| self.invalid(name, message))
+            if !data_type.accepts(value.data_type()) {
+                return Err(LoadError::VariableTypeMismatch {
+                    id: self.full_id.to_string(),
+                    param: name,
+                    name: var.to_string(),
+                    expected: data_type.name(),
+                    found: value.data_type().name(),
+                });
+            }
+            return param
+                .coerce(&value)
+                .map_err(|message| self.invalid(name, message));
         }
-    }
-
-    fn list<T>(
-        &self,
-        name: &'static str,
-        kind: ParamKind,
-        parse: impl Fn(&str) -> Result<T, String>,
-    ) -> Result<Vec<T>, LoadError> {
-        let param = self.declared(name, kind)?;
-        self.raw(param)?
-            .to_list()
-            .iter()
-            .map(|item| parse(item).map_err(|message| self.invalid(name, message)))
-            .collect()
+        let text = if data_type.is_list() {
+            raw.to_list().join(", ")
+        } else {
+            raw.as_scalar()
+                .ok_or_else(|| {
+                    self.invalid(name, "expected a single value, not a list".to_string())
+                })?
+                .to_string()
+        };
+        param
+            .parse(&text)
+            .map_err(|message| self.invalid(name, message))
     }
 
     fn invalid(&self, name: &'static str, message: String) -> LoadError {
@@ -271,42 +260,5 @@ impl<'a> BuildContext<'a> {
             param: name,
             message,
         }
-    }
-}
-
-fn parse_f32(text: &str) -> Result<f32, String> {
-    text.trim()
-        .parse()
-        .map_err(|e: std::num::ParseFloatError| e.to_string())
-}
-
-fn parse_i32(text: &str) -> Result<i32, String> {
-    text.trim()
-        .parse()
-        .map_err(|e: std::num::ParseIntError| e.to_string())
-}
-
-fn parse_usize(text: &str) -> Result<usize, String> {
-    text.trim()
-        .parse()
-        .map_err(|e: std::num::ParseIntError| e.to_string())
-}
-
-fn parse_bool(text: &str) -> Result<bool, String> {
-    text.trim()
-        .parse()
-        .map_err(|e: std::str::ParseBoolError| e.to_string())
-}
-
-pub(super) fn validate_literal(kind: ParamKind, text: &str) -> Result<(), String> {
-    let list = || ParamValue::Scalar(text.to_string()).to_list();
-    match kind {
-        ParamKind::F32 => parse_f32(text).map(drop),
-        ParamKind::I32 => parse_i32(text).map(drop),
-        ParamKind::Usize => parse_usize(text).map(drop),
-        ParamKind::Bool => parse_bool(text).map(drop),
-        ParamKind::String | ParamKind::Path => Ok(()),
-        ParamKind::F32List => list().iter().try_for_each(|i| parse_f32(i).map(drop)),
-        ParamKind::I32List => list().iter().try_for_each(|i| parse_i32(i).map(drop)),
     }
 }

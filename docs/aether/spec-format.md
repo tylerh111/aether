@@ -103,11 +103,17 @@ A scope holds the following fields. Every list is optional.
 - **Lists** (`items_f32`, `items_i32`) can be an array (`[1.0, 2.0]`) or
   a comma-separated string (`"1.0, 2.0"`). In XML, repeat the element
   once per item.
-- **Variable references**: a scalar written as `"$name"` takes its value
+- **Variable references**: a value written as `"$name"` takes its value
   from a variable visible to the block (see [Variables](#variables)).
-  The variable's type must match the param: `f32` for f32 params, `i32`
-  for i32 and usize params, `bool` for bool params, and `string` for
-  string and path params. List params only take literals.
+  Params and variables share one set of types, so any param, lists
+  included, can take a variable. The variable's type must match the
+  param's, except that a `usize` param also takes an `i32` variable
+  (if it isn't negative), a `path` param a `string` variable, and an
+  `f32_list` param an `i32_list` variable.
+- **Limits**: some params have limits, shown with their type in the
+  [Block reference](blocks.md), such as `usize (≥ 1)`. A value outside
+  them is a load error, whether it's written in the spec or comes from
+  a variable, and it's refused when it's set while running.
 - **Paths** are used as given. A relative path is resolved against the
   process's working directory, not against the spec file. The studio's
   Run button resolves them against the spec file's directory instead.
@@ -198,8 +204,8 @@ overrides the scope's value.
 | Field | Meaning |
 |-------|---------|
 | `id` | Unique within its scope. Referenced as `$id`. |
-| `type` | One of `i32`, `f32`, `bool`, `string`. There is no type inference. |
-| `value` | Text, parsed according to `type`. An invalid value is a load error. |
+| `type` | One of `i32`, `f32`, `usize`, `bool`, `string`, `path`, `f32_list`, `i32_list`: the same types params have. There is no type inference. |
+| `value` | Text, parsed according to `type`. A list is comma-separated, optionally in brackets (`"1.0, 2.5"` or `"[1.0, 2.5]"`). An invalid value is a load error. |
 | `access` | `safe` (the default) or `unsafe`. Validated, but only used by a `SharedVar` wired up in code (see [Threads](concepts.md#threads)). |
 | `live` | `true` makes the variable changeable while the flowgraph runs. Every param that references it follows it, so each must be a live param. Without it, a `$name` reference is resolved once, when the spec loads. See [Live variables](live-control.md#live-variables). |
 

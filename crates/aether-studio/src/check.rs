@@ -7,7 +7,8 @@
 
 use std::str::FromStr;
 
-use aether::spec::{self, BlockSpec, Condition, ParamValue};
+use aether::catalog::ParamDescriptor;
+use aether::spec::{self, BlockSpec, Condition, ParamValue, VariableSpec};
 use aether::variable::{Access, DataType, Value};
 
 use crate::document::{Channel, Document, ScopePath};
@@ -198,18 +199,10 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                         );
                         continue;
                     };
-                    let kind = param.kind();
+                    let kind = param.data_type();
                     if let ParamValue::Scalar(text) = value
                         && let Some(var_name) = text.strip_prefix('$')
                     {
-                        let Some(expected) = kind.variable_type() else {
-                            push(
-                                Error,
-                                id,
-                                format!("'{name}' takes a literal list, not a variable"),
-                            );
-                            continue;
-                        };
                         match variables.iter().find(|v| v.id == var_name) {
                             // In a scope definition, a variable may come
                             // from wherever the scope is instantiated.
@@ -218,15 +211,24 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                                 id,
                                 format!("'{name}' refers to unknown variable '${var_name}'"),
                             ),
-                            Some(v) if DataType::from_str(&v.data_type) != Ok(expected) => push(
-                                Error,
-                                id,
-                                format!(
-                                    "'{name}' needs a {} variable, but '${var_name}' is {}",
-                                    expected.name(),
-                                    v.data_type
-                                ),
-                            ),
+                            Some(v)
+                                if !DataType::from_str(&v.data_type)
+                                    .is_ok_and(|t| kind.accepts(t)) =>
+                            {
+                                push(
+                                    Error,
+                                    id,
+                                    format!(
+                                        "'{name}' needs a {} variable, but '${var_name}' is {}",
+                                        kind.name(),
+                                        v.data_type
+                                    ),
+                                )
+                            }
+                            // The variable's own value must suit the param.
+                            Some(v) if let Some(e) = limit_error(param, v) => {
+                                push(Error, id, format!("'{name}' from '${var_name}': {e}"))
+                            }
                             Some(v) if v.live && !param.is_live() => push(
                                 Error,
                                 id,
@@ -248,7 +250,7 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                     } else {
                         value.as_scalar().unwrap()
                     };
-                    if let Err(e) = kind.validate_literal(literal) {
+                    if let Err(e) = param.validate_literal(literal) {
                         push(Error, id, format!("'{name}': {e}"));
                     }
                 }
@@ -387,6 +389,15 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
             }
         }
     }
+}
+
+/// Why variable `var`'s value doesn't suit `param` (out of its limits,
+/// say), if it doesn't. A value that doesn't parse is reported with the
+/// variable itself.
+fn limit_error(param: &ParamDescriptor, var: &VariableSpec) -> Option<String> {
+    let data_type = DataType::from_str(&var.data_type).ok()?;
+    let value = Value::parse(data_type, &var.value).ok()?;
+    param.coerce(&value).err()
 }
 
 /// Checks an `enabled` condition. In a scope definition an unknown

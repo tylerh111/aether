@@ -219,8 +219,7 @@ impl State {
         if !p.is_live() {
             return Err(not_tunable());
         }
-        p.kind()
-            .coerce(&value)
+        p.coerce(&value)
             .map_err(|message| ControlError::InvalidValue {
                 block: self.label(id).to_string(),
                 param: param.to_string(),

@@ -20,7 +20,7 @@ pub const VARIABLE_OVERRIDES: &str = "variable_overrides";
 /// One param's raw, unparsed value, as written in the spec file.
 ///
 /// Values stay as text until the block is built. Then the param's
-/// declared [`ParamKind`](crate::catalog::ParamKind) decides how to
+/// declared [`DataType`](crate::variable::DataType) decides how to
 /// parse them, and a scalar written as `"$name"` is resolved against
 /// the visible variables.
 ///

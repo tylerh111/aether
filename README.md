@@ -50,7 +50,7 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 | I/O | Wire types | `WireFormat` trait, implemented for `i32` and `f32`. |
 | Specs | Formats | JSON, TOML, and XML through `spec::from_json` / `from_toml` / `from_xml` / `from_file`. |
 | Specs | Header | `version` (checked against the crate version), `name`, `description`, `author`, `license`. |
-| Specs | Variables | Typed (`i32`, `f32`, `bool`, `string`) and referenced from params as `$name`. Type-checked at load time. |
+| Specs | Variables | Typed with the same types params have (`i32`, `f32`, `usize`, `bool`, `string`, `path`, `f32_list`, `i32_list`) and referenced from params as `$name`. Type-checked, and checked against the param's limits, at load time. |
 | Specs | Load-time choices | `enabled` conditions on blocks and connections, `"type": "$name"` to pick a block kind, `$name` scope references, and variable values passed in with `spec::LoadOptions`. |
 | Specs | Live variables | `"live": true` keeps a variable changeable while running, and every param bound to it follows it. |
 | Specs | Scopes | Reusable, nestable subgraphs with `entry` / `exit` boundaries, `scope_ref` instantiation, `variable_overrides`, lexical lookup, and dotted-path access (`"stage.capture"`). |
@@ -79,7 +79,7 @@ Write the block (implement `Block`), then add **one** entry to `crates/aether/sr
 
 ```rust
 BlockDescriptor::new("scale", Transform, "Multiplies every sample by a constant gain.")
-    .param(ParamDescriptor::required("gain", ParamKind::F32, "0.5", "The factor to multiply by."))
+    .param(ParamDescriptor::required("gain", DataType::F32, "0.5", "The factor to multiply by."))
     .input::<f32>()
     .output::<f32>()
     .build_with(|ctx| Ok(Box::new(Scale::new(ctx.name(), ctx.f32("gain")?)))),

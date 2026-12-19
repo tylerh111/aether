@@ -23,9 +23,14 @@ ITEM_TYPES: Final[list[str]]
 _ItemTypeName = Literal["f32", "i32", "f64", "bool", "string", "str", "bytes", "object"]
 _SpecFormat = Literal["json", "toml", "xml"]
 _ParamValue = str | int | float | bool | PathLike[str] | Sequence[str | int | float]
-_Value = int | float | bool | str
-"""A live param or variable value. Converted to the param's or variable's
-type: an ``int`` works for an ``f32``, and text works for anything."""
+_Value = int | float | bool | str | list[int] | list[float]
+"""A variable's or param's value, as Python gives it back. A ``usize``
+is an ``int``, a ``path`` a ``str``, and an ``f32_list`` or ``i32_list``
+a ``list``."""
+_ValueIn = int | float | bool | str | PathLike[str] | Sequence[int] | Sequence[float]
+"""A value as Python can pass it in: also any path-like object, and
+tuples as well as lists. Converted to the param's or variable's type: an
+``int`` works for an ``f32``, and text works for anything."""
 
 class AetherError(Exception):
     """Raised when a spec or block fails to load, or a connection is refused."""
@@ -113,10 +118,10 @@ class Handle:
     round. Blocks are named as in :attr:`Flowgraph.blocks` (dotted paths
     for a spec). Get one from :meth:`Flowgraph.handle`."""
 
-    def set_param(self, block: str, param: str, value: _Value) -> None:
+    def set_param(self, block: str, param: str, value: _ValueIn) -> None:
         """Queue a change to a live param. Raises ``KeyError`` for an unknown
         block, and ``AetherError`` for a param that can't change or a bad value."""
-    def set_variable(self, name: str, value: _Value) -> None:
+    def set_variable(self, name: str, value: _ValueIn) -> None:
         """Set a live variable and queue a change to every param bound to it."""
     def variable(self, name: str) -> _Value | None:
         """The current value of a live variable, or ``None``."""
@@ -170,14 +175,16 @@ class Flowgraph:
         """Run until the flowgraph settles, or until :meth:`Handle.stop`.
         Re-raises the first exception a Python block raised, with a note
         naming the block. Other Python threads keep running meanwhile."""
-    def set_param(self, block: _BlockRef, param: str, value: _Value) -> None:
+    def set_param(self, block: _BlockRef, param: str, value: _ValueIn) -> None:
         """Change a live param now. Raises ``KeyError`` for an unknown block
         and ``AetherError`` if the param can't change or the value is refused."""
-    def add_variable(self, name: str, value: _Value) -> None:
-        """Declare a live variable. Its type is the type of ``value``."""
+    def add_variable(self, name: str, value: _ValueIn, *, type: str | None = None) -> None:
+        """Declare a live variable. Its type is ``type`` (any spec type name,
+        such as ``"usize"`` or ``"f32_list"``) if given, otherwise the type of
+        ``value``."""
     def bind_variable(self, variable: str, block: _BlockRef, param: str) -> None:
         """Make a live param follow a live variable, starting now."""
-    def set_variable(self, name: str, value: _Value) -> None:
+    def set_variable(self, name: str, value: _ValueIn) -> None:
         """Set a live variable, and every param bound to it, now."""
     def variable(self, name: str) -> _Value | None:
         """The current value of a variable, or ``None``."""

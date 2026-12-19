@@ -15,7 +15,8 @@ use crate::blocks::{
 use crate::io::{IoFormatError, WireFormat};
 use crate::spec::LoadError;
 
-use super::{BlockDescriptor, BuildContext, Category, ParamDescriptor, ParamKind};
+use super::{BlockDescriptor, BuildContext, Category, ParamDescriptor};
+use crate::variable::DataType;
 
 use Category::{Sink, Source, Transform};
 
@@ -29,7 +30,7 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         )
         .param(ParamDescriptor::required(
             "items_i32",
-            ParamKind::I32List,
+            DataType::I32List,
             "1, 2, 3",
             "The items to emit, in order.",
         ))
@@ -42,7 +43,7 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         )
         .param(ParamDescriptor::required(
             "items_f32",
-            ParamKind::F32List,
+            DataType::F32List,
             "1.0, 2.0, 3.0",
             "The items to emit, in order.",
         ))
@@ -54,19 +55,19 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
             "Generates a sine tone of a fixed number of samples.",
         )
         .param(
-            ParamDescriptor::required("frequency_hz", ParamKind::F32, "5.0", "Tone frequency in Hz.")
+            ParamDescriptor::required("frequency_hz", DataType::F32, "5.0", "Tone frequency in Hz.")
                 .live(),
         )
         .param(ParamDescriptor::required(
             "sample_rate_hz",
-            ParamKind::F32,
+            DataType::F32,
             "100.0",
             "Samples per second.",
         ))
-        .param(ParamDescriptor::required("amplitude", ParamKind::F32, "1.0", "Peak amplitude.").live())
+        .param(ParamDescriptor::required("amplitude", DataType::F32, "1.0", "Peak amplitude.").live())
         .param(ParamDescriptor::required(
             "num_samples",
-            ParamKind::Usize,
+            DataType::Usize,
             "20",
             "How many samples to emit before finishing.",
         ))
@@ -87,7 +88,7 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         )
         .param(ParamDescriptor::required(
             "address",
-            ParamKind::String,
+            DataType::String,
             "127.0.0.1:9000",
             "host:port to connect to.",
         ))
@@ -106,7 +107,7 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         // --- Transforms ----------------------------------------------
         BlockDescriptor::new("scale", Transform, "Multiplies every sample by a gain.")
             .param(
-                ParamDescriptor::required("gain", ParamKind::F32, "0.5", "The factor to multiply by.")
+                ParamDescriptor::required("gain", DataType::F32, "0.5", "The factor to multiply by.")
                     .live(),
             )
             .input::<f32>()
@@ -120,10 +121,11 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         .param(
             ParamDescriptor::required(
                 "window",
-                ParamKind::Usize,
+                DataType::Usize,
                 "4",
                 "How many samples to average over.",
             )
+            .at_least(1.0)
             .live(),
         )
         .input::<f32>()
@@ -165,7 +167,7 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         .param(
             ParamDescriptor::required(
                 "threshold",
-                ParamKind::F32,
+                DataType::F32,
                 "0.5",
                 "Samples above this value trigger an alert.",
             )
@@ -212,13 +214,13 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         )
         .param(ParamDescriptor::required(
             "block",
-            ParamKind::String,
+            DataType::String,
             "gain",
             "The id of the block to change, in the same scope.",
         ))
         .param(ParamDescriptor::required(
             "param",
-            ParamKind::String,
+            DataType::String,
             "gain",
             "The live param to change.",
         ))
@@ -238,7 +240,7 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         )
         .param(ParamDescriptor::required(
             "variable",
-            ParamKind::String,
+            DataType::String,
             "gain",
             "The live variable to change, as named in this scope.",
         ))
@@ -295,20 +297,9 @@ fn binary_op(kind: &'static str, summary: &'static str, build: super::BuildFn) -
 }
 
 fn active_param(doc: &'static str) -> ParamDescriptor {
-    ParamDescriptor::optional("active", ParamKind::Usize, "0", doc).live()
-}
-
-/// Checks a select's or route's starting `active` port.
-fn active_port(ctx: &BuildContext, ports: usize) -> Result<usize, LoadError> {
-    let active = ctx.usize("active")?;
-    if active >= ports {
-        return Err(LoadError::InvalidParamValue {
-            id: ctx.full_id().to_string(),
-            param: "active",
-            message: format!("there are only {ports} ports (0 to {})", ports - 1),
-        });
-    }
-    Ok(active)
+    ParamDescriptor::optional("active", DataType::Usize, "0", doc)
+        .at_most(1.0)
+        .live()
 }
 
 fn select<T: Clone + 'static>(kind: &'static str) -> BlockDescriptor {
@@ -325,7 +316,7 @@ fn select<T: Clone + 'static>(kind: &'static str) -> BlockDescriptor {
         Ok(Box::new(Select::<T>::new(
             ctx.name(),
             2,
-            active_port(ctx, 2)?,
+            ctx.usize("active")?,
         )))
     })
 }
@@ -340,7 +331,7 @@ fn route<T: Clone + 'static>(kind: &'static str) -> BlockDescriptor {
             Ok(Box::new(Route::<T>::new(
                 ctx.name(),
                 2,
-                active_port(ctx, 2)?,
+                ctx.usize("active")?,
             )))
         })
 }
@@ -348,7 +339,7 @@ fn route<T: Clone + 'static>(kind: &'static str) -> BlockDescriptor {
 fn setter_value_param() -> ParamDescriptor {
     ParamDescriptor::optional(
         "value",
-        ParamKind::String,
+        DataType::String,
         "",
         "The value to set on every message. Leave empty to use each message's text.",
     )
@@ -378,7 +369,7 @@ fn io_error(ctx: &BuildContext, path: &str, e: IoFormatError) -> LoadError {
 }
 
 fn path_param(doc: &'static str, suggested: &'static str) -> ParamDescriptor {
-    ParamDescriptor::required("path", ParamKind::Path, suggested, doc)
+    ParamDescriptor::required("path", DataType::Path, suggested, doc)
 }
 
 /// Opens the file named by the `path` param with `open`.

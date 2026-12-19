@@ -460,6 +460,48 @@ class LiveControl(unittest.TestCase):
         fg.run()
         self.assertEqual(fg.report("dst").series, [4.0])
 
+    def test_list_and_usize_values(self):
+        spec = json.dumps({
+            "version": aether.version(),
+            "name": "lists",
+            "scope": {
+                "id": "global",
+                "variables": [
+                    {"id": "items", "type": "f32_list", "value": "1.0"},
+                    {"id": "window", "type": "usize", "value": "1", "live": True},
+                ],
+                "blocks": [
+                    {"id": "src", "type": "vector_source_f32", "params": {"items_f32": "$items"}},
+                    {"id": "avg", "type": "moving_average", "params": {"window": "$window"}},
+                    {"id": "dst", "type": "vector_sink_f32"},
+                ],
+                "connections": [
+                    {"from_block": "src", "to_block": "avg"},
+                    {"from_block": "avg", "to_block": "dst"},
+                ],
+            },
+        })
+        fg = aether.Flowgraph.from_spec(spec, variables={"items": [2, 4.0, 6]})
+        self.assertEqual(fg.variables["items"], [2.0, 4.0, 6.0])
+        self.assertEqual(fg.variable("window"), 1)
+        fg.set_variable("window", 2)
+        with self.assertRaisesRegex(aether.AetherError, "less than the minimum, 1"):
+            fg.set_variable("window", 0)
+        fg.run()
+        self.assertEqual(fg.report("dst").series, [2.0, 3.0, 5.0])
+
+        fg = aether.Flowgraph()
+        fg.add_variable("sizes", (1, 2))
+        self.assertEqual(fg.variable("sizes"), [1, 2])
+        fg.add_variable("count", 3, type="usize")
+        self.assertEqual(fg.variable("count"), 3)
+        fg.add_variable("where", Path("a.csv"))
+        self.assertEqual(fg.variable("where"), "a.csv")
+        with self.assertRaises(ValueError):
+            fg.add_variable("bad", -1, type="usize")
+        with self.assertRaises(TypeError):
+            fg.add_variable("bad", [True])
+
     def test_set_param_on_catalog_blocks(self):
         fg = aether.Flowgraph()
         fg.add(IterSource("src", [1.0, 2.0]))
@@ -474,8 +516,10 @@ class LiveControl(unittest.TestCase):
             fg.set_param("amp", "volume", 1.0)
         with self.assertRaisesRegex(aether.AetherError, "not a valid f32"):
             fg.set_param("amp", "gain", "loud")
-        with self.assertRaises(TypeError):
+        with self.assertRaisesRegex(aether.AetherError, "not the f32_list"):
             fg.set_param("amp", "gain", [1.0])
+        with self.assertRaises(TypeError):
+            fg.set_param("amp", "gain", {"a": 1})
         fg.run()
         self.assertEqual(fg.report(out).series, [5.0, 10.0])
 

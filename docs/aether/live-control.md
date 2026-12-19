@@ -276,7 +276,7 @@ entry.
 In the block's catalog entry, mark the param with `.live()`:
 
 ```rust,ignore
-.param(ParamDescriptor::required("limit", ParamKind::F32, "1.0", "The largest magnitude.").live())
+.param(ParamDescriptor::required("limit", DataType::F32, "1.0", "The largest magnitude.").live())
 ```
 
 The catalog tests check that every live param is accepted by the built

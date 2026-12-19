@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use aether::BlockReport;
-use aether::catalog::{ParamDescriptor, ParamKind};
+use aether::catalog::ParamDescriptor;
 use aether::spec::{self, Condition, ParamValue, VariableOverrideSpec};
 use aether::variable::{Access, DataType, Value};
 use eframe::egui::{self, Color32, Id, RichText, TextEdit, Ui, vec2};
@@ -288,7 +288,7 @@ fn param_editor(
     vars: &[aether::spec::VariableSpec],
 ) {
     let name = param.name();
-    let kind = param.kind();
+    let kind = param.data_type();
     let current = doc.block(path, id).unwrap().params.get(name).cloned();
     let mut text = current
         .as_ref()
@@ -303,6 +303,10 @@ fn param_editor(
         }
         ui.label(title).on_hover_text(param.doc());
         ui.label(RichText::new(kind.name()).small().weak());
+        let limits = param.constraint_text();
+        if !limits.is_empty() {
+            ui.label(RichText::new(limits).small().weak());
+        }
         if param.is_required() {
             ui.label(RichText::new("required").small().weak());
         }
@@ -316,7 +320,7 @@ fn param_editor(
     let mut changed = false;
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 34.0).max(60.0);
-        if kind == ParamKind::Bool && !text.starts_with('$') {
+        if kind == DataType::Bool && !text.starts_with('$') {
             let mut on = text.trim() == "true";
             if ui.checkbox(&mut on, "").changed() {
                 doc.checkpoint();
@@ -327,10 +331,10 @@ fn param_editor(
             changed |= live_text(ui, doc, &mut text, width, &hint);
         }
         // Variables of the right type.
-        if let Some(var_type) = kind.variable_type() {
+        {
             let usable: Vec<&aether::spec::VariableSpec> = vars
                 .iter()
-                .filter(|v| DataType::from_str(&v.data_type) == Ok(var_type))
+                .filter(|v| DataType::from_str(&v.data_type).is_ok_and(|t| kind.accepts(t)))
                 .collect();
             ui.add_enabled_ui(!usable.is_empty(), |ui| {
                 ui.menu_button("$", |ui| {
@@ -344,10 +348,10 @@ fn param_editor(
                     }
                 })
                 .response
-                .on_hover_text(format!("Use a {} variable", var_type.name()));
+                .on_hover_text(format!("Use a {} variable", kind.name()));
             });
         }
-        if kind == ParamKind::Path
+        if kind == DataType::Path
             && ui.button("…").on_hover_text("Browse").clicked()
             && let Some(file) = rfd::FileDialog::new().pick_file()
         {
@@ -387,7 +391,7 @@ fn param_editor(
             None => Some(format!("no visible variable '{v}'")),
         }
     } else {
-        kind.validate_literal(&text).err()
+        param.validate_literal(&text).err()
     };
     if let Some(msg) = feedback {
         ui.label(RichText::new(msg).small().color(ERROR));

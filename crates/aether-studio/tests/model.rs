@@ -556,3 +556,39 @@ fn a_stop_before_the_flowgraph_is_built_still_stops_it() {
         RunOutcome::Finished { stopped: true, .. }
     ));
 }
+
+#[test]
+fn checker_applies_param_limits_to_literals_and_variables() {
+    let errors = |doc: &Document| -> Vec<String> {
+        check::check(doc)
+            .into_iter()
+            .filter(|p| p.severity == Severity::Error)
+            .map(|p| p.message)
+            .collect()
+    };
+    let mut doc = Document::new();
+    doc.add_variable(&[]);
+    let var = doc.scope_mut(&[]).variables.last_mut().unwrap();
+    var.id = "w".into();
+    var.data_type = "i32".into();
+    var.value = "-3".into();
+    let avg = doc.add_block(&[], "moving_average", [0.0, 0.0]);
+    let set = |doc: &mut Document, v: &str| {
+        doc.block_mut(&[], &avg)
+            .unwrap()
+            .params
+            .set("window", ParamValue::Scalar(v.into()))
+    };
+    set(&mut doc, "0");
+    assert!(errors(&doc).iter().any(|e| e.contains("less than the minimum, 1")));
+    set(&mut doc, "$w");
+    assert!(
+        errors(&doc)
+            .iter()
+            .any(|e| e.contains("'window' from '$w'")),
+        "{:?}",
+        errors(&doc)
+    );
+    doc.scope_mut(&[]).variables[0].value = "3".into();
+    assert!(errors(&doc).is_empty(), "{:?}", errors(&doc));
+}

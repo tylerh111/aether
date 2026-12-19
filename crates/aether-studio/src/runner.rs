@@ -119,15 +119,20 @@ fn lock(state: &Mutex<StopState>) -> std::sync::MutexGuard<'_, StopState> {
 /// spec run from the GUI finds the same files as one run from its own
 /// directory. Which params are paths comes from the catalog.
 pub fn resolve_paths(mut spec: FlowgraphSpec, dir: &std::path::Path) -> FlowgraphSpec {
-    use aether::catalog::{self, ParamKind};
+    use aether::catalog;
     use aether::spec::{ParamValue, ScopeSpec};
+    use aether::variable::DataType;
 
     fn walk(scope: &mut ScopeSpec, dir: &std::path::Path) {
         for block in &mut scope.blocks {
             let Some(d) = catalog::find(&block.kind) else {
                 continue;
             };
-            for p in d.params().iter().filter(|p| p.kind() == ParamKind::Path) {
+            for p in d
+                .params()
+                .iter()
+                .filter(|p| p.data_type() == DataType::Path)
+            {
                 if let Some(text) = block.params.scalar(p.name())
                     && !text.starts_with('$')
                     && std::path::Path::new(text).is_relative()
