@@ -51,6 +51,8 @@ had a tagged release yet, so everything sits under Unreleased.
 - `aether::dynamic`: runtime-typed ports for blocks whose item types are only known at runtime (such as blocks written in other languages). `ItemType` (`f32`, `i32`, `f64`, `bool`, `string`, `bytes`) creates real typed ports and message boxes, and `pop` / `push` / `recv` / `send` move `Item` values through them, so they connect to built-in blocks with the usual type checks.
 - `BlockDescriptor::instantiate` and `catalog::instantiate(kind, name, params, message_buffer)` build a catalog block directly from `Params`, outside a spec file, with the same unknown-param check as the loader.
 - `LoadedFlowgraph::blocks()` and `variables()` iterate over every block id and resolved variable.
+- `aether-python` (`crates/aether-python`), Python bindings imported as `aether`. `Flowgraph.add("scale", gain=0.5)` builds any catalog kind by name with keyword params, so new blocks need no binding code. Python blocks (subclass `aether.Block`, or any object with `name`, typed `inputs`/`outputs`, and `work(ports)`) connect to Rust blocks through typed ports (`f32`, `i32`, `f64`, `bool`, `string`, `bytes`, plus `object` between Python blocks), can send and receive messages, and report results. Exceptions raised in a Python block are re-raised from `run()` with a note naming the block. Spec files load into the same `Flowgraph`, which can then be extended. Ships `_aether.pyi` stubs (checked with mypy `stubtest`), `py.typed`, the `Collect` / `IterSource` / `Map` helper blocks, a maturin `pyproject.toml`, and a unittest suite that `cargo test -p aether-python` runs.
+- `BlockId` is ordered by insertion and has `index()`.
 
 ### Changed
 

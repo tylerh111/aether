@@ -1,0 +1,19 @@
+[package]
+name = "aether-python"
+description = "Python bindings for the Aether dataflow library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "README.md"
+publish = false
+
+# The extension module Python imports as `aether._aether`. Build a wheel
+# with maturin (see pyproject.toml); `cargo build -p aether-python` also
+# works for local development and the tests.
+[lib]
+name = "_aether"
+crate-type = ["cdylib"]
+
+[dependencies]
+aether.workspace = true
+pyo3 = "0.30"
