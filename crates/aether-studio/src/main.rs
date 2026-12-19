@@ -1,14 +1,14 @@
-//! `aether-gui [spec-file]`: opens the flowgraph editor, optionally on a
+//! `aether-studio [spec-file]`: opens the flowgraph editor, optionally on a
 //! JSON, TOML, or XML spec file.
 
-use aether_gui::{AetherApp, Document};
+use aether_studio::{AetherApp, Document};
 
 fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
     let first = args.next();
     if matches!(first.as_deref(), Some("-h" | "--help")) {
         println!(
-            "usage: aether-gui [SPEC_FILE]\n       aether-gui --catalog   print the block catalog as JSON"
+            "usage: aether-studio [SPEC_FILE]\n       aether-studio --catalog   print the block catalog as JSON"
         );
         return Ok(());
     }

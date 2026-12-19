@@ -1,6 +1,6 @@
 //! Checks that the block catalog tells the truth about every block kind,
 //! and that specs survive being written back out in every format. Front
-//! ends such as `aether-gui` rely on both, so they never need per-block
+//! ends such as `aether-studio` rely on both, so they never need per-block
 //! code.
 
 use std::collections::HashSet;

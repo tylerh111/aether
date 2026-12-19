@@ -16,10 +16,10 @@ thread without stalling the scheduler.
 
 Every block kind a spec can use is described by the **block catalog**
 (`aether::catalog`): its params, port types, and docs. An optional
-visual editor, **`aether-gui`**, is built entirely from the catalog, so
-new blocks show up in it automatically.
+studio for building and running pipelines, **`aether-studio`**, is built
+entirely from the catalog, so new blocks show up in it automatically.
 
-![aether-gui showing a pipeline after a run](docs/gui.png)
+![aether-studio showing a pipeline after a run](docs/studio.png)
 
 > Status: early development (`0.0.0`). The API and spec format may still
 > change in breaking ways. See [CHANGES.md](CHANGES.md).
@@ -56,12 +56,12 @@ new blocks show up in it automatically.
 | Specs | Editing | `spec::parse` / `serialize` / `write_file` read and write specs without building them, round-tripping exactly in all three formats. |
 | Catalog | `aether::catalog` | One `BlockDescriptor` per block kind (params with kinds, defaults, and docs; typed data and message ports; summary). The loader builds through it, and `catalog::to_json()` exports it. |
 | Catalog | Reports | `Block::report` lets a block describe its state after a run (summary plus a plottable series). `LoadedFlowgraph::reports()` collects them. |
-| GUI | `aether-gui` | Optional node editor: catalog-driven palette, typed connections, generated param editors, scopes, variables, undo/redo, static checks, and Run with results drawn on the nodes. |
+| Studio | `aether-studio` | Optional node editor: catalog-driven palette, typed connections, generated param editors, scopes, variables, undo/redo, static checks, and Run with results drawn on the nodes. |
 | Variables | `SharedVar<T>` | A live, thread-shareable value, mutex-backed (`Access::Safe`) or lock-free atomic (`Access::Unsafe`). |
 
 ### Spec block kinds
 
-The catalog is the authoritative list (`cargo run -p aether-gui -- --catalog`
+The catalog is the authoritative list (`cargo run -p aether-studio -- --catalog`
 prints it as JSON). It currently contains:
 
 - **Sources:** `vector_source_i32`, `vector_source_f32`, `signal_source`,
@@ -77,7 +77,7 @@ prints it as JSON). It currently contains:
 ### Adding a block kind
 
 Write the block (implement `Block`), then add **one** entry to
-`src/catalog/builtin.rs`:
+`crates/aether/src/catalog/builtin.rs`:
 
 ```rust
 BlockDescriptor::new("scale", Transform, "Multiplies every sample by a constant gain.")
@@ -89,8 +89,8 @@ BlockDescriptor::new("scale", Transform, "Multiplies every sample by a constant 
 
 That one entry is all it takes:
 - **Spec files** can use the new kind, with params checked and `$variables` resolved.
-- **`aether-gui`** lists it in the palette, draws its ports, generates its param editor, and checks it. There is no GUI code to change.
-- **`tests/catalog.rs`** builds it and fails if the declared ports or params don't match what the block actually does.
+- **`aether-studio`** lists it in the palette, draws its ports, generates its param editor, and checks it. There is no GUI code to change.
+- **`crates/aether/tests/catalog.rs`** builds it and fails if the declared ports or params don't match what the block actually does.
 
 Override `Block::report` too if the GUI should show something after a run.
 
@@ -155,15 +155,16 @@ loaded.run();
 let samples = loaded.get::<aether::blocks::VectorSink<f32>>("capture").unwrap().data();
 ```
 
-## Visual editor (`aether-gui`)
+## Studio (`aether-studio`)
 
-The editor is a separate workspace member (`gui/`), so the core crate never
-depends on it, and a plain `cargo build` / `cargo test` doesn't compile it.
+The studio is an optional add-on crate (`crates/aether-studio/`), so the
+core crate never depends on it, and a plain `cargo build` / `cargo test`
+doesn't compile it.
 
 ```sh
-cargo run -p aether-gui                                   # empty flowgraph
-cargo run -p aether-gui -- examples/specs/scoped_pipeline.json
-cargo run -p aether-gui -- --catalog                      # print the block catalog as JSON
+cargo run -p aether-studio                                # empty flowgraph
+cargo run -p aether-studio -- crates/aether/examples/specs/scoped_pipeline.json
+cargo run -p aether-studio -- --catalog                   # print the block catalog as JSON
 ```
 
 - **Build:** drag blocks from the palette or right-click the canvas, then
@@ -190,27 +191,46 @@ cargo run -p aether-gui -- --catalog                      # print the block cata
 ```sh
 cargo run --example vector_pipeline
 cargo run --example signal_pipeline
-cargo run --example from_spec -- examples/specs/signal_pipeline.toml
+cargo run --example from_spec -- crates/aether/examples/specs/signal_pipeline.toml
 cargo run --example scoped_pipeline
 cargo run --example message_pipeline_example
 cargo run --example threshold_message_example
 cargo run --example threaded_tcp_source_example
 cargo run --example shared_variable_example
 cargo run --example csv_file_example
-python3 examples/generate_binary.py && cargo run --example binary_file_example
+python3 crates/aether/examples/generate_binary.py && cargo run --example binary_file_example
 cargo run --example aether_file_example
 cargo run --example convert_formats_example
 cargo run --example write_stdout -q | cargo run --example read_stdin -q
 ```
 
-File examples write to `examples/data/`, which is gitignored.
+Examples find their files relative to the crate, so they run from any
+directory. File examples write to `crates/aether/examples/data/`, which is
+gitignored.
+
+## Repository layout
+
+```
+Cargo.toml              # virtual workspace: members = crates/*, default = crates/aether
+crates/
+  aether/               # the core library (required): src/, tests/, examples/
+  aether-studio/        # optional add-on: visual studio for building and running pipelines
+docs/                   # images used by this README
+```
+
+`aether` is the base and the only required crate. Every other crate in
+`crates/` is an optional first-party add-on: it depends on `aether`, and
+`aether` never depends on it. `default-members` is just the core, so
+`cargo build` / `cargo test` at the root never compile an add-on. Build
+one with `-p <name>`, or everything with `--workspace`. A new add-on is a
+new folder in `crates/`; the `crates/*` glob picks it up.
 
 ## Development
 
 ```sh
 cargo test                       # core: unit, integration, and doc tests
-cargo test -p aether-gui         # editor model and simulated-mouse canvas tests
-cargo test -p aether-gui --test screenshots -- --ignored   # render PNGs (needs a GPU)
+cargo test -p aether-studio      # editor model and simulated-mouse canvas tests
+cargo test -p aether-studio --test screenshots -- --ignored   # render PNGs (needs a GPU)
 cargo fmt --all --check
 cargo clippy --workspace --all-targets
 cargo doc --open
@@ -261,9 +281,9 @@ recorded in [CHANGES.md](CHANGES.md).
 - [ ] Hierarchical blocks defined in Rust code as well as in specs
 - [ ] Distributed flowgraphs: split one graph across processes or machines with transparent transport
 - [ ] GPU offload (wgpu, CUDA, or Vulkan compute) for heavy transforms
-- [x] Visual flowgraph editor (desktop) that reads and writes spec files (`aether-gui`)
+- [x] Visual flowgraph editor (desktop) that reads and writes spec files (`aether-studio`)
 - [ ] Live view in the editor: stream values and counters from a running flowgraph instead of reporting only after it finishes
-- [ ] Web build of `aether-gui` (egui runs on wasm) running flowgraphs in the browser
+- [ ] Web build of `aether-studio` (egui runs on wasm) running flowgraphs in the browser
 - [ ] Live introspection: per-block throughput, queue depths, and a debugging and tracing UI
 - [ ] Python bindings (PyO3) and a C ABI for embedding in other languages
 - [ ] WebAssembly target for running flowgraphs in the browser

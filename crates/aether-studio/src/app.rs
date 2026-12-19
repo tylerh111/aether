@@ -234,7 +234,7 @@ impl AetherApp {
                     ui.close();
                 }
                 if ui.button("Open examples/specs…").clicked() {
-                    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/specs");
+                    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../aether/examples/specs");
                     if let Some(p) = rfd::FileDialog::new().set_directory(dir).pick_file() {
                         self.request(Pending::Open(Some(p)));
                     }

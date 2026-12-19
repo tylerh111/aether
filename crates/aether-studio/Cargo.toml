@@ -1,0 +1,19 @@
+[package]
+name = "aether-studio"
+description = "Visual studio for building and running Aether flowgraph pipelines"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "aether-studio"
+path = "src/main.rs"
+
+[dependencies]
+aether.workspace = true
+eframe = "0.38"
+rfd = "0.18"
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }

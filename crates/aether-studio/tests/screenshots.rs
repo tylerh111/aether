@@ -1,24 +1,24 @@
 //! Renders the editor headlessly and writes PNGs to
-//! `target/aether-gui-screenshots/`, for checking the UI by eye. Needs a
+//! `target/aether-studio-screenshots/`, for checking the UI by eye. Needs a
 //! GPU (or a software Vulkan/GL driver), so it is ignored by default:
 //!
 //! ```text
-//! cargo test -p aether-gui --test screenshots -- --ignored
+//! cargo test -p aether-studio --test screenshots -- --ignored
 //! ```
 
-use aether_gui::canvas::Selection;
-use aether_gui::{AetherApp, Document};
+use aether_studio::canvas::Selection;
+use aether_studio::{AetherApp, Document};
 use egui_kittest::Harness;
 
 fn example(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../examples/specs")
+        .join("../aether/examples/specs")
         .join(name)
 }
 
 fn out_dir() -> std::path::PathBuf {
-    let dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/aether-gui-screenshots");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/aether-studio-screenshots");
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

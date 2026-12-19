@@ -23,7 +23,7 @@ pub enum WorkStatus {
     Done,
 }
 
-/// What a block says about its own state, for tools such as `aether-gui`
+/// What a block says about its own state, for tools such as `aether-studio`
 /// to show after a run. See [`Block::report`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BlockReport {

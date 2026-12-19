@@ -7,7 +7,7 @@
 //! builds the block. The spec loader builds every block through
 //! [`find`], so a descriptor can't drift from what actually loads:
 //! adding a block kind means adding one entry to `builtin.rs`, and
-//! every consumer (spec files, `aether-gui`, anything reading
+//! every consumer (spec files, `aether-studio`, anything reading
 //! [`to_json`]) picks it up automatically.
 //!
 //! ```

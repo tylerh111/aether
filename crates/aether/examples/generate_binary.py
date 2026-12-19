@@ -7,8 +7,8 @@ Demonstrates that the raw binary format needs no aether-specific tooling
 to produce: any language that can pack little-endian floats can write
 one.
 
-    python3 examples/generate_binary.py
-    cargo run --example binary_file_example
+    python3 crates/aether/examples/generate_binary.py
+    cargo run -p aether --example binary_file_example
 """
 
 import pathlib

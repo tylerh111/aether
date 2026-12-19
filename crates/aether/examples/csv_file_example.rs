@@ -11,7 +11,7 @@ use aether::Flowgraph;
 use aether::blocks::{CsvFileSink, CsvFileSource, VectorSink, VectorSource};
 
 fn main() {
-    let path = "examples/data/samples.csv";
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/data/samples.csv");
 
     let mut fg = Flowgraph::new();
     let source = fg.add(VectorSource::new("src", vec![1.0f32, 2.0, 3.0, 4.0]));

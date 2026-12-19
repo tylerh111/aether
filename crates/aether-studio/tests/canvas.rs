@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use aether_gui::canvas::{self, CanvasEvent, CanvasState, Selection};
-use aether_gui::document::{Channel, Document};
+use aether_studio::canvas::{self, CanvasEvent, CanvasState, Selection};
+use aether_studio::document::{Channel, Document};
 use eframe::egui::{Pos2, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;

@@ -1,17 +1,20 @@
-[package]
-name = "aether"
+# Aether workspace.
+#
+# `crates/aether` is the core library and the only required crate. Every
+# other crate under `crates/` is an optional first-party add-on that
+# depends on it, never the other way round. `default-members` keeps plain
+# `cargo build` / `cargo test` on the core; build an add-on with
+# `cargo run -p <name>` or everything with `--workspace`.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/aether"]
+
+[workspace.package]
 version = "0.0.0"
 edition = "2024"
 
-[dependencies]
-quick-xml = { version = "0.41.0", features = ["serialize"] }
+[workspace.dependencies]
+aether = { path = "crates/aether" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
-toml = { version = "1.1.3", features = ["preserve_order"] }
-
-# The GUI lives in its own workspace member so the core library never
-# depends on it. `cargo build` / `cargo test` here only touch the core;
-# use `cargo run -p aether-gui` (or `--workspace`) for the GUI.
-[workspace]
-members = [".", "gui"]
-default-members = ["."]

@@ -13,7 +13,10 @@ use aether::blocks::VectorSink;
 use aether::variable::Value;
 
 fn main() {
-    let path = "examples/specs/scoped_pipeline.json";
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/specs/scoped_pipeline.json"
+    );
     let mut loaded = aether::spec::from_file(path).unwrap_or_else(|e| {
         eprintln!("failed to load {path}: {e}");
         std::process::exit(1);

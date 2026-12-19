@@ -3,20 +3,26 @@
 //! file `generate_binary.py` produces.
 //!
 //! ```text
-//! python3 examples/generate_binary.py
+//! python3 crates/aether/examples/generate_binary.py
 //! cargo run --example convert_formats_example
 //! ```
 
 use aether::io;
 
 fn main() {
-    let bin_path = "examples/data/samples.bin";
-    let csv_path = "examples/data/samples_from_bin.csv";
-    let aether_path = "examples/data/samples_from_csv.dat";
+    let bin_path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/data/samples.bin");
+    let csv_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/data/samples_from_bin.csv"
+    );
+    let aether_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/data/samples_from_csv.dat"
+    );
 
     if let Err(e) = io::binary_to_csv::<f32>(bin_path, csv_path) {
         eprintln!("failed to convert {bin_path}: {e}");
-        eprintln!("(run `python3 examples/generate_binary.py` first)");
+        eprintln!("(run `python3 crates/aether/examples/generate_binary.py` first)");
         std::process::exit(1);
     }
     println!("{bin_path} -> {csv_path}:");

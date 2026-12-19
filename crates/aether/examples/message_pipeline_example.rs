@@ -11,7 +11,10 @@
 use aether::blocks::VectorSink;
 
 fn main() {
-    let path = "examples/specs/message_pipeline.json";
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/specs/message_pipeline.json"
+    );
     let mut loaded = aether::spec::from_file(path).unwrap_or_else(|e| {
         eprintln!("failed to load {path}: {e}");
         std::process::exit(1);

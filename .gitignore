@@ -5,7 +5,7 @@
 
 _version.py
 
-/examples/data/
+/crates/aether/examples/data/
 
 # ==============================================================================
 # ide ignore files

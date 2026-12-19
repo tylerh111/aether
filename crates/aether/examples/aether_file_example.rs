@@ -13,7 +13,7 @@ use aether::Flowgraph;
 use aether::blocks::{AetherFileSink, AetherFileSource, VectorSink, VectorSource};
 
 fn main() {
-    let path = "examples/data/samples.dat";
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/data/samples.dat");
 
     let mut fg = Flowgraph::new();
     let source = fg.add(VectorSource::new("src", vec![10.0f32, 20.0, 30.0]));

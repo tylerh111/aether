@@ -3,14 +3,14 @@
 
 use aether::catalog;
 use aether::spec::{self, ParamValue};
-use aether_gui::check::{self, Severity};
-use aether_gui::document::{Channel, Document, Endpoint, Wire};
-use aether_gui::layout::Layout;
-use aether_gui::ports::{NodeKind, node_ports};
+use aether_studio::check::{self, Severity};
+use aether_studio::document::{Channel, Document, Endpoint, Wire};
+use aether_studio::layout::Layout;
+use aether_studio::ports::{NodeKind, node_ports};
 
 fn example(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../examples/specs")
+        .join("../aether/examples/specs")
         .join(name)
 }
 
@@ -298,7 +298,7 @@ fn checker_reports_param_problems_from_the_catalog() {
 
 #[test]
 fn save_writes_spec_and_layout_sidecar() {
-    let dir = std::env::temp_dir().join(format!("aether-gui-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("aether-studio-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut doc = Document::open(example("signal_pipeline.json")).unwrap();
     doc.layout.set("global", "tone", [123.0, 45.0]);

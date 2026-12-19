@@ -4,7 +4,7 @@
 //! result to examples/data/samples_scaled.bin via [`BinaryFileSink`].
 //!
 //! ```text
-//! python3 examples/generate_binary.py
+//! python3 crates/aether/examples/generate_binary.py
 //! cargo run --example binary_file_example
 //! ```
 
@@ -13,13 +13,16 @@ use aether::blocks::{BinaryFileSink, BinaryFileSource, Scale};
 use aether::io;
 
 fn main() {
-    let input = "examples/data/samples.bin";
-    let output = "examples/data/samples_scaled.bin";
+    let input = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/data/samples.bin");
+    let output = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/data/samples_scaled.bin"
+    );
 
     let mut fg = Flowgraph::new();
     let source = BinaryFileSource::<f32>::new("src", input).unwrap_or_else(|e| {
         eprintln!("failed to read {input}: {e}");
-        eprintln!("(run `python3 examples/generate_binary.py` first)");
+        eprintln!("(run `python3 crates/aether/examples/generate_binary.py` first)");
         std::process::exit(1);
     });
     let source = fg.add(source);
