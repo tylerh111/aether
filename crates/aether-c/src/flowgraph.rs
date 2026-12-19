@@ -34,7 +34,7 @@ impl AetherFlowgraph {
     }
 
     fn from_loaded(loaded: spec::LoadedFlowgraph) -> Result<Self> {
-        let mut blocks: Vec<_> = loaded.blocks().map(|(n, id)| (n.to_string(), id)).collect();
+        let mut blocks = loaded.blocks();
         blocks.sort_by_key(|(_, id)| *id);
         let names = blocks
             .iter()

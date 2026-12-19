@@ -3,14 +3,15 @@
 use std::collections::HashMap;
 
 use crate::control::{BlockRef, ControlError, Handle, IntoTarget, Target};
-use crate::flowgraph::BlockId;
+use crate::flowgraph::{BlockId, Edit, EditError};
 use crate::variable::{SharedReader, Value, ValueType};
 use crate::{Block, BlockReport, Flowgraph};
 
-/// A [`Flowgraph`] built from a spec file, its header metadata, and the
-/// mapping from each block's (possibly dotted, for scope-nested blocks)
-/// spec-file `id` to its runtime [`BlockId`] so results can be retrieved
-/// by the same name used in the file.
+/// A [`Flowgraph`] built from a spec file and its header metadata. Each
+/// block is named by its (possibly dotted, for scope-nested blocks)
+/// spec-file `id`, so results can be retrieved by the same name used in
+/// the file; blocks added later (see [`Edit`]) by the names they're
+/// added with.
 #[derive(Debug)]
 pub struct LoadedFlowgraph {
     pub flowgraph: Flowgraph,
@@ -18,7 +19,6 @@ pub struct LoadedFlowgraph {
     pub description: Option<String>,
     pub author: Option<String>,
     pub license: Option<String>,
-    pub(super) block_ids: HashMap<String, BlockId>,
     pub(super) variables: HashMap<String, Value>,
 }
 
@@ -29,11 +29,29 @@ impl LoadedFlowgraph {
         self.flowgraph.run();
     }
 
+    /// Runs the underlying flowgraph until it's stopped; see
+    /// [`Flowgraph::run_until_stopped`].
+    pub fn run_until_stopped(&mut self) {
+        self.flowgraph.run_until_stopped();
+    }
+
+    /// An empty [`Edit`]; see [`Flowgraph::edit`].
+    pub fn edit(&self) -> Edit {
+        self.flowgraph.edit()
+    }
+
+    /// Applies an edit now; see [`Flowgraph::apply`].
+    pub fn apply(&mut self, edit: Edit) -> Result<(), EditError> {
+        self.flowgraph.apply(edit)
+    }
+
     /// The runtime [`BlockId`] of the block that was declared with the
     /// given spec-file `id`, if any. For a block nested inside a scope
     /// instance, `id` is the dotted path, e.g. `"stage.capture"`.
     pub fn block_id(&self, id: &str) -> Option<BlockId> {
-        self.block_ids.get(id).copied()
+        self.flowgraph
+            .find(id)
+            .filter(|&b| self.flowgraph.contains(b))
     }
 
     /// The value of the variable declared with the given spec-file `id`,
@@ -46,12 +64,10 @@ impl LoadedFlowgraph {
             .or_else(|| self.variables.get(id).cloned())
     }
 
-    /// Every block's (dotted) spec-file id and runtime [`BlockId`], in no
-    /// particular order.
-    pub fn blocks(&self) -> impl Iterator<Item = (&str, BlockId)> {
-        self.block_ids
-            .iter()
-            .map(|(id, &block)| (id.as_str(), block))
+    /// Every block's name (its dotted spec-file id) and runtime
+    /// [`BlockId`], in id order.
+    pub fn blocks(&self) -> Vec<(String, BlockId)> {
+        self.flowgraph.named_blocks()
     }
 
     /// Every variable's (dotted) spec-file id and value (see
@@ -138,9 +154,9 @@ impl LoadedFlowgraph {
     /// id and sorted by id. Blocks that report nothing are left out.
     pub fn reports(&self) -> Vec<(String, BlockReport)> {
         let mut reports: Vec<_> = self
-            .block_ids
-            .iter()
-            .filter_map(|(id, &block)| Some((id.clone(), self.flowgraph.block(block).report()?)))
+            .blocks()
+            .into_iter()
+            .filter_map(|(id, block)| Some((id, self.flowgraph.block(block).report()?)))
             .collect();
         reports.sort_by(|a, b| a.0.cmp(&b.0));
         reports

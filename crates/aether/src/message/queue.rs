@@ -14,6 +14,9 @@ use std::collections::VecDeque;
 pub(super) trait AnyQueue: Any {
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn len(&self) -> usize;
+    /// Moves every waiting message to `other`, which must carry the
+    /// same message type.
+    fn move_into(&mut self, other: &mut dyn AnyQueue);
 }
 
 pub(super) struct Queue<T> {
@@ -49,5 +52,15 @@ impl<T: 'static> AnyQueue for Queue<T> {
 
     fn len(&self) -> usize {
         self.items.len()
+    }
+
+    fn move_into(&mut self, other: &mut dyn AnyQueue) {
+        let other = other
+            .as_any_mut()
+            .downcast_mut::<Queue<T>>()
+            .expect("aether: message type mismatch (should have been checked)");
+        for item in self.items.drain(..) {
+            other.push(item);
+        }
     }
 }

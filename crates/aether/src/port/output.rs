@@ -1,5 +1,5 @@
 use std::any::TypeId;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::input::InputPort;
@@ -17,6 +17,7 @@ type SubscriberQueue = Rc<RefCell<dyn AnyQueue>>;
 #[derive(Clone)]
 pub struct OutputPort {
     subscribers: Rc<RefCell<Vec<SubscriberQueue>>>,
+    closed: Rc<Cell<bool>>,
     type_id: TypeId,
     type_name: &'static str,
 }
@@ -27,6 +28,7 @@ impl OutputPort {
     pub fn new<T: 'static>() -> Self {
         OutputPort {
             subscribers: Rc::new(RefCell::new(Vec::new())),
+            closed: Rc::new(Cell::new(false)),
             type_id: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
         }
@@ -62,10 +64,34 @@ impl OutputPort {
 
     /// Signals every connected input that no more items will ever be
     /// pushed to this output. Called by a block on its own outputs once
-    /// it is done producing.
+    /// it is done producing. Closing twice is the same as closing once.
+    ///
+    /// An input connected to several outputs closes once all of them
+    /// have.
     pub fn close(&self) {
+        if self.closed.replace(true) {
+            return;
+        }
         for subscriber in self.subscribers.borrow().iter() {
-            subscriber.borrow_mut().close();
+            subscriber.borrow_mut().upstream_closed(true);
+        }
+    }
+
+    /// Whether [`OutputPort::close`] has been called (and the flowgraph
+    /// hasn't reopened the output since).
+    pub fn is_closed(&self) -> bool {
+        self.closed.get()
+    }
+
+    /// Undoes [`OutputPort::close`]: the flowgraph reopens a finished
+    /// block's outputs when it starts the block again (see
+    /// [`crate::Flowgraph::remove`]).
+    pub(crate) fn reopen(&self) {
+        if !self.closed.replace(false) {
+            return;
+        }
+        for subscriber in self.subscribers.borrow().iter() {
+            subscriber.borrow_mut().upstream_closed(false);
         }
     }
 
@@ -73,7 +99,27 @@ impl OutputPort {
     /// future pushes and closes reach it too. Called by
     /// [`crate::Flowgraph::connect`]; not meant to be called directly.
     pub(crate) fn connect(&self, input: &InputPort) {
-        input.queue.borrow_mut().add_upstream();
+        input
+            .queue
+            .borrow_mut()
+            .upstream_connected(true, self.closed.get());
         self.subscribers.borrow_mut().push(input.queue.clone());
+    }
+
+    /// Stops delivering to `input`. Returns whether it was connected.
+    pub(crate) fn disconnect(&self, input: &InputPort) -> bool {
+        let mut subscribers = self.subscribers.borrow_mut();
+        let Some(at) = subscribers
+            .iter()
+            .position(|s| std::ptr::addr_eq(Rc::as_ptr(s), Rc::as_ptr(&input.queue)))
+        else {
+            return false;
+        };
+        subscribers.remove(at);
+        input
+            .queue
+            .borrow_mut()
+            .upstream_connected(false, self.closed.get());
+        true
     }
 }

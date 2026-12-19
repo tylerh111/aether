@@ -88,6 +88,11 @@ had a tagged release yet, so everything sits under Unreleased.
 - A live variable's `access` now chooses how its value is shared between threads: `"safe"` (under a lock, any type) or `"atomic"` (lock-free, for `i32`, `f32`, `usize`, and `bool`). `LoadedFlowgraph::shared::<T>`, `Flowgraph::shared`, and `Handle::shared` return a read-only `variable::SharedReader<T>` that any thread can read directly; changes still go through the flowgraph and write through at once. `LiveVariable::access` does the same in code. Asking for one without an access is `ControlError::NotShared`. The studio checks access settings.
 - `SharedVar<usize>` can be atomic (`AtomicBacked for usize`), and `DataType::has_atomic_form` says which types can.
 - Subscriptions: `Handle::subscribe(target, hook)` runs a hook after every change to a live param or live variable, once per change, on the thread that runs the flowgraph, between rounds (or before a direct change such as `Flowgraph::set` returns). A hook gets a `control::Change` and a handle; its changes are applied in the same step and run their own hooks, up to `control::HOOK_DEPTH` (8) rounds deep. Errors are kept as `ControlError::HookFailed` and `ControlError::HookLoop`. `Handle::unsubscribe` stops one. Python: `Handle.subscribe(target, callback)` / `unsubscribe`. C: `aether_handle_subscribe` / `aether_handle_unsubscribe` with an `AetherHook` callback.
+- Changing a flowgraph's shape, between runs and while it runs: `flowgraph::Edit` adds (`add_kind`, `add_with`), replaces (`replace_kind`, `replace_with`), and removes blocks, and connects and disconnects data and message ports, applied all together or not at all (`EditError` says why not). `Flowgraph` gains `edit`, `apply`, `remove`, `replace`, `replace_kind`, `disconnect`, `disconnect_message`, `connections`, `contains`, `is_done`, `block_ids`, and `named_blocks`; `Handle` gains `edit`, `apply`, and the same single changes, queued for between rounds (a failed one is reported as `ControlError::Edit`). A replacement keeps the block's id, name, connections, waiting items, and variable bindings. Removed blocks' ids are never reused.
+- `Flowgraph::run_until_stopped` (and `LoadedFlowgraph`'s) keeps running until `Handle::stop`, sleeping while nothing has work and waking for queued changes.
+- `Handle::on_finished(block, hook)` runs a hook each time a block finishes, so it can, for example, replace a source that ran out.
+- `OutputPort::is_closed`.
+- Guide section "Changing the graph while it runs" in `docs/aether/live-control.md`.
 
 ### Changed
 
@@ -123,3 +128,6 @@ had a tagged release yet, so everything sits under Unreleased.
 - `BuildContext::get` reads a `path` param as a `String` as well as a `PathBuf`.
 - **Breaking:** `Access::Unsafe` is renamed `Access::Atomic` (it was always sound), and `SharedVar::unsafe_atomic` is renamed `SharedVar::atomic`. Specs may write `"atomic"`; `"unsafe"` still loads.
 - `Flowgraph::run` applies queued changes and runs hooks once more after its last round, so changes made in that round are heard. Dropping a `Flowgraph` drops its hooks.
+- End of stream: an input closes once it has at least one upstream and every one of them has closed. Before, an input fed by two outputs closed as soon as the first did. An input whose upstreams are all disconnected or removed waits instead of closing, and a block that finished because its inputs closed starts again (reopening its outputs) when an input opens.
+- `Flowgraph::connect` and `connect_message` take blocks by `BlockId` or name, and refuse to connect the same two ports twice.
+- **Breaking:** `LoadedFlowgraph::blocks` returns a `Vec<(String, BlockId)>` in id order, and it and `block_id` see blocks added or removed after loading.

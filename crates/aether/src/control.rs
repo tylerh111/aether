@@ -48,10 +48,11 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use crate::catalog::ParamDescriptor;
-use crate::flowgraph::BlockId;
+use crate::flowgraph::{BlockId, Edit, EditError};
 use crate::variable::{
     Access, AtomicBacked, DataType, Limits, SharedReader, SharedVar, Value, ValueType,
 };
@@ -111,12 +112,22 @@ pub enum ControlError {
         allowed: Writers,
         follows: Option<String>,
     },
+    /// A change to the graph itself (see [`Edit`]) failed. A queued edit
+    /// that fails changes nothing.
+    Edit(EditError),
+}
+
+impl From<EditError> for ControlError {
+    fn from(e: EditError) -> Self {
+        ControlError::Edit(e)
+    }
 }
 
 impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ControlError::UnknownBlock(b) => write!(f, "no block named '{b}'"),
+            ControlError::Edit(e) => e.fmt(f),
             ControlError::NotTunable { block, param } => write!(
                 f,
                 "block '{block}' has no param '{param}' that can change while it runs"
@@ -612,14 +623,34 @@ impl SubscriptionId {
     }
 }
 
+/// A block that finished, for a hook from [`Handle::on_finished`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finished {
+    /// The block's name.
+    pub block: String,
+    pub id: BlockId,
+}
+
 type Hook = dyn FnMut(&Change, &Handle) -> Result<(), ControlError> + Send;
+type FinishedHook = dyn FnMut(&Finished, &Handle) -> Result<(), ControlError> + Send;
+
+enum HookFn {
+    Change(Box<Hook>),
+    Finished(Box<FinishedHook>),
+}
 
 struct Subscription {
     id: SubscriptionId,
     key: Key,
     /// Whose changes the hook's handle makes.
     writer: Writer,
-    hook: Arc<Mutex<Box<Hook>>>,
+    hook: Arc<Mutex<HookFn>>,
+}
+
+/// Something a hook hears about.
+enum Event {
+    Change(Change),
+    Finished(Finished),
 }
 
 /// One queued param change.
@@ -629,6 +660,21 @@ pub(crate) struct Command {
     pub(crate) value: Value,
 }
 
+/// One queued change: to a param, or to the graph.
+pub(crate) enum Pending {
+    Param(Command),
+    Edit(Edit),
+}
+
+/// Where a block is in its life, as the registry sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    /// Its id is taken by an [`Edit`] that hasn't been applied yet.
+    Reserved,
+    Live,
+    Removed,
+}
+
 /// What the registry tracks a property by.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Key {
@@ -636,6 +682,8 @@ enum Key {
     Param(BlockId, String),
     /// A live variable, by name.
     Variable(String),
+    /// A block finishing (hooks only).
+    Finished(BlockId),
 }
 
 impl Key {
@@ -742,10 +790,11 @@ impl Property {
 /// and every live param and live variable as a [`Property`].
 #[derive(Default)]
 pub(crate) struct State {
-    pending: Vec<Command>,
+    pending: Vec<Pending>,
     errors: Vec<ControlError>,
     names: HashMap<String, BlockId>,
     labels: Vec<String>,
+    status: Vec<Status>,
     /// Whether each block declares its params (catalog blocks and blocks
     /// added with
     /// [`Flowgraph::add_tunable`](crate::Flowgraph::add_tunable)). Only
@@ -756,7 +805,7 @@ pub(crate) struct State {
     subscriptions: Vec<Subscription>,
     next_subscription: u64,
     /// Changes some hook is subscribed to, not yet heard.
-    changes: Vec<(Key, Value)>,
+    changes: Vec<(Key, Option<Value>)>,
 }
 
 impl State {
@@ -764,15 +813,57 @@ impl State {
     /// them, and the starting value of each live one.
     pub(crate) fn register(
         &mut self,
-        id: BlockId,
         name: String,
         declared: Option<&[ParamDescriptor]>,
         values: Vec<(&'static str, Value)>,
-    ) {
-        debug_assert_eq!(id.index(), self.labels.len());
+    ) -> BlockId {
+        let id = self
+            .reserve(name, false)
+            .expect("not unique, so can't clash");
+        self.declare(id, declared, values);
+        id
+    }
+
+    /// Takes the next block id for a block called `name`. A `unique`
+    /// name must not belong to another block; otherwise the name finds
+    /// the first block that took it.
+    pub(crate) fn reserve(&mut self, name: String, unique: bool) -> Result<BlockId, EditError> {
+        if unique && self.names.contains_key(&name) {
+            return Err(EditError::DuplicateName(name));
+        }
+        let id = BlockId(self.labels.len());
         self.names.entry(name.clone()).or_insert(id);
         self.labels.push(name);
-        self.declares.push(declared.is_some());
+        self.declares.push(false);
+        self.status.push(Status::Reserved);
+        Ok(id)
+    }
+
+    /// Gives up a reserved id whose block was never added.
+    pub(crate) fn release(&mut self, id: BlockId) {
+        if self.status[id.0] == Status::Reserved {
+            self.forget_name(id);
+            self.status[id.0] = Status::Removed;
+        }
+    }
+
+    fn forget_name(&mut self, id: BlockId) {
+        let label = &self.labels[id.0];
+        if self.names.get(label) == Some(&id) {
+            self.names.remove(label);
+        }
+    }
+
+    /// Records block `id`'s declared params, if it declares them, and the
+    /// starting value of each live one, and marks it live.
+    pub(crate) fn declare(
+        &mut self,
+        id: BlockId,
+        declared: Option<&[ParamDescriptor]>,
+        values: Vec<(&'static str, Value)>,
+    ) {
+        self.status[id.0] = Status::Live;
+        self.declares[id.0] = declared.is_some();
         for p in declared.unwrap_or_default().iter().filter(|p| p.is_live()) {
             let value = values
                 .iter()
@@ -789,6 +880,100 @@ impl State {
                 },
             );
         }
+    }
+
+    /// Forgets block `id`: its name, params, bindings and hooks, and any
+    /// change still queued for it. Its id is never reused.
+    pub(crate) fn remove_block(&mut self, id: BlockId) {
+        self.forget_name(id);
+        self.status[id.0] = Status::Removed;
+        self.forget_params(id);
+        self.subscriptions.retain(|s| match &s.key {
+            Key::Param(b, _) | Key::Finished(b) => *b != id,
+            Key::Variable(_) => true,
+        });
+        self.pending.retain(|p| match p {
+            Pending::Param(c) => c.block != id,
+            Pending::Edit(_) => true,
+        });
+    }
+
+    /// Drops block `id`'s params and their bindings. Returns the
+    /// variable each bound param followed.
+    fn forget_params(&mut self, id: BlockId) -> Vec<(String, String)> {
+        let mut followed = Vec::new();
+        self.properties.retain(|key, p| match key {
+            Key::Param(b, param) if *b == id => {
+                if let Some(v) = p.follows.take() {
+                    followed.push((param.clone(), v));
+                }
+                false
+            }
+            _ => true,
+        });
+        for p in self.properties.values_mut() {
+            p.followers.retain(|(b, _)| *b != id);
+        }
+        followed
+    }
+
+    /// Re-registers block `id` for its replacement, which declares
+    /// `declared`. Each param that followed a variable follows it again
+    /// if the replacement has a param by that name that can follow one;
+    /// returns those params with the variable's current value, to apply.
+    pub(crate) fn replace_block(
+        &mut self,
+        id: BlockId,
+        declared: Option<&[ParamDescriptor]>,
+        values: Vec<(&'static str, Value)>,
+    ) -> Vec<Command> {
+        let followed = self.forget_params(id);
+        self.declare(id, declared, values);
+        let mut commands = Vec::new();
+        for (param, variable) in followed {
+            if self.declares[id.0] && self.param_property(id, &param).is_none() {
+                continue;
+            }
+            if let Ok((_, value)) = self.bind(&variable, &BlockRef::Id(id), &param) {
+                commands.push(Command {
+                    block: id,
+                    param,
+                    value,
+                });
+            }
+        }
+        commands
+    }
+
+    /// Notes that block `id` finished, for the hooks subscribed to that.
+    pub(crate) fn finished(&mut self, id: BlockId) {
+        let key = Key::Finished(id);
+        if self.subscriptions.iter().any(|s| s.key == key) {
+            self.changes.push((key, None));
+        }
+    }
+
+    /// Whether block `id` is in the flowgraph (or about to be).
+    pub(crate) fn exists(&self, id: BlockId) -> bool {
+        self.status.get(id.0).is_some_and(|s| *s != Status::Removed)
+    }
+
+    /// Every block's name and id, for blocks that are in the flowgraph,
+    /// in id order. A name that belongs to an earlier block is skipped.
+    pub(crate) fn blocks(&self) -> Vec<(String, BlockId)> {
+        let mut blocks: Vec<_> = self
+            .names
+            .iter()
+            .filter(|(_, id)| self.status[id.0] == Status::Live)
+            .map(|(name, id)| (name.clone(), *id))
+            .collect();
+        blocks.sort_by_key(|(_, id)| *id);
+        blocks
+    }
+
+    /// Queues an edit.
+    pub(crate) fn push_edit(&mut self, edit: Edit) {
+        self.pending.push(Pending::Edit(edit));
     }
 
     /// The live param `param` of block `id`, if the registry knows it.
@@ -809,7 +994,7 @@ impl State {
     /// Notes a change for the hooks subscribed to it, if there are any.
     fn record(&mut self, key: &Key, value: &Value) {
         if self.subscriptions.iter().any(|s| s.key == *key) {
-            self.changes.push((key.clone(), value.clone()));
+            self.changes.push((key.clone(), Some(value.clone())));
         }
     }
 
@@ -820,6 +1005,7 @@ impl State {
         writer: Writer,
         hook: Box<Hook>,
     ) -> Result<SubscriptionId, ControlError> {
+        let hook = HookFn::Change(hook);
         let key = match target {
             Target::Variable(name) => {
                 self.variable_property(&name)?;
@@ -836,6 +1022,21 @@ impl State {
                 Key::Param(id, param)
             }
         };
+        Ok(self.add_subscription(key, writer, hook))
+    }
+
+    /// Subscribes `hook` to block `block` finishing.
+    pub(crate) fn on_finished(
+        &mut self,
+        block: &BlockRef,
+        writer: Writer,
+        hook: Box<FinishedHook>,
+    ) -> Result<SubscriptionId, ControlError> {
+        let id = self.resolve(block)?;
+        Ok(self.add_subscription(Key::Finished(id), writer, HookFn::Finished(hook)))
+    }
+
+    fn add_subscription(&mut self, key: Key, writer: Writer, hook: HookFn) -> SubscriptionId {
         self.next_subscription += 1;
         let id = SubscriptionId(self.next_subscription);
         self.subscriptions.push(Subscription {
@@ -844,7 +1045,7 @@ impl State {
             writer,
             hook: Arc::new(Mutex::new(hook)),
         });
-        Ok(id)
+        id
     }
 
     pub(crate) fn unsubscribe(&mut self, id: SubscriptionId) -> bool {
@@ -860,7 +1061,7 @@ impl State {
 
     /// Takes the changes not yet heard, each with the hooks to run for it.
     #[allow(clippy::type_complexity)]
-    fn take_changes(&mut self) -> Vec<(Change, Vec<(Writer, Arc<Mutex<Box<Hook>>>)>)> {
+    fn take_changes(&mut self) -> Vec<(Event, Vec<(Writer, Arc<Mutex<HookFn>>)>)> {
         let changes = std::mem::take(&mut self.changes);
         changes
             .into_iter()
@@ -871,11 +1072,22 @@ impl State {
                     .filter(|s| s.key == key)
                     .map(|s| (s.writer, s.hook.clone()))
                     .collect();
-                let target = match key {
-                    Key::Variable(name) => Target::Variable(name),
-                    Key::Param(id, param) => Target::param(self.label(id), param),
+                let event = match (key, value) {
+                    (Key::Variable(name), Some(value)) => Event::Change(Change {
+                        target: Target::Variable(name),
+                        value,
+                    }),
+                    (Key::Param(id, param), Some(value)) => Event::Change(Change {
+                        target: Target::param(self.label(id), param),
+                        value,
+                    }),
+                    (Key::Finished(id), _) => Event::Finished(Finished {
+                        block: self.label(id).to_string(),
+                        id,
+                    }),
+                    (_, None) => unreachable!("a change always has a value"),
                 };
-                (Change { target, value }, hooks)
+                (event, hooks)
             })
             .collect()
     }
@@ -929,9 +1141,9 @@ impl State {
         &self.labels[id.index()]
     }
 
-    fn resolve(&self, block: &BlockRef) -> Result<BlockId, ControlError> {
+    pub(crate) fn resolve(&self, block: &BlockRef) -> Result<BlockId, ControlError> {
         match block {
-            BlockRef::Id(id) if id.index() < self.labels.len() => Ok(*id),
+            BlockRef::Id(id) if self.exists(*id) => Ok(*id),
             BlockRef::Id(id) => Err(ControlError::UnknownBlock(format!("#{}", id.index()))),
             BlockRef::Name(name) => self
                 .names
@@ -963,7 +1175,7 @@ impl State {
             })
     }
 
-    pub(crate) fn take_pending(&mut self) -> Vec<Command> {
+    pub(crate) fn take_pending(&mut self) -> Vec<Pending> {
         std::mem::take(&mut self.pending)
     }
 
@@ -1197,7 +1409,7 @@ impl State {
             .iter()
             .filter_map(|(key, p)| match key {
                 Key::Variable(name) => Some((name.clone(), p.value.clone()?)),
-                Key::Param(..) => None,
+                Key::Param(..) | Key::Finished(_) => None,
             })
             .collect();
         variables.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1210,6 +1422,9 @@ impl State {
 pub(crate) struct Shared {
     stop: AtomicBool,
     state: Mutex<State>,
+    /// Wakes a run waiting for something to do (see
+    /// [`Flowgraph::run_until_stopped`](crate::Flowgraph::run_until_stopped)).
+    wake: Condvar,
 }
 
 impl Shared {
@@ -1226,15 +1441,24 @@ impl Shared {
     pub(crate) fn run_hooks(self: &Arc<Self>) -> bool {
         let changes = self.state().take_changes();
         let any = !changes.is_empty();
-        for (change, hooks) in changes {
+        for (event, hooks) in changes {
             for (writer, hook) in hooks {
                 let handle = Handle::new(self.clone()).as_writer(writer);
                 let mut hook = hook.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(e) = (*hook)(&change, &handle) {
+                let (result, target) = match (&mut *hook, &event) {
+                    (HookFn::Change(hook), Event::Change(change)) => {
+                        (hook(change, &handle), change.target.to_string())
+                    }
+                    (HookFn::Finished(hook), Event::Finished(finished)) => {
+                        (hook(finished, &handle), finished.block.clone())
+                    }
+                    _ => unreachable!("a hook only hears the events it subscribed to"),
+                };
+                if let Err(e) = result {
                     let error = match e {
                         e @ ControlError::HookFailed { .. } => e,
                         other => ControlError::HookFailed {
-                            target: change.target.to_string(),
+                            target,
                             message: other.to_string(),
                         },
                     };
@@ -1248,6 +1472,21 @@ impl Shared {
     /// Clears a pending stop request, returning whether there was one.
     pub(crate) fn take_stop(&self) -> bool {
         self.stop.swap(false, Ordering::SeqCst)
+    }
+
+    /// Waits until a change is queued, a stop is asked for, or `timeout`
+    /// passes, whichever comes first.
+    pub(crate) fn wait(&self, timeout: Duration) {
+        let state = self.state();
+        if !state.pending.is_empty() || self.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = self.wake.wait_timeout(state, timeout);
+    }
+
+    /// Wakes a waiting run.
+    pub(crate) fn wake(&self) {
+        self.wake.notify_all();
     }
 }
 
@@ -1311,11 +1550,12 @@ impl Handle {
     ) -> Result<(), ControlError> {
         let mut state = self.shared.state();
         let (id, value) = state.check_param(&block.into(), param, value.into(), self.writer)?;
-        state.pending.push(Command {
+        state.pending.push(Pending::Param(Command {
             block: id,
             param: param.to_string(),
             value,
-        });
+        }));
+        self.shared.wake();
         Ok(())
     }
 
@@ -1352,7 +1592,10 @@ impl Handle {
     pub fn set_variable(&self, name: &str, value: impl Into<Value>) -> Result<(), ControlError> {
         let mut state = self.shared.state();
         let commands = state.update_variable(name, value.into(), self.writer)?;
-        state.pending.extend(commands);
+        state
+            .pending
+            .extend(commands.into_iter().map(Pending::Param));
+        self.shared.wake();
         Ok(())
     }
 
@@ -1490,6 +1733,181 @@ impl Handle {
     /// Blocks are left as they are, so a later `run` carries on.
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
+        self.shared.wake();
+    }
+
+    /// An empty [`Edit`], to fill with changes to the graph and queue
+    /// with [`Handle::apply`].
+    pub fn edit(&self) -> Edit {
+        Edit::new(&self.shared)
+    }
+
+    /// Queues `edit`, for the scheduler to apply between rounds, all
+    /// together or not at all. An edit that fails changes nothing; its
+    /// error is kept for
+    /// [`Flowgraph::take_control_errors`](crate::Flowgraph::take_control_errors).
+    pub fn apply(&self, edit: Edit) {
+        if edit.is_empty() {
+            return;
+        }
+        self.shared.state().push_edit(edit);
+        self.shared.wake();
+    }
+
+    /// Queues adding a block of catalog kind `kind` called `name`; see
+    /// [`Edit::add_kind`]. Returns its id straight away, for connecting
+    /// it.
+    pub fn add_kind(
+        &self,
+        kind: &str,
+        name: &str,
+        params: &crate::spec::Params,
+    ) -> Result<BlockId, ControlError> {
+        let mut edit = self.edit();
+        let id = edit.add_kind(kind, name, params)?;
+        self.apply(edit);
+        Ok(id)
+    }
+
+    /// Queues adding the block `make` builds; see [`Edit::add_with`].
+    pub fn add_with<B: crate::Block>(
+        &self,
+        name: &str,
+        make: impl FnOnce() -> B + Send + 'static,
+    ) -> Result<BlockId, ControlError> {
+        let mut edit = self.edit();
+        let id = edit.add_with(name, make)?;
+        self.apply(edit);
+        Ok(id)
+    }
+
+    /// Queues replacing `block` with a new block of catalog kind `kind`;
+    /// see [`Edit::replace_kind`].
+    pub fn replace_kind(
+        &self,
+        block: impl Into<BlockRef>,
+        kind: &str,
+        params: &crate::spec::Params,
+    ) -> Result<(), ControlError> {
+        let mut edit = self.edit();
+        edit.replace_kind(block, kind, params)?;
+        self.apply(edit);
+        Ok(())
+    }
+
+    /// Queues replacing `block` with the block `make` builds; see
+    /// [`Edit::replace_with`].
+    pub fn replace_with<B: crate::Block>(
+        &self,
+        block: impl Into<BlockRef>,
+        make: impl FnOnce() -> B + Send + 'static,
+    ) {
+        let mut edit = self.edit();
+        edit.replace_with(block, make);
+        self.apply(edit);
+    }
+
+    /// Queues removing `block`; see [`Edit::remove`].
+    pub fn remove(&self, block: impl Into<BlockRef>) {
+        let mut edit = self.edit();
+        edit.remove(block);
+        self.apply(edit);
+    }
+
+    /// Queues connecting data output `src_port` of `src` to input
+    /// `dst_port` of `dst`.
+    pub fn connect(
+        &self,
+        src: impl Into<BlockRef>,
+        src_port: usize,
+        dst: impl Into<BlockRef>,
+        dst_port: usize,
+    ) {
+        let mut edit = self.edit();
+        edit.connect(src, src_port, dst, dst_port);
+        self.apply(edit);
+    }
+
+    /// Queues disconnecting data output `src_port` of `src` from input
+    /// `dst_port` of `dst`.
+    pub fn disconnect(
+        &self,
+        src: impl Into<BlockRef>,
+        src_port: usize,
+        dst: impl Into<BlockRef>,
+        dst_port: usize,
+    ) {
+        let mut edit = self.edit();
+        edit.disconnect(src, src_port, dst, dst_port);
+        self.apply(edit);
+    }
+
+    /// Queues connecting message outbox `src_port` of `src` to inbox
+    /// `dst_port` of `dst`.
+    pub fn connect_message(
+        &self,
+        src: impl Into<BlockRef>,
+        src_port: usize,
+        dst: impl Into<BlockRef>,
+        dst_port: usize,
+    ) {
+        let mut edit = self.edit();
+        edit.connect_message(src, src_port, dst, dst_port);
+        self.apply(edit);
+    }
+
+    /// Queues disconnecting message outbox `src_port` of `src` from inbox
+    /// `dst_port` of `dst`.
+    pub fn disconnect_message(
+        &self,
+        src: impl Into<BlockRef>,
+        src_port: usize,
+        dst: impl Into<BlockRef>,
+        dst_port: usize,
+    ) {
+        let mut edit = self.edit();
+        edit.disconnect_message(src, src_port, dst, dst_port);
+        self.apply(edit);
+    }
+
+    /// Runs `hook` each time `block` finishes: when its `work` returns
+    /// [`WorkStatus::Done`](crate::WorkStatus::Done). Like the hooks of
+    /// [`Handle::subscribe`], it runs between rounds on the thread running
+    /// the flowgraph, and the changes it makes through its handle are
+    /// applied straight after it, so a hook can replace a source that ran
+    /// out before anything downstream of it is lost:
+    ///
+    /// ```
+    /// use aether::blocks::{VectorSink, VectorSource};
+    /// use aether::Flowgraph;
+    ///
+    /// let mut fg = Flowgraph::new();
+    /// let src = fg.add(VectorSource::new("src", vec![1.0_f32, 2.0]));
+    /// let dst = fg.add(VectorSink::<f32>::new("dst"));
+    /// fg.connect(src, 0, dst, 0).unwrap();
+    ///
+    /// // When the first source runs out, swap in a second, once.
+    /// let mut swapped = false;
+    /// fg.handle()
+    ///     .on_finished("src", move |_, handle| {
+    ///         if !std::mem::replace(&mut swapped, true) {
+    ///             handle.replace_with("src", || VectorSource::new("src", vec![3.0_f32]));
+    ///         }
+    ///         Ok(())
+    ///     })
+    ///     .unwrap();
+    ///
+    /// fg.run();
+    /// assert_eq!(fg.get::<VectorSink<f32>>(dst).unwrap().data(), &[1.0, 2.0, 3.0]);
+    /// ```
+    pub fn on_finished(
+        &self,
+        block: impl Into<BlockRef>,
+        hook: impl FnMut(&Finished, &Handle) -> Result<(), ControlError> + Send + 'static,
+    ) -> Result<SubscriptionId, ControlError> {
+        self.shared
+            .state()
+            .on_finished(&block.into(), self.writer, Box::new(hook))
     }
 
     /// Records an error for

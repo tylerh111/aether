@@ -49,9 +49,10 @@ impl InputPort {
         self.len() == 0
     }
 
-    /// Whether every [`super::OutputPort`] this input was connected to
-    /// (there may have been more than one) has closed. An input that was
-    /// never connected to anything is never closed.
+    /// Whether every [`super::OutputPort`] this input is connected to
+    /// (there may be more than one) has closed. An input connected to
+    /// nothing is never closed: it waits for an upstream, which is what
+    /// lets a flowgraph replace a block's upstream while it runs.
     pub fn is_closed(&self) -> bool {
         self.queue.borrow().is_closed()
     }
@@ -60,6 +61,21 @@ impl InputPort {
     /// that isn't connected never receives anything and never closes.
     pub fn is_connected(&self) -> bool {
         self.queue.borrow().upstreams() > 0
+    }
+
+    /// Whether `self` and `other` are the same port.
+    pub(crate) fn same(&self, other: &InputPort) -> bool {
+        std::ptr::addr_eq(Rc::as_ptr(&self.queue), Rc::as_ptr(&other.queue))
+    }
+
+    /// Moves every buffered item to `other`, which must carry the same
+    /// item type. Returns how many moved.
+    pub(crate) fn move_into(&self, other: &InputPort) -> usize {
+        if self.same(other) {
+            return 0;
+        }
+        let mut theirs = other.queue.borrow_mut();
+        self.queue.borrow_mut().move_into(&mut *theirs)
     }
 
     /// Pops the oldest buffered item, if any. `T` must match the type

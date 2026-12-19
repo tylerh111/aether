@@ -8,12 +8,12 @@ This guide covers what can change, and when:
 | Building in code | Anything | Ordinary Rust: `if` around `fg.add(...)` and `fg.connect(...)`. |
 | Loading a spec | Which blocks and connections exist, a block's kind, a scope's target, any variable's value | `enabled`, `"type": "$name"`, and `spec::LoadOptions`. See [Choosing at load time](spec-format.md#choosing-at-load-time). |
 | Running | Live params, live variables, which input or output a `select` or `route` uses, and stopping | This guide. |
+| Running | The graph itself: adding, removing, and replacing blocks and connections | [Changing the graph while it runs](#changing-the-graph-while-it-runs). |
 
-The graph's shape stays the same while it runs: blocks and connections
-are fixed once the run starts.
-To switch between sources or sinks while running, connect them all and
-pick one with a [`select` or `route`](#switching-with-select-and-route)
-block.
+To switch between sources or sinks that are known in advance, connect
+them all and pick one with a
+[`select` or `route`](#switching-with-select-and-route) block.
+To change what's in the graph, [edit it](#changing-the-graph-while-it-runs).
 
 ## Live params
 
@@ -409,6 +409,135 @@ still read.
 ```
 
 Setting `source` to 1 while it runs switches to the 20 Hz tone.
+
+## Changing the graph while it runs
+
+`select` and `route` switch between paths that are all built in advance.
+To change the graph itself, add, remove, or replace blocks and
+connections with an `Edit`:
+
+```rust
+use aether::blocks::{VectorSink, VectorSource};
+use aether::spec::Params;
+use aether::Flowgraph;
+
+let mut fg = Flowgraph::new();
+let src = fg.add(VectorSource::new("src", vec![1.0_f32, 2.0]));
+let dst = fg.add(VectorSink::<f32>::new("dst"));
+fg.connect(src, 0, dst, 0).unwrap();
+
+// Put a gain between the two.
+let mut edit = fg.edit();
+let amp = edit.add_kind("scale", "amp", &Params::new().with("gain", "10")).unwrap();
+edit.disconnect(src, 0, dst, 0)
+    .connect(src, 0, amp, 0)
+    .connect(amp, 0, dst, 0);
+fg.apply(edit).unwrap();
+
+fg.run();
+assert_eq!(fg.get::<VectorSink<f32>>(dst).unwrap().data(), &[10.0, 20.0]);
+```
+
+An edit is applied whole or not at all.
+All its new blocks are built, and every change is checked against the
+graph as the changes before it leave it, before anything is applied.
+So a failed edit (an unknown block, a missing port, mismatched types, a
+replacement that doesn't fit) leaves the graph as it was, and the error
+is an `EditError`.
+A block an edit adds gets its id and name when it's added to the edit,
+so later changes can name it; if the edit fails, or is dropped, the id
+is never used.
+
+| Change | `Edit` | Directly on `Flowgraph` |
+|---|---|---|
+| Add a catalog block | `add_kind(kind, name, params)` | `add_kind` |
+| Add a block built in code | `add_with(name, \|\| block)` | `add` |
+| Replace a block | `replace_kind(block, kind, params)`, `replace_with(block, \|\| block)` | `replace_kind`, `replace(block, new)` |
+| Remove a block | `remove(block)` | `remove(block)` |
+| Connect or disconnect | `connect`, `disconnect`, `connect_message`, `disconnect_message` | the same names |
+
+Blocks are named by `BlockId` or by name, and `fg.connections()` lists
+every connection.
+A removed block's id is never reused, but its name is free for a new
+block.
+
+### From another thread
+
+A `Handle` has the same changes: `handle.edit()` and
+`handle.apply(edit)`, or one change at a time with `handle.add_kind`,
+`handle.connect`, `handle.remove`, `handle.replace_kind`, and so on.
+They are queued and applied between rounds, like param changes.
+Blocks can't move between threads, so a handle only takes recipes: a
+catalog kind and its params, or a closure (`add_with`,
+`replace_with`) that builds the block on the thread running the
+flowgraph.
+A queued edit that fails is reported through
+`take_control_errors()` as a `ControlError::Edit`.
+
+`fg.run()` returns once a round makes no progress.
+For a flowgraph that's changed from outside while it runs, use
+`fg.run_until_stopped()`: when nothing has work, it sleeps until a change
+is queued or `handle.stop()` is called.
+
+### What happens to the stream
+
+- An input closes once it has at least one upstream and every one of
+  them has closed.
+  An input with no upstream doesn't close; it waits.
+  So removing or disconnecting a block never ends the stream downstream
+  of it.
+- A block that finished because its inputs closed starts again when an
+  input opens: a new upstream is connected, or the finished one is taken
+  away.
+  Its outputs reopen, and the blocks downstream of it start again too.
+  A source that ran out stays finished unless it's replaced.
+- A replacement keeps the old block's id, name, and connections, so it
+  must have the ports those connections use, with the same types.
+  Items and messages waiting on the old block's inputs move to the
+  replacement; whatever the old block held inside itself is lost.
+  Params that followed a live variable follow it again, where the
+  replacement has them.
+- A removed block's waiting items are dropped with it.
+  Items it already pushed downstream stay there.
+- A block added while the flowgraph runs runs after the blocks already
+  in it.
+  If it's upstream of them, its items reach them a round later.
+
+### Replacing a source that ran out
+
+`handle.on_finished(block, hook)` runs a hook each time a block finishes,
+between rounds.
+Changes the hook makes are applied before the next round, so it can
+replace a source before anything downstream finishes for good:
+
+```rust
+use aether::blocks::{VectorSink, VectorSource};
+use aether::spec::Params;
+use aether::Flowgraph;
+
+let mut fg = Flowgraph::new();
+let src = fg.add(VectorSource::new("src", vec![1.0_f32]));
+let dst = fg.add(VectorSink::<f32>::new("dst"));
+fg.connect(src, 0, dst, 0).unwrap();
+
+let mut reopened = 0;
+fg.handle()
+    .on_finished("src", move |_, handle| {
+        reopened += 1;
+        if reopened <= 2 {
+            let items = Params::new().with("items_f32", (reopened + 1).to_string());
+            handle.replace_kind("src", "vector_source_f32", &items)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+fg.run();
+assert_eq!(fg.get::<VectorSink<f32>>(dst).unwrap().data(), &[1.0, 2.0, 3.0]);
+```
+
+A device source that reopens its device would do the same in its hook,
+or, if reopening is slow, from a thread of its own through a handle.
 
 ## Changing things from inside the graph
 

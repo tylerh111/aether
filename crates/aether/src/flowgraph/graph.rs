@@ -1,17 +1,57 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::block::{Block, WorkStatus};
-use crate::catalog::{self, BlockParams, Built, Control};
+use crate::catalog::{self, BlockParams, Built, Control, ParamDescriptor};
 use crate::control::{
-    BlockRef, ControlError, HOOK_DEPTH, Handle, IntoTarget, LiveVariable, ParamError, Shared,
-    Target, Writer,
+    BlockRef, ControlError, HOOK_DEPTH, Handle, IntoTarget, LiveVariable, ParamError, Pending,
+    Shared, Target, Writer,
 };
 use crate::spec::{LoadError, Params};
 use crate::variable::{SharedReader, Value, ValueType};
 
 use super::block_id::BlockId;
+use super::edit::{Connection, ConnectionKind, Edit, EditError, Link, Op, Ports, Recipe};
 use super::error::ConnectError;
+
+/// How long [`Flowgraph::run_until_stopped`] sleeps when nothing has
+/// work, unless a change or a stop wakes it sooner. Blocks that poll
+/// other threads (such as [`ThreadedSource`](crate::blocks::ThreadedSource))
+/// are looked at again after this long.
+pub const IDLE_WAIT: Duration = Duration::from_millis(5);
+
+/// A block in the flowgraph, and whether it has finished.
+struct Slot {
+    block: Box<dyn Block>,
+    done: bool,
+}
+
+/// A new block an edit adds, built and ready.
+struct Fresh {
+    block: Box<dyn Block>,
+    declared: Option<&'static [ParamDescriptor]>,
+    live: Vec<(&'static str, Value)>,
+}
+
+/// One change of an edit, checked and ready to apply.
+enum Step {
+    Add { id: BlockId, fresh: Fresh },
+    Replace { id: BlockId, fresh: Fresh },
+    Remove { id: BlockId },
+    Connect(Connection),
+    Disconnect(Connection),
+}
+
+/// The flowgraph as an edit leaves it, for checking each change of the
+/// edit before any of them is applied.
+struct Shadow {
+    /// The ports of blocks the edit added, replaced (`Some`) or removed
+    /// (`None`) so far.
+    ports: HashMap<BlockId, Option<Ports>>,
+    connections: Vec<Connection>,
+}
 
 /// A directed graph of [`Block`]s connected through typed ports.
 ///
@@ -28,9 +68,14 @@ use super::error::ConnectError;
 /// round. This is a simple, single-threaded, cooperative scheduler —
 /// deliberately much simpler than GNU Radio's, but built on the same
 /// block/port/flowgraph vocabulary.
+///
+/// The graph's shape can change too, between runs and while it runs:
+/// see [`Edit`] and [`Flowgraph::apply`].
 pub struct Flowgraph {
-    blocks: Vec<Box<dyn Block>>,
-    done: Vec<bool>,
+    /// Indexed by [`BlockId`]; `None` for a removed block (or one an edit
+    /// has reserved but not added yet).
+    slots: Vec<Option<Slot>>,
+    connections: Vec<Connection>,
     control: Arc<Shared>,
 }
 
@@ -39,7 +84,12 @@ impl fmt::Debug for Flowgraph {
         f.debug_struct("Flowgraph")
             .field(
                 "blocks",
-                &self.blocks.iter().map(|b| b.name()).collect::<Vec<_>>(),
+                &self
+                    .slots
+                    .iter()
+                    .flatten()
+                    .map(|s| s.block.name())
+                    .collect::<Vec<_>>(),
             )
             .finish()
     }
@@ -49,8 +99,8 @@ impl Flowgraph {
     /// Creates an empty flowgraph.
     pub fn new() -> Self {
         Self {
-            blocks: Vec::new(),
-            done: Vec::new(),
+            slots: Vec::new(),
+            connections: Vec::new(),
             control: Arc::new(Shared::default()),
         }
     }
@@ -68,9 +118,9 @@ impl Flowgraph {
     /// [`Flowgraph::find`]) unless an earlier block already took it.
     pub fn add_boxed(&mut self, block: Box<dyn Block>) -> BlockId {
         let name = block.name().to_string();
-        let id = BlockId(self.blocks.len());
-        self.control.state().register(id, name, None, Vec::new());
-        self.push(block)
+        let id = self.control.state().register(name, None, Vec::new());
+        self.put(id, block);
+        id
     }
 
     /// Adds a block that declares its params (see [`BlockParams`], which
@@ -86,29 +136,31 @@ impl Flowgraph {
             .filter(|p| p.is_live())
             .filter_map(|p| Some((p.name(), block.param_value(p.name())?)))
             .collect();
-        let id = BlockId(self.blocks.len());
-        self.control
+        let id = self
+            .control
             .state()
-            .register(id, block.name().to_string(), Some(&declared), live);
-        self.push(Box::new(block))
+            .register(block.name().to_string(), Some(&declared), live);
+        self.put(id, Box::new(block));
+        id
     }
 
     /// Adds a block built from a catalog entry under `name`. The entry
     /// lets handles check param changes before queuing them, and its live
     /// params' starting values seed the registry.
     pub(crate) fn add_built(&mut self, built: Built<'static>, name: String) -> BlockId {
-        let id = BlockId(self.blocks.len());
-        self.control
+        let id = self
+            .control
             .state()
-            .register(id, name, Some(built.descriptor.params()), built.live);
-        self.push(built.block)
+            .register(name, Some(built.descriptor.params()), built.live);
+        self.put(id, built.block);
+        id
     }
 
-    fn push(&mut self, block: Box<dyn Block>) -> BlockId {
-        let id = BlockId(self.blocks.len());
-        self.blocks.push(block);
-        self.done.push(false);
-        id
+    fn put(&mut self, id: BlockId, block: Box<dyn Block>) {
+        if self.slots.len() <= id.0 {
+            self.slots.resize_with(id.0 + 1, || None);
+        }
+        self.slots[id.0] = Some(Slot { block, done: false });
     }
 
     /// Builds a block of catalog kind `kind` called `name` (see
@@ -168,14 +220,17 @@ impl Flowgraph {
             value.into(),
             Writer::External,
         )?;
-        let result = self.apply(id, param, &value);
+        let result = self.apply_param(id, param, &value);
         self.notify();
         result
     }
 
-    fn apply(&mut self, id: BlockId, param: &str, value: &Value) -> Result<(), ControlError> {
+    fn apply_param(&mut self, id: BlockId, param: &str, value: &Value) -> Result<(), ControlError> {
         let label = || self.control.state().label(id).to_string();
-        match self.blocks[id.0].set_param(param, value) {
+        let Some(slot) = self.slots.get_mut(id.0).and_then(Option::as_mut) else {
+            return Err(ControlError::UnknownBlock(label()));
+        };
+        match slot.block.set_param(param, value) {
             Ok(()) => {
                 self.control.state().commit(id, param, value.clone());
                 Ok(())
@@ -219,7 +274,7 @@ impl Flowgraph {
         param: &str,
     ) -> Result<(), ControlError> {
         let (id, value) = self.control.state().bind(variable, &block.into(), param)?;
-        let result = self.apply(id, param, &value).inspect_err(|_| {
+        let result = self.apply_param(id, param, &value).inspect_err(|_| {
             self.control.state().unbind(variable, id, param);
         });
         self.notify();
@@ -236,9 +291,9 @@ impl Flowgraph {
             self.control
                 .state()
                 .update_variable(name, value.into(), Writer::External)?;
-        let result = commands
-            .iter()
-            .try_for_each(|command| self.apply(command.block, &command.param, &command.value));
+        let result = commands.iter().try_for_each(|command| {
+            self.apply_param(command.block, &command.param, &command.value)
+        });
         self.notify();
         result
     }
@@ -303,8 +358,14 @@ impl Flowgraph {
     fn apply_pending(&mut self) -> bool {
         let pending = self.control.state().take_pending();
         let any = !pending.is_empty();
-        for command in pending {
-            if let Err(e) = self.apply(command.block, &command.param, &command.value) {
+        for pending in pending {
+            let result = match pending {
+                Pending::Param(command) => {
+                    self.apply_param(command.block, &command.param, &command.value)
+                }
+                Pending::Edit(edit) => self.apply_edit(edit).map_err(ControlError::Edit),
+            };
+            if let Err(e) = result {
                 self.control.state().push_error(e);
             }
         }
@@ -314,30 +375,20 @@ impl Flowgraph {
     /// Connects output port `src_port` of `src` to input port `dst_port`
     /// of `dst`, so that everything pushed to the output is also
     /// delivered to that input. Fails if the two ports carry different
-    /// item types. May be called more than once with the same `src`
-    /// output to fan it out to several inputs.
+    /// item types, or are already connected. May be called more than
+    /// once with the same `src` output to fan it out to several inputs,
+    /// and with the same input to merge several outputs into it (the
+    /// input then closes once all of them have).
     pub fn connect(
         &mut self,
-        src: BlockId,
+        src: impl Into<BlockRef>,
         src_port: usize,
-        dst: BlockId,
+        dst: impl Into<BlockRef>,
         dst_port: usize,
     ) -> Result<(), ConnectError> {
-        let out = self.blocks[src.0].output(src_port);
-        let inp = self.blocks[dst.0].input(dst_port);
-        if out.type_id() != inp.type_id() {
-            return Err(ConnectError(format!(
-                "type mismatch connecting {}:{} ({}) -> {}:{} ({})",
-                self.blocks[src.0].name(),
-                src_port,
-                out.type_name(),
-                self.blocks[dst.0].name(),
-                dst_port,
-                inp.type_name(),
-            )));
-        }
-        out.connect(inp);
-        Ok(())
+        let mut edit = self.edit();
+        edit.connect(src, src_port, dst, dst_port);
+        self.apply(edit).map_err(|e| ConnectError(e.to_string()))
     }
 
     /// Connects message outbox `src_port` of `src` to message inbox
@@ -350,26 +401,520 @@ impl Flowgraph {
     /// nothing to do with `(src, 0)` on the data side.
     pub fn connect_message(
         &mut self,
-        src: BlockId,
+        src: impl Into<BlockRef>,
         src_port: usize,
-        dst: BlockId,
+        dst: impl Into<BlockRef>,
         dst_port: usize,
     ) -> Result<(), ConnectError> {
-        let out = self.blocks[src.0].message_output(src_port);
-        let inp = self.blocks[dst.0].message_input(dst_port);
-        if out.type_id() != inp.type_id() {
-            return Err(ConnectError(format!(
-                "message type mismatch connecting {}:{} ({}) -> {}:{} ({})",
-                self.blocks[src.0].name(),
-                src_port,
-                out.type_name(),
-                self.blocks[dst.0].name(),
-                dst_port,
-                inp.type_name(),
-            )));
-        }
-        out.connect(inp);
+        let mut edit = self.edit();
+        edit.connect_message(src, src_port, dst, dst_port);
+        self.apply(edit).map_err(|e| ConnectError(e.to_string()))
+    }
+
+    /// Disconnects data output `src_port` of `src` from input `dst_port`
+    /// of `dst`. Items already delivered stay in the input. The input
+    /// doesn't close: with no upstream left, it waits for a new one.
+    pub fn disconnect(
+        &mut self,
+        src: impl Into<BlockRef>,
+        src_port: usize,
+        dst: impl Into<BlockRef>,
+        dst_port: usize,
+    ) -> Result<(), EditError> {
+        let mut edit = self.edit();
+        edit.disconnect(src, src_port, dst, dst_port);
+        self.apply(edit)
+    }
+
+    /// Disconnects message outbox `src_port` of `src` from inbox
+    /// `dst_port` of `dst`.
+    pub fn disconnect_message(
+        &mut self,
+        src: impl Into<BlockRef>,
+        src_port: usize,
+        dst: impl Into<BlockRef>,
+        dst_port: usize,
+    ) -> Result<(), EditError> {
+        let mut edit = self.edit();
+        edit.disconnect_message(src, src_port, dst, dst_port);
+        self.apply(edit)
+    }
+
+    /// Removes `block`, and every connection to and from it, and returns
+    /// it. Its id is never reused, and its name is free for a new block.
+    /// Nothing downstream closes; see [`Edit`].
+    pub fn remove(&mut self, block: impl Into<BlockRef>) -> Result<Box<dyn Block>, EditError> {
+        let mut edit = self.edit();
+        edit.remove(block);
+        let (ops, reserved) = edit.take();
+        Ok(self.execute(ops, reserved, Vec::new())?.remove(0))
+    }
+
+    /// Replaces `block` with `new`, keeping its id, name and connections,
+    /// and returns the old block. See [`Edit::replace_kind`] for the
+    /// rules.
+    pub fn replace(
+        &mut self,
+        block: impl Into<BlockRef>,
+        new: impl Block + 'static,
+    ) -> Result<Box<dyn Block>, EditError> {
+        let mut edit = self.edit();
+        edit.ops.push(Op::Replace {
+            block: block.into(),
+            recipe: Recipe::Given,
+        });
+        let (ops, reserved) = edit.take();
+        let old = self.execute(ops, reserved, vec![Box::new(new)])?.remove(0);
+        self.notify();
+        Ok(old)
+    }
+
+    /// Replaces `block` with a new block of catalog kind `kind`; see
+    /// [`Edit::replace_kind`]. Returns the old block.
+    pub fn replace_kind(
+        &mut self,
+        block: impl Into<BlockRef>,
+        kind: &str,
+        params: &Params,
+    ) -> Result<Box<dyn Block>, EditError> {
+        let mut edit = self.edit();
+        edit.replace_kind(block, kind, params)?;
+        let (ops, reserved) = edit.take();
+        let old = self.execute(ops, reserved, Vec::new())?.remove(0);
+        self.notify();
+        Ok(old)
+    }
+
+    /// An empty [`Edit`] for this flowgraph.
+    pub fn edit(&self) -> Edit {
+        Edit::new(&self.control)
+    }
+
+    /// Applies `edit` now: every change in it, or, if any can't be made,
+    /// none. See [`Edit`].
+    pub fn apply(&mut self, edit: Edit) -> Result<(), EditError> {
+        self.apply_edit(edit)?;
+        self.notify();
         Ok(())
+    }
+
+    fn apply_edit(&mut self, mut edit: Edit) -> Result<(), EditError> {
+        let (ops, reserved) = edit.take();
+        self.execute(ops, reserved, Vec::new()).map(drop)
+    }
+
+    /// Every connection, data and message, in the order they were made.
+    pub fn connections(&self) -> &[Connection] {
+        &self.connections
+    }
+
+    /// Whether `id` is a block in this flowgraph (not one removed).
+    pub fn contains(&self, id: BlockId) -> bool {
+        self.slots.get(id.0).is_some_and(Option::is_some)
+    }
+
+    /// Every block's name and id, in id order. A block whose name an
+    /// earlier block took is left out.
+    pub fn named_blocks(&self) -> Vec<(String, BlockId)> {
+        self.control.state().blocks()
+    }
+
+    /// Every block's id, in the order the scheduler runs them.
+    pub fn block_ids(&self) -> impl Iterator<Item = BlockId> + '_ {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.is_some())
+            .map(|(i, _)| BlockId(i))
+    }
+
+    /// Whether block `id` has finished: it returned
+    /// [`WorkStatus::Done`] and hasn't been started again since.
+    pub fn is_done(&self, id: BlockId) -> bool {
+        self.slot(id).is_some_and(|s| s.done)
+    }
+
+    fn slot(&self, id: BlockId) -> Option<&Slot> {
+        self.slots.get(id.0).and_then(Option::as_ref)
+    }
+
+    fn block_ref(&self, id: BlockId) -> &dyn Block {
+        self.slot(id).expect("checked by the edit").block.as_ref()
+    }
+
+    /// Builds, checks and applies the changes of an edit, returning the
+    /// blocks it removed or replaced, in order. `given` holds the blocks
+    /// for [`Recipe::Given`], in order.
+    fn execute(
+        &mut self,
+        ops: Vec<Op>,
+        reserved: Vec<BlockId>,
+        given: Vec<Box<dyn Block>>,
+    ) -> Result<Vec<Box<dyn Block>>, EditError> {
+        match self.prepare(ops, given) {
+            Ok(steps) => Ok(self.perform(steps)),
+            Err(e) => {
+                let mut state = self.control.state();
+                for id in reserved {
+                    state.release(id);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Builds the new blocks of an edit and checks every change against
+    /// the graph as the changes before it leave it.
+    fn prepare(
+        &mut self,
+        ops: Vec<Op>,
+        given: Vec<Box<dyn Block>>,
+    ) -> Result<Vec<Step>, EditError> {
+        let mut given = given.into_iter();
+        let mut shadow = Shadow {
+            ports: HashMap::new(),
+            connections: self.connections.clone(),
+        };
+        let mut steps = Vec::with_capacity(ops.len());
+        for op in ops {
+            let step = match op {
+                Op::Add { id, recipe } => {
+                    let fresh = self.build(id, recipe, &mut given)?;
+                    shadow
+                        .ports
+                        .insert(id, Some(Ports::of(fresh.block.as_ref())));
+                    Step::Add { id, fresh }
+                }
+                Op::Replace { block, recipe } => {
+                    let id = self.resolve(&shadow, &block)?;
+                    let fresh = self.build(id, recipe, &mut given)?;
+                    let ports = Ports::of(fresh.block.as_ref());
+                    let touching: Vec<Connection> = shadow
+                        .connections
+                        .iter()
+                        .filter(|c| c.touches(id))
+                        .copied()
+                        .collect();
+                    shadow.ports.insert(id, Some(ports));
+                    for c in touching {
+                        self.check_ports(&shadow, &c)
+                            .map_err(|e| EditError::Incompatible {
+                                block: self.label(id),
+                                message: format!("{}: {e}", self.describe(&c)),
+                            })?;
+                    }
+                    Step::Replace { id, fresh }
+                }
+                Op::Remove { block } => {
+                    let id = self.resolve(&shadow, &block)?;
+                    shadow.connections.retain(|c| !c.touches(id));
+                    shadow.ports.insert(id, None);
+                    Step::Remove { id }
+                }
+                Op::Connect(link) => {
+                    let c = self.resolve_link(&shadow, &link)?;
+                    self.check_ports(&shadow, &c)?;
+                    if shadow.connections.contains(&c) {
+                        return Err(EditError::AlreadyConnected(self.describe(&c)));
+                    }
+                    shadow.connections.push(c);
+                    Step::Connect(c)
+                }
+                Op::Disconnect(link) => {
+                    let c = self.resolve_link(&shadow, &link)?;
+                    let Some(at) = shadow.connections.iter().position(|x| *x == c) else {
+                        return Err(EditError::NotConnected(self.describe(&c)));
+                    };
+                    shadow.connections.remove(at);
+                    Step::Disconnect(c)
+                }
+            };
+            steps.push(step);
+        }
+        Ok(steps)
+    }
+
+    /// Builds a new block for block id `id`.
+    fn build(
+        &self,
+        id: BlockId,
+        recipe: Recipe,
+        given: &mut impl Iterator<Item = Box<dyn Block>>,
+    ) -> Result<Fresh, EditError> {
+        match recipe {
+            Recipe::Kind {
+                kind,
+                params,
+                message_capacity,
+            } => {
+                let name = self.label(id);
+                let variables = self.control.state().variables();
+                let lookup = |n: &str| {
+                    variables
+                        .iter()
+                        .find(|(v, _)| v == n)
+                        .map(|(_, value)| value.clone())
+                };
+                let control = Control {
+                    handle: self.handle().as_writer(Writer::Graph),
+                    namespace: "",
+                    live_variable: None,
+                };
+                let built = kind
+                    .instantiate_with(
+                        &name,
+                        &name,
+                        &params,
+                        &lookup,
+                        message_capacity,
+                        Some(control),
+                    )
+                    .map_err(|e| EditError::Build {
+                        block: name.clone(),
+                        message: e.to_string(),
+                    })?;
+                Ok(Fresh {
+                    block: built.block,
+                    declared: Some(built.descriptor.params()),
+                    live: built.live,
+                })
+            }
+            Recipe::Factory(make) => Ok(Fresh {
+                block: make(),
+                declared: None,
+                live: Vec::new(),
+            }),
+            Recipe::Given => Ok(Fresh {
+                block: given.next().expect("one given block per Given recipe"),
+                declared: None,
+                live: Vec::new(),
+            }),
+        }
+    }
+
+    fn label(&self, id: BlockId) -> String {
+        self.control.state().label(id).to_string()
+    }
+
+    /// A block an edit names, if it's there as the edit so far leaves
+    /// the graph.
+    fn resolve(&self, shadow: &Shadow, block: &BlockRef) -> Result<BlockId, EditError> {
+        let unknown = || {
+            EditError::UnknownBlock(match block {
+                BlockRef::Id(id) => format!("#{}", id.0),
+                BlockRef::Name(name) => name.clone(),
+            })
+        };
+        let id = self.control.state().resolve(block).map_err(|_| unknown())?;
+        match shadow.ports.get(&id) {
+            Some(Some(_)) => Ok(id),
+            Some(None) => Err(unknown()),
+            None if self.contains(id) => Ok(id),
+            None => Err(unknown()),
+        }
+    }
+
+    fn resolve_link(&self, shadow: &Shadow, link: &Link) -> Result<Connection, EditError> {
+        Ok(Connection {
+            kind: link.kind,
+            src: self.resolve(shadow, &link.src)?,
+            src_port: link.src_port,
+            dst: self.resolve(shadow, &link.dst)?,
+            dst_port: link.dst_port,
+        })
+    }
+
+    /// Block `id`'s ports, as the edit so far leaves it.
+    fn ports(&self, shadow: &Shadow, id: BlockId) -> Ports {
+        match shadow.ports.get(&id) {
+            Some(Some(ports)) => ports.clone(),
+            _ => Ports::of(self.block_ref(id)),
+        }
+    }
+
+    /// Checks that both ends of `c` exist and carry the same type.
+    fn check_ports(&self, shadow: &Shadow, c: &Connection) -> Result<(), EditError> {
+        let end = |id: BlockId, out: bool, port: usize| {
+            self.ports(shadow, id)
+                .port(c.kind, out, port)
+                .map_err(|port| EditError::NoPort {
+                    block: self.label(id),
+                    port,
+                })
+        };
+        let src = end(c.src, true, c.src_port)?;
+        let dst = end(c.dst, false, c.dst_port)?;
+        if src.0 == dst.0 {
+            return Ok(());
+        }
+        let what = match c.kind {
+            ConnectionKind::Data => "type mismatch",
+            ConnectionKind::Message => "message type mismatch",
+        };
+        Err(EditError::TypeMismatch(format!(
+            "{what} connecting {}:{} ({}) -> {}:{} ({})",
+            self.label(c.src),
+            c.src_port,
+            src.1,
+            self.label(c.dst),
+            c.dst_port,
+            dst.1,
+        )))
+    }
+
+    /// `c` as text, e.g. `"src:0 -> amp:0"`.
+    fn describe(&self, c: &Connection) -> String {
+        let prefix = match c.kind {
+            ConnectionKind::Data => "",
+            ConnectionKind::Message => "message connection ",
+        };
+        format!(
+            "{prefix}{}:{} -> {}:{}",
+            self.label(c.src),
+            c.src_port,
+            self.label(c.dst),
+            c.dst_port
+        )
+    }
+
+    /// Applies checked changes, returning the blocks removed or
+    /// replaced.
+    fn perform(&mut self, steps: Vec<Step>) -> Vec<Box<dyn Block>> {
+        let mut old = Vec::new();
+        for step in steps {
+            match step {
+                Step::Add { id, fresh } => {
+                    self.put(id, fresh.block);
+                    self.control.state().declare(id, fresh.declared, fresh.live);
+                }
+                Step::Remove { id } => {
+                    self.unlink_all(id);
+                    let slot = self.slots[id.0].take().expect("checked by the edit");
+                    self.control.state().remove_block(id);
+                    old.push(slot.block);
+                }
+                Step::Replace { id, fresh } => {
+                    let touching = self.unlink_all(id);
+                    let slot = self.slots[id.0].as_mut().expect("checked by the edit");
+                    let previous = std::mem::replace(&mut slot.block, fresh.block);
+                    slot.done = false;
+                    carry_over(previous.as_ref(), slot.block.as_ref());
+                    for c in touching {
+                        self.link(c);
+                    }
+                    let commands =
+                        self.control
+                            .state()
+                            .replace_block(id, fresh.declared, fresh.live);
+                    for command in commands {
+                        if let Err(e) =
+                            self.apply_param(command.block, &command.param, &command.value)
+                        {
+                            self.control.state().push_error(e);
+                        }
+                    }
+                    old.push(previous);
+                }
+                Step::Connect(c) => self.link(c),
+                Step::Disconnect(c) => self.unlink(c),
+            }
+        }
+        old
+    }
+
+    /// Disconnects everything to and from `id`, returning what was
+    /// connected.
+    fn unlink_all(&mut self, id: BlockId) -> Vec<Connection> {
+        let touching: Vec<Connection> = self
+            .connections
+            .iter()
+            .filter(|c| c.touches(id))
+            .copied()
+            .collect();
+        for c in &touching {
+            self.unlink(*c);
+        }
+        touching
+    }
+
+    fn link(&mut self, c: Connection) {
+        let was_closed = self.input_closed(&c);
+        let src = self.block_ref(c.src);
+        let dst = self.block_ref(c.dst);
+        match c.kind {
+            ConnectionKind::Data => src.output(c.src_port).connect(dst.input(c.dst_port)),
+            ConnectionKind::Message => src
+                .message_output(c.src_port)
+                .connect(dst.message_input(c.dst_port)),
+        }
+        self.connections.push(c);
+        self.reopened(&c, was_closed);
+    }
+
+    fn unlink(&mut self, c: Connection) {
+        let was_closed = self.input_closed(&c);
+        let src = self.block_ref(c.src);
+        let dst = self.block_ref(c.dst);
+        match c.kind {
+            ConnectionKind::Data => {
+                src.output(c.src_port).disconnect(dst.input(c.dst_port));
+            }
+            ConnectionKind::Message => {
+                src.message_output(c.src_port)
+                    .disconnect(dst.message_input(c.dst_port));
+            }
+        }
+        if let Some(at) = self.connections.iter().position(|x| *x == c) {
+            self.connections.remove(at);
+        }
+        self.reopened(&c, was_closed);
+    }
+
+    /// Whether the data input `c` ends at is closed.
+    fn input_closed(&self, c: &Connection) -> bool {
+        c.kind == ConnectionKind::Data && self.block_ref(c.dst).input(c.dst_port).is_closed()
+    }
+
+    /// Starts `c`'s destination again if its input was closed and isn't
+    /// any more.
+    fn reopened(&mut self, c: &Connection, was_closed: bool) {
+        if was_closed && !self.input_closed(c) {
+            self.revive(c.dst);
+        }
+    }
+
+    /// Starts a finished block again, reopening its outputs, and so on
+    /// downstream for every block whose input that reopens.
+    fn revive(&mut self, id: BlockId) {
+        let mut todo = vec![id];
+        while let Some(id) = todo.pop() {
+            let Some(slot) = self.slots.get_mut(id.0).and_then(Option::as_mut) else {
+                continue;
+            };
+            if !slot.done {
+                continue;
+            }
+            slot.done = false;
+            let slot = self.slot(id).expect("just seen");
+            for port in 0..slot.block.num_outputs() {
+                let output = slot.block.output(port);
+                if !output.is_closed() {
+                    continue;
+                }
+                let downstream: Vec<(Connection, bool)> = self
+                    .connections
+                    .iter()
+                    .filter(|c| c.kind == ConnectionKind::Data && c.src == id && c.src_port == port)
+                    .map(|c| (*c, self.input_closed(c)))
+                    .collect();
+                output.reopen();
+                for (c, was_closed) in downstream {
+                    if was_closed && !self.input_closed(&c) {
+                        todo.push(c.dst);
+                    }
+                }
+            }
+        }
     }
 
     /// Runs the flowgraph to completion: repeatedly calls [`Block::work`]
@@ -386,45 +931,72 @@ impl Flowgraph {
     /// once data processing alone would have stopped the loop.
     ///
     /// Each round starts by applying the changes queued through a
-    /// [`Handle`] (which counts as progress) and checking for
-    /// [`Handle::stop`], which ends the run there.
+    /// [`Handle`] (which counts as progress), edits to the graph
+    /// included, and checking for [`Handle::stop`], which ends the run
+    /// there.
     pub fn run(&mut self) {
+        self.run_loop(false);
+    }
+
+    /// Runs the flowgraph until [`Handle::stop`] is called, from another
+    /// thread or a hook. Unlike [`Flowgraph::run`], it doesn't return when
+    /// nothing has work: it sleeps until a change is queued or a stop is
+    /// asked for, looking at the blocks again every [`IDLE_WAIT`]. Use it
+    /// for a flowgraph that's changed while it runs (see [`Edit`]), or
+    /// fed from other threads.
+    pub fn run_until_stopped(&mut self) {
+        self.run_loop(true);
+    }
+
+    fn run_loop(&mut self, wait: bool) {
         loop {
             if self.control.take_stop() {
                 break;
             }
             let mut progressed = self.settle();
-
-            for (i, block) in self.blocks.iter_mut().enumerate() {
-                if self.done[i] {
-                    continue;
-                }
-                match block.work() {
-                    WorkStatus::Ok => progressed = true,
-                    WorkStatus::Idle => {}
-                    WorkStatus::Done => {
-                        self.done[i] = true;
-                        progressed = true;
-                    }
-                }
-            }
-
-            for block in self.blocks.iter_mut() {
-                let had_pending =
-                    (0..block.num_message_inputs()).any(|i| !block.message_input(i).is_empty());
-                block.handle_messages();
-                if had_pending {
-                    progressed = true;
-                }
-            }
-
+            progressed |= self.round();
             if !progressed {
-                break;
+                if !wait {
+                    break;
+                }
+                self.control.wait(IDLE_WAIT);
             }
         }
         // Changes made in the last round, such as a param a block
         // published, still get their hooks.
         self.settle();
+    }
+
+    /// One round: every block's work, then every block's messages.
+    /// Returns whether anything happened.
+    fn round(&mut self) -> bool {
+        let mut progressed = false;
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            let Some(slot) = slot else { continue };
+            if slot.done {
+                continue;
+            }
+            match slot.block.work() {
+                WorkStatus::Ok => progressed = true,
+                WorkStatus::Idle => {}
+                WorkStatus::Done => {
+                    slot.done = true;
+                    self.control.state().finished(BlockId(i));
+                    progressed = true;
+                }
+            }
+        }
+
+        for slot in self.slots.iter_mut().flatten() {
+            let block = &mut slot.block;
+            let had_pending =
+                (0..block.num_message_inputs()).any(|i| !block.message_input(i).is_empty());
+            block.handle_messages();
+            if had_pending {
+                progressed = true;
+            }
+        }
+        progressed
     }
 
     /// Applies every queued change and runs the hooks subscribed to what
@@ -454,28 +1026,63 @@ impl Flowgraph {
         self.control.run_hooks();
     }
 
-    /// The block behind a [`BlockId`], as a trait object.
+    /// The block behind a [`BlockId`], as a trait object. Panics if the
+    /// block was removed; see [`Flowgraph::contains`].
     pub fn block(&self, id: BlockId) -> &dyn Block {
-        self.blocks[id.0].as_ref()
+        match self.slot(id) {
+            Some(slot) => slot.block.as_ref(),
+            None => panic!("block #{} isn't in the flowgraph", id.0),
+        }
     }
 
     /// Recovers a shared reference to the concrete block behind a
-    /// [`BlockId`], if `T` matches the type it was added with.
+    /// [`BlockId`], if `T` matches the type it was added with (and the
+    /// block wasn't removed).
     pub fn get<T: Block>(&self, id: BlockId) -> Option<&T> {
-        self.blocks[id.0].as_any().downcast_ref::<T>()
+        self.slot(id)?.block.as_any().downcast_ref::<T>()
     }
 
     /// Recovers a mutable reference to the concrete block behind a
-    /// [`BlockId`], if `T` matches the type it was added with.
+    /// [`BlockId`], if `T` matches the type it was added with (and the
+    /// block wasn't removed).
     pub fn get_mut<T: Block>(&mut self, id: BlockId) -> Option<&mut T> {
-        self.blocks[id.0].as_any_mut().downcast_mut::<T>()
+        self.slots
+            .get_mut(id.0)?
+            .as_mut()?
+            .block
+            .as_any_mut()
+            .downcast_mut::<T>()
+    }
+}
+
+/// Moves a replaced block's waiting items and messages to its
+/// replacement, port by port, where the two carry the same type.
+fn carry_over(old: &dyn Block, new: &dyn Block) {
+    for i in 0..old.num_inputs().min(new.num_inputs()) {
+        let (from, to) = (old.input(i), new.input(i));
+        if from.type_id() == to.type_id() {
+            from.move_into(to);
+        }
+    }
+    for i in 0..old.num_message_inputs().min(new.num_message_inputs()) {
+        let (from, to) = (old.message_input(i), new.message_input(i));
+        if from.type_id() == to.type_id() {
+            from.move_into(to);
+        }
     }
 }
 
 impl Drop for Flowgraph {
-    /// Drops the hooks, which may hold handles to this flowgraph.
+    /// Drops the hooks, which may hold handles to this flowgraph, and the
+    /// changes still queued (outside the registry's lock, since an edit
+    /// gives back its reserved ids when it's dropped).
     fn drop(&mut self) {
-        self.control.state().clear_subscriptions();
+        let pending = {
+            let mut state = self.control.state();
+            state.clear_subscriptions();
+            state.take_pending()
+        };
+        drop(pending);
     }
 }
 

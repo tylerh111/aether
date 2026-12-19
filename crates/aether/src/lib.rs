@@ -69,7 +69,7 @@ pub mod spec;
 pub mod variable;
 
 pub use block::{Block, BlockReport, WorkStatus};
-pub use flowgraph::{BlockId, ConnectError, Flowgraph};
+pub use flowgraph::{BlockId, ConnectError, Edit, Flowgraph};
 pub use port::{InputPort, OutputPort};
 
 /// The Rust examples in the guides under `docs/aether/`, compiled and

@@ -71,4 +71,17 @@ impl MessageOutbox {
     pub(crate) fn connect(&self, inbox: &MessageInbox) {
         self.subscribers.borrow_mut().push(inbox.queue.clone());
     }
+
+    /// Stops delivering to `inbox`. Returns whether it was connected.
+    pub(crate) fn disconnect(&self, inbox: &MessageInbox) -> bool {
+        let mut subscribers = self.subscribers.borrow_mut();
+        let Some(at) = subscribers
+            .iter()
+            .position(|s| std::ptr::addr_eq(Rc::as_ptr(s), Rc::as_ptr(&inbox.queue)))
+        else {
+            return false;
+        };
+        subscribers.remove(at);
+        true
+    }
 }

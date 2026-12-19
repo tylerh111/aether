@@ -142,7 +142,6 @@ pub(super) fn build(
         description: spec.description,
         author: spec.author,
         license: spec.license,
-        block_ids: out.flat_ids,
         variables: out.flat_variables,
     })
 }

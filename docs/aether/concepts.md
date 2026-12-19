@@ -44,7 +44,9 @@ carries one Rust type, fixed when the port is created
 - **Closing:** when a block has nothing more to produce, it closes its
   outputs. An input counts as closed once *every* output connected to it
   has closed. That is how a downstream block knows the stream has ended.
-  An input that was never connected never closes.
+  An input with nothing connected to it never closes: it waits, so a
+  flowgraph can give it a new upstream while it runs (see
+  [Changing the graph while it runs](live-control.md#changing-the-graph-while-it-runs)).
 
 ```rust
 use aether::blocks::{Add, VectorSink, VectorSource};

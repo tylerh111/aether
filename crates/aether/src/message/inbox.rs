@@ -62,6 +62,21 @@ impl MessageInbox {
         self.len() == 0
     }
 
+    /// Whether `self` and `other` are the same inbox.
+    pub(crate) fn same(&self, other: &MessageInbox) -> bool {
+        std::ptr::addr_eq(Rc::as_ptr(&self.queue), Rc::as_ptr(&other.queue))
+    }
+
+    /// Moves every waiting message to `other`, which must carry the same
+    /// message type.
+    pub(crate) fn move_into(&self, other: &MessageInbox) {
+        if self.same(other) {
+            return;
+        }
+        let mut theirs = other.queue.borrow_mut();
+        self.queue.borrow_mut().move_into(&mut *theirs);
+    }
+
     /// Pops the oldest waiting message, if any. `M` must match the type
     /// this inbox was created with, or this panics.
     pub fn try_recv<M: 'static>(&self) -> Option<M> {
