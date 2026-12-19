@@ -80,6 +80,7 @@ had a tagged release yet, so everything sits under Unreleased.
 - A `setter` block kind whose `target` is a param or a live variable; `param_setter` and `variable_setter` remain as the split-up forms. The studio checks setter targets and updates them when a block or variable is renamed.
 - Python: `Flowgraph.set` / `value` / `param` and `Handle.set` / `value` / `param`. C: `aether_flowgraph_set` / `value` / `param` and `aether_handle_set` / `value`.
 - New optional crate `aether-derive` with `#[derive(BlockParams)]`: declare a block's params on its struct fields (type from the field, docs from `///`, plus `live`, `owned`, `default`, `suggested`, `at_least`, `at_most`, `one_of`, `name`, `doc`, and `on_change`), and get its param descriptors, `read_params`, `param_value`, and checked `apply_param` generated.
+- `variable::Limits`, the limits a param or variable may put on its values, with `check` and a short text form. `ParamDescriptor::limits` returns a param's.
 
 ### Changed
 
@@ -109,3 +110,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - `cargo test -p aether-python` and `cargo test -p aether-c` build their library first. `cargo test` doesn't rebuild a cdylib for integration tests, so they could test a stale build.
 - **Breaking:** `catalog::ParamKind` is replaced by `variable::DataType`, and `ParamDescriptor::kind()` by `data_type()` (`"type"` in the catalog JSON). `ParamKind::coerce` and `validate_literal` moved to `ParamDescriptor`, which also checks limits. A `usize` param's `set_param` receives a `Value::Usize`. The list types are named `f32_list` and `i32_list` in docs and messages.
 - **Breaking:** `blocks::SetterTarget` is replaced by `control::Target`; `ParamSetter::new` takes a `Target`.
+- The control registry keeps one record per live param or live variable (its type, limits, value, and what it follows or what follows it), instead of separate tables for each.

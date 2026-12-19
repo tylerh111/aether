@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -85,12 +84,9 @@ impl Flowgraph {
             .filter_map(|p| Some((p.name(), block.param_value(p.name())?)))
             .collect();
         let id = BlockId(self.blocks.len());
-        self.control.state().register(
-            id,
-            block.name().to_string(),
-            Some(Cow::Owned(declared)),
-            live,
-        );
+        self.control
+            .state()
+            .register(id, block.name().to_string(), Some(&declared), live);
         self.push(Box::new(block))
     }
 
@@ -99,12 +95,9 @@ impl Flowgraph {
     /// params' starting values seed the registry.
     pub(crate) fn add_built(&mut self, built: Built<'static>, name: String) -> BlockId {
         let id = BlockId(self.blocks.len());
-        self.control.state().register(
-            id,
-            name,
-            Some(Cow::Borrowed(built.descriptor.params())),
-            built.live,
-        );
+        self.control
+            .state()
+            .register(id, name, Some(built.descriptor.params()), built.live);
         self.push(built.block)
     }
 

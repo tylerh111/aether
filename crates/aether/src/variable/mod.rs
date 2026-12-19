@@ -16,11 +16,13 @@
 
 mod access;
 mod data_type;
+pub(crate) mod limits;
 mod shared;
 mod value;
 
 pub use access::Access;
 pub use data_type::DataType;
+pub use limits::Limits;
 pub use shared::{AtomicBacked, SharedVar};
 pub use value::{Value, ValueType};
 

@@ -44,15 +44,14 @@
 //! assert_eq!(fg.get::<VectorSink<f32>>(dst).unwrap().data(), &[10.0, 20.0]);
 //! ```
 
-use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::catalog::ParamDescriptor;
 use crate::flowgraph::BlockId;
-use crate::variable::Value;
+use crate::variable::{DataType, Limits, Value};
 
 /// Why [`Block::set_param`](crate::Block::set_param) refused a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,82 +302,110 @@ pub(crate) struct Command {
     pub(crate) value: Value,
 }
 
-struct LiveVariable {
-    value: Value,
-    bindings: Vec<(BlockId, String)>,
+/// What the registry tracks a property by.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Key {
+    /// A param of a block.
+    Param(BlockId, String),
+    /// A live variable, by name.
+    Variable(String),
 }
 
-/// What the registry knows about one live param.
+impl Key {
+    fn param(id: BlockId, param: &str) -> Self {
+        Key::Param(id, param.to_string())
+    }
+}
+
+/// What the registry knows about one live param or live variable.
 #[derive(Default)]
-struct ParamSlot {
-    /// The value the block last accepted, if known: every live param of
-    /// a catalog block starts known; other params once they're set.
+struct Property {
+    /// The type its values are converted to, or `None` for a param of a
+    /// block that declares no params, which checks values itself.
+    data_type: Option<DataType>,
+    limits: Limits,
+    /// Whether its block sets it itself (params only).
+    owned: bool,
+    /// The current value, if known: every declared live param and every
+    /// variable starts known; other params once they're set.
     value: Option<Value>,
-    /// The live variable the param follows, if any.
+    /// The variable it follows, if any (params only).
     follows: Option<String>,
+    /// The params that follow it, in the order they were bound
+    /// (variables only).
+    followers: Vec<(BlockId, String)>,
 }
 
+impl Property {
+    /// Converts `value` to the property's type and checks its limits.
+    fn coerce(&self, value: Value) -> Result<Value, String> {
+        let Some(data_type) = self.data_type else {
+            return Ok(value);
+        };
+        let value = value.coerce(data_type)?;
+        self.limits.check(&value)?;
+        Ok(value)
+    }
+}
+
+/// The registry behind a flowgraph and its handles: every block's name,
+/// and every live param and live variable as a [`Property`].
 #[derive(Default)]
 pub(crate) struct State {
     pending: Vec<Command>,
     errors: Vec<ControlError>,
     names: HashMap<String, BlockId>,
     labels: Vec<String>,
-    /// Each block's declared params, if it declares them (catalog blocks
-    /// and blocks added with
-    /// [`Flowgraph::add_tunable`](crate::Flowgraph::add_tunable)).
-    declared: Vec<Option<Cow<'static, [ParamDescriptor]>>>,
-    variables: BTreeMap<String, LiveVariable>,
-    params: HashMap<(BlockId, String), ParamSlot>,
+    /// Whether each block declares its params (catalog blocks and blocks
+    /// added with
+    /// [`Flowgraph::add_tunable`](crate::Flowgraph::add_tunable)). Only
+    /// a declared live param can change; a block that declares nothing
+    /// checks each change itself.
+    declares: Vec<bool>,
+    properties: HashMap<Key, Property>,
 }
 
 impl State {
+    /// Registers block `id`, with its declared params, if it declares
+    /// them, and the starting value of each live one.
     pub(crate) fn register(
         &mut self,
         id: BlockId,
         name: String,
-        declared: Option<Cow<'static, [ParamDescriptor]>>,
-        live: Vec<(&'static str, Value)>,
+        declared: Option<&[ParamDescriptor]>,
+        values: Vec<(&'static str, Value)>,
     ) {
         debug_assert_eq!(id.index(), self.labels.len());
         self.names.entry(name.clone()).or_insert(id);
         self.labels.push(name);
-        self.declared.push(declared);
-        for (param, value) in live {
-            self.params.insert(
-                (id, param.to_string()),
-                ParamSlot {
-                    value: Some(value),
-                    follows: None,
+        self.declares.push(declared.is_some());
+        for p in declared.unwrap_or_default().iter().filter(|p| p.is_live()) {
+            let value = values
+                .iter()
+                .find(|(name, _)| *name == p.name())
+                .map(|(_, v)| v.clone());
+            self.properties.insert(
+                Key::param(id, p.name()),
+                Property {
+                    data_type: Some(p.data_type()),
+                    limits: p.limits(),
+                    owned: p.is_owned(),
+                    value,
+                    ..Property::default()
                 },
             );
         }
     }
 
-    /// Param `param` of block `id` as it declares it. `None` if the
-    /// block declares no params (`Some(None)` if it declares others).
-    fn declared(&self, id: BlockId, param: &str) -> Option<Option<&ParamDescriptor>> {
-        self.declared[id.index()]
-            .as_deref()
-            .map(|params| params.iter().find(|p| p.name() == param))
-    }
-
-    fn is_owned(&self, id: BlockId, param: &str) -> bool {
-        self.declared(id, param)
-            .flatten()
-            .is_some_and(|p| p.is_owned())
-    }
-
-    fn follows(&self, id: BlockId, param: &str) -> Option<&str> {
-        self.params
-            .get(&(id, param.to_string()))
-            .and_then(|slot| slot.follows.as_deref())
+    /// The live param `param` of block `id`, if the registry knows it.
+    fn param_property(&self, id: BlockId, param: &str) -> Option<&Property> {
+        self.properties.get(&Key::param(id, param))
     }
 
     /// Records the value a block accepted.
     pub(crate) fn commit(&mut self, id: BlockId, param: &str, value: Value) {
-        self.params
-            .entry((id, param.to_string()))
+        self.properties
+            .entry(Key::param(id, param))
             .or_default()
             .value = Some(value);
     }
@@ -390,10 +417,7 @@ impl State {
         param: &str,
     ) -> Result<Option<Value>, ControlError> {
         let id = self.resolve(block)?;
-        Ok(self
-            .params
-            .get(&(id, param.to_string()))
-            .and_then(|slot| slot.value.clone()))
+        Ok(self.param_property(id, param).and_then(|p| p.value.clone()))
     }
 
     /// Records a new value for a param the block sets itself.
@@ -404,23 +428,19 @@ impl State {
         value: Value,
     ) -> Result<(), ControlError> {
         let id = self.resolve(block)?;
-        let value = match self.declared(id, param) {
-            Some(declared) => {
-                let p = declared.filter(|p| p.is_owned()).ok_or_else(|| {
-                    ControlError::InvalidValue {
-                        block: self.label(id).to_string(),
-                        param: param.to_string(),
-                        message: "only a param the block owns can be published".to_string(),
-                    }
-                })?;
-                p.coerce(&value)
-                    .map_err(|message| ControlError::InvalidValue {
-                        block: self.label(id).to_string(),
-                        param: param.to_string(),
-                        message,
-                    })?
-            }
-            None => value,
+        let invalid = |message: String| ControlError::InvalidValue {
+            block: self.label(id).to_string(),
+            param: param.to_string(),
+            message,
+        };
+        let value = if self.declares[id.index()] {
+            let p = self
+                .param_property(id, param)
+                .filter(|p| p.owned)
+                .ok_or_else(|| invalid("only a param the block owns can be published".into()))?;
+            p.coerce(value).map_err(invalid)?
+        } else {
+            value
         };
         self.commit(id, param, value);
         Ok(())
@@ -442,19 +462,21 @@ impl State {
         }
     }
 
-    /// Checks a change against the block's catalog entry, if it has one,
-    /// and converts the value to the param's type. Blocks without a
-    /// catalog entry get the value as given and check it themselves.
+    /// Checks a change against the param's declaration, if its block
+    /// declares params, and converts the value to the param's type.
+    /// Blocks that declare nothing get the value as given and check it
+    /// themselves.
     fn prepare(&self, id: BlockId, param: &str, value: Value) -> Result<Value, ControlError> {
-        let Some(declared) = self.declared(id, param) else {
+        if !self.declares[id.index()] {
             return Ok(value);
-        };
-        let not_tunable = || ControlError::NotTunable {
-            block: self.label(id).to_string(),
-            param: param.to_string(),
-        };
-        let p = declared.filter(|p| p.is_live()).ok_or_else(not_tunable)?;
-        p.coerce(&value)
+        }
+        let p = self
+            .param_property(id, param)
+            .ok_or_else(|| ControlError::NotTunable {
+                block: self.label(id).to_string(),
+                param: param.to_string(),
+            })?;
+        p.coerce(value)
             .map_err(|message| ControlError::InvalidValue {
                 block: self.label(id).to_string(),
                 param: param.to_string(),
@@ -478,6 +500,35 @@ impl State {
         self.names.get(name).copied()
     }
 
+    /// Refuses a change to a param its block owns, or that follows a
+    /// variable other than `except`.
+    fn check_writable(
+        &self,
+        id: BlockId,
+        param: &str,
+        except: Option<&str>,
+    ) -> Result<(), ControlError> {
+        let Some(p) = self.param_property(id, param) else {
+            return Ok(());
+        };
+        if p.owned {
+            return Err(ControlError::Owned {
+                block: self.label(id).to_string(),
+                param: param.to_string(),
+            });
+        }
+        if let Some(variable) = p.follows.as_deref()
+            && Some(variable) != except
+        {
+            return Err(ControlError::Follows {
+                block: self.label(id).to_string(),
+                param: param.to_string(),
+                variable: variable.to_string(),
+            });
+        }
+        Ok(())
+    }
+
     /// Resolves and checks a change made directly to a param (not
     /// through a variable) without applying it. A param that follows a
     /// variable, or that the block owns, can't be set this way.
@@ -489,34 +540,36 @@ impl State {
     ) -> Result<(BlockId, Value), ControlError> {
         let id = self.resolve(block)?;
         let value = self.prepare(id, param, value)?;
-        if self.is_owned(id, param) {
-            return Err(ControlError::Owned {
-                block: self.label(id).to_string(),
-                param: param.to_string(),
-            });
-        }
-        if let Some(variable) = self.follows(id, param) {
-            return Err(ControlError::Follows {
-                block: self.label(id).to_string(),
-                param: param.to_string(),
-                variable: variable.to_string(),
-            });
-        }
+        self.check_writable(id, param, None)?;
         Ok((id, value))
     }
 
     pub(crate) fn add_variable(&mut self, name: &str, value: Value) -> Result<(), ControlError> {
-        if self.variables.contains_key(name) {
+        let key = Key::Variable(name.to_string());
+        if self.properties.contains_key(&key) {
             return Err(ControlError::DuplicateVariable(name.to_string()));
         }
-        self.variables.insert(
-            name.to_string(),
-            LiveVariable {
-                value,
-                bindings: Vec::new(),
+        self.properties.insert(
+            key,
+            Property {
+                data_type: Some(value.data_type()),
+                value: Some(value),
+                ..Property::default()
             },
         );
         Ok(())
+    }
+
+    fn variable_property(&self, name: &str) -> Result<&Property, ControlError> {
+        self.properties
+            .get(&Key::Variable(name.to_string()))
+            .ok_or_else(|| ControlError::UnknownVariable(name.to_string()))
+    }
+
+    fn variable_property_mut(&mut self, name: &str) -> &mut Property {
+        self.properties
+            .get_mut(&Key::Variable(name.to_string()))
+            .expect("checked by the caller")
     }
 
     /// Records a binding and returns the variable's current value,
@@ -528,47 +581,35 @@ impl State {
         param: &str,
     ) -> Result<(BlockId, Value), ControlError> {
         let current = self
-            .variables
-            .get(variable)
-            .ok_or_else(|| ControlError::UnknownVariable(variable.to_string()))?
+            .variable_property(variable)?
             .value
-            .clone();
+            .clone()
+            .expect("a variable's value is always known");
         let id = self.resolve(block)?;
         let value = self.prepare(id, param, current)?;
-        if self.is_owned(id, param) {
-            return Err(ControlError::Owned {
-                block: self.label(id).to_string(),
-                param: param.to_string(),
-            });
+        self.check_writable(id, param, Some(variable))?;
+        let var = self.variable_property_mut(variable);
+        if !var.followers.iter().any(|(b, p)| *b == id && p == param) {
+            var.followers.push((id, param.to_string()));
         }
-        if let Some(other) = self.follows(id, param)
-            && other != variable
-        {
-            return Err(ControlError::Follows {
-                block: self.label(id).to_string(),
-                param: param.to_string(),
-                variable: other.to_string(),
-            });
-        }
-        let var = self.variables.get_mut(variable).expect("checked above");
-        if !var.bindings.iter().any(|(b, p)| *b == id && p == param) {
-            var.bindings.push((id, param.to_string()));
-        }
-        self.params
-            .entry((id, param.to_string()))
+        self.properties
+            .entry(Key::param(id, param))
             .or_default()
             .follows = Some(variable.to_string());
         Ok((id, value))
     }
 
     pub(crate) fn unbind(&mut self, variable: &str, id: BlockId, param: &str) {
-        if let Some(var) = self.variables.get_mut(variable) {
-            var.bindings.retain(|(b, p)| !(*b == id && p == param));
-        }
-        if let Some(slot) = self.params.get_mut(&(id, param.to_string()))
-            && slot.follows.as_deref() == Some(variable)
+        if let Some(var) = self
+            .properties
+            .get_mut(&Key::Variable(variable.to_string()))
         {
-            slot.follows = None;
+            var.followers.retain(|(b, p)| !(*b == id && p == param));
+        }
+        if let Some(p) = self.properties.get_mut(&Key::param(id, param))
+            && p.follows.as_deref() == Some(variable)
+        {
+            p.follows = None;
         }
     }
 
@@ -579,19 +620,15 @@ impl State {
         name: &str,
         value: Value,
     ) -> Result<Vec<Command>, ControlError> {
-        let var = self
-            .variables
-            .get(name)
-            .ok_or_else(|| ControlError::UnknownVariable(name.to_string()))?;
-        let value =
-            value
-                .coerce(var.value.data_type())
-                .map_err(|message| ControlError::VariableType {
-                    variable: name.to_string(),
-                    message,
-                })?;
-        let mut commands = Vec::with_capacity(var.bindings.len());
-        for (id, param) in &var.bindings {
+        let var = self.variable_property(name)?;
+        let value = var
+            .coerce(value)
+            .map_err(|message| ControlError::VariableType {
+                variable: name.to_string(),
+                message,
+            })?;
+        let mut commands = Vec::with_capacity(var.followers.len());
+        for (id, param) in &var.followers {
             let converted = self.prepare(*id, param, value.clone())?;
             commands.push(Command {
                 block: *id,
@@ -599,19 +636,25 @@ impl State {
                 value: converted,
             });
         }
-        self.variables.get_mut(name).expect("checked above").value = value;
+        self.variable_property_mut(name).value = Some(value);
         Ok(commands)
     }
 
     pub(crate) fn variable(&self, name: &str) -> Option<Value> {
-        self.variables.get(name).map(|v| v.value.clone())
+        self.variable_property(name).ok()?.value.clone()
     }
 
     pub(crate) fn variables(&self) -> Vec<(String, Value)> {
-        self.variables
+        let mut variables: Vec<_> = self
+            .properties
             .iter()
-            .map(|(k, v)| (k.clone(), v.value.clone()))
-            .collect()
+            .filter_map(|(key, p)| match key {
+                Key::Variable(name) => Some((name.clone(), p.value.clone()?)),
+                Key::Param(..) => None,
+            })
+            .collect();
+        variables.sort_by(|a, b| a.0.cmp(&b.0));
+        variables
     }
 }
 

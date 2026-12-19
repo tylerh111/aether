@@ -33,7 +33,7 @@ use serde::Serialize;
 use crate::Block;
 use crate::control::ParamError;
 use crate::spec::{LoadError, Params};
-use crate::variable::{DataType, Value};
+use crate::variable::{DataType, Limits, Value, limits};
 
 pub use context::BuildContext;
 pub(crate) use context::Control;
@@ -216,46 +216,22 @@ impl ParamDescriptor {
     /// The constraints as short text, such as `≥ 1` or `one of: a, b`,
     /// or empty if there are none.
     pub fn constraint_text(&self) -> String {
-        let mut parts = Vec::new();
-        match (self.min, self.max) {
-            (Some(lo), Some(hi)) => parts.push(format!("{lo} to {hi}")),
-            (Some(lo), None) => parts.push(format!("≥ {lo}")),
-            (None, Some(hi)) => parts.push(format!("≤ {hi}")),
-            (None, None) => {}
+        limits::text(self.min, self.max, self.choices)
+    }
+
+    /// The constraints as [`Limits`].
+    pub fn limits(&self) -> Limits {
+        Limits {
+            min: self.min,
+            max: self.max,
+            choices: self.choices.iter().map(|c| c.to_string()).collect(),
         }
-        if !self.choices.is_empty() {
-            parts.push(format!("one of: {}", self.choices.join(", ")));
-        }
-        parts.join("; ")
     }
 
     /// Checks `value`, already of this param's type, against the
     /// constraints.
     pub fn check(&self, value: &Value) -> Result<(), String> {
-        let in_range = |x: f64| -> Result<(), String> {
-            if let Some(lo) = self.min
-                && x < lo
-            {
-                return Err(format!("{x} is less than the minimum, {lo}"));
-            }
-            if let Some(hi) = self.max
-                && x > hi
-            {
-                return Err(format!("{x} is more than the maximum, {hi}"));
-            }
-            Ok(())
-        };
-        match value {
-            Value::I32(v) => in_range(f64::from(*v)),
-            Value::F32(v) => in_range(f64::from(*v)),
-            Value::Usize(v) => in_range(*v as f64),
-            Value::F32List(items) => items.iter().try_for_each(|v| in_range(f64::from(*v))),
-            Value::I32List(items) => items.iter().try_for_each(|v| in_range(f64::from(*v))),
-            Value::String(s) if !self.choices.is_empty() && !self.choices.contains(&s.as_str()) => {
-                Err(format!("'{s}' is not one of: {}", self.choices.join(", ")))
-            }
-            Value::Bool(_) | Value::String(_) => Ok(()),
-        }
+        limits::check(self.min, self.max, self.choices, value)
     }
 
     /// Converts `value` to this param's type (see [`Value::coerce`]) and
