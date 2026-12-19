@@ -21,17 +21,16 @@ const POLL_TIMEOUT: Duration = Duration::from_millis(20);
 /// crosses the thread boundary is each produced item, over a plain
 /// [`std::sync::mpsc`] channel. [`Block::work`] (always called on the
 /// main thread, like every other block) drains whatever has arrived —
-/// waiting briefly for the first item if none is ready yet, see
-/// [`POLL_TIMEOUT`] — and pushes it into the ordinary (single-threaded)
-/// [`OutputPort`] — nothing about the rest of the port/scheduler
+/// waiting up to 20 ms for the first item if none is ready yet — and
+/// pushes it into the ordinary (single-threaded) [`OutputPort`] — nothing about the rest of the port/scheduler
 /// architecture needs to know a thread is involved. The generator
 /// returning `None`, or being dropped/panicking, closes the output.
 ///
 /// Known limitation: [`crate::Flowgraph::run`]'s scheduler stops once a
 /// full round makes no progress anywhere. If this source is the only
 /// thing still active in the graph and it produces slower than
-/// [`POLL_TIMEOUT`], the graph can stop before the generator is done —
-/// the same way an unconnected input silently prevents a normal block
+/// that 20 ms poll window, the graph can stop before the generator is
+/// done — the same way an unconnected input silently prevents a normal block
 /// from ever finishing, this is a case the cooperative scheduler doesn't
 /// fully solve. In practice this only bites a *lone*, slower-than-20ms
 /// producer with nothing else in the graph doing any work; anything

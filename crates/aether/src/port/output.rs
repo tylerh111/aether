@@ -12,9 +12,8 @@ type SubscriberQueue = Rc<RefCell<dyn AnyQueue>>;
 /// it to every currently-connected [`InputPort`].
 ///
 /// Created once, at block construction, with [`OutputPort::new`].
-/// [`crate::Flowgraph::connect`] fans it out to additional inputs by
-/// calling [`OutputPort::connect`]. An output with no connections
-/// silently discards whatever is pushed to it.
+/// [`crate::Flowgraph::connect`] fans it out to additional inputs. An
+/// output with no connections silently discards whatever is pushed to it.
 #[derive(Clone)]
 pub struct OutputPort {
     subscribers: Rc<RefCell<Vec<SubscriberQueue>>>,

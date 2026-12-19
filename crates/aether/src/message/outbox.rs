@@ -12,8 +12,8 @@ type SubscriberQueue = Rc<RefCell<dyn AnyQueue>>;
 ///
 /// Created once, at block construction, with [`MessageOutbox::new`].
 /// [`crate::Flowgraph::connect_message`] fans it out to additional
-/// inboxes by calling [`MessageOutbox::connect`]. An outbox with no
-/// connections silently discards whatever is sent to it. Deliberately
+/// inboxes. An outbox with no connections silently discards whatever is
+/// sent to it. Deliberately
 /// separate from [`crate::port::OutputPort`]: messages are a distinct
 /// channel from the data flow (see the [`crate::message`] module docs).
 #[derive(Clone)]
