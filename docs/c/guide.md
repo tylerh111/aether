@@ -1,0 +1,223 @@
+# C guide
+
+The `aether-c` crate builds `libaether_c`, a C library over the core.
+Its API is declared in [`crates/aether-c/include/aether.h`](../../crates/aether-c/include/aether.h).
+With it you can:
+
+- build pipelines from every built-in block, by catalog kind name;
+- implement blocks in C and connect them to Rust blocks;
+- load spec files, extend them, and run them.
+
+The header works from C99 and C++.
+The complete, runnable program used on this page is [`crates/aether-c/examples/pipeline.c`](../../crates/aether-c/examples/pipeline.c), and the tests compile and run it.
+
+## Building and linking
+
+```sh
+cargo build -p aether-c --release
+# target/release/libaether_c.so (libaether_c.dylib on macOS, aether_c.dll on Windows) and libaether_c.a
+```
+
+Link against the shared library:
+
+```sh
+cc app.c -Icrates/aether-c/include -Ltarget/release -laether_c \
+   -Wl,-rpath,"$PWD/target/release" -o app
+```
+
+To link the static library instead, add the system libraries Rust needs.
+On Linux, that's `-lpthread -ldl -lm`.
+
+## Conventions
+
+- Functions that return `int` return `0` on success and `-1` on error.
+  The pop and recv functions are the exception: they return `1` (got an item), `0` (empty), or `-1`.
+- Functions that return a pointer return `NULL` on error.
+- After an error, `aether_last_error()` describes it.
+  The message is per-thread and stays valid until the next failing call on that thread.
+- Strings are NUL-terminated UTF-8.
+- Free strings and buffers the library allocates with `aether_string_free` and `aether_bytes_free`, and reports with `aether_report_free`.
+- A flowgraph belongs to one thread at a time.
+  Separate flowgraphs can run on separate threads.
+- No Rust panic ever unwinds into C: an internal failure becomes an error return.
+
+A small helper keeps error handling short:
+
+```c
+static void check(int status) {
+    if (status != 0) {
+        fprintf(stderr, "aether: %s\n", aether_last_error());
+        exit(1);
+    }
+}
+```
+
+## Building a pipeline from built-in blocks
+
+`aether_flowgraph_add(fg, kind, name, params_json, message_buffer)` adds a catalog kind.
+Params are a JSON object, in the same format a spec file uses, so values can be numbers, strings, booleans, or arrays.
+The [Block reference](../aether/blocks.md) lists every kind and its params.
+
+```c
+AetherFlowgraph *fg = aether_flowgraph_new();
+check(aether_flowgraph_add(fg, "signal_source", "tone",
+      "{\"frequency_hz\": 5, \"sample_rate_hz\": 100, \"amplitude\": 1, \"num_samples\": 20}", 0));
+check(aether_flowgraph_add(fg, "scale", "gain", "{\"gain\": 0.5}", 0));
+check(aether_flowgraph_add(fg, "vector_sink_f32", "capture", NULL, 0));
+
+check(aether_flowgraph_connect(fg, "tone", 0, "gain", 0));
+check(aether_flowgraph_connect(fg, "gain", 0, "capture", 0));
+check(aether_flowgraph_run(fg));
+
+AetherReport *report = aether_flowgraph_report(fg, "capture");
+size_t n;
+const double *values = aether_report_series(report, &n);
+printf("%s, last %.3f\n", aether_report_summary(report), values[n - 1]);
+aether_report_free(report);
+aether_flowgraph_free(fg);
+```
+
+`aether_catalog_json()` returns the whole catalog as JSON, so a C program can discover kinds at runtime.
+There is no per-block code in the bindings: a block kind added to the Rust catalog is available from C as soon as the library is rebuilt.
+
+## Writing blocks in C
+
+Describe a block with an `AetherBlockDef`:
+
+- its port types;
+- a `user_data` pointer for your state;
+- callbacks: `work` is required, and `handle_messages`, `report`, and `destroy` are optional.
+
+The library copies the definition, so it can live on the stack.
+
+```c
+typedef struct {
+    float limit;
+    int clipped;
+} Clip;
+
+static AetherWorkStatus clip_work(void *user, AetherPorts *ports) {
+    Clip *clip = user;
+    float x;
+    int did_work = 0;
+    while (aether_ports_pop_f32(ports, 0, &x) == 1) {
+        float y = x > clip->limit ? clip->limit : x < -clip->limit ? -clip->limit : x;
+        if (y != x) clip->clipped++;
+        aether_ports_push_f32(ports, 0, y);
+        did_work = 1;
+    }
+    if (aether_ports_inputs_done(ports)) {
+        aether_ports_close_all(ports);
+        return AETHER_WORK_DONE;
+    }
+    return did_work ? AETHER_WORK_OK : AETHER_WORK_IDLE;
+}
+
+static int clip_report(void *user, AetherReport *report) {
+    char summary[64];
+    snprintf(summary, sizeof summary, "%d clipped", ((Clip *)user)->clipped);
+    aether_report_set_summary(report, summary);
+    return 1; /* 1: filled in, 0: nothing to report */
+}
+
+/* ... */
+Clip clip = {.limit = 0.5f, .clipped = 0};
+AetherType f32[] = {AETHER_F32};
+AetherBlockDef def = {
+    .name = "clip",
+    .inputs = f32, .num_inputs = 1,
+    .outputs = f32, .num_outputs = 1,
+    .user_data = &clip,
+    .work = clip_work,
+    .report = clip_report,
+};
+check(aether_flowgraph_add_block(fg, &def));
+```
+
+`work` follows the same rules as in Rust (see [Core concepts](../aether/concepts.md#the-scheduler)):
+
+- Do a bounded amount of work, and never block waiting for input.
+- Return `AETHER_WORK_OK` if anything happened and `AETHER_WORK_IDLE` if not.
+- Return `AETHER_WORK_DONE` once finished, after closing the outputs.
+
+### Item types
+
+| `AetherType` | C type in pop/push | Rust type |
+|--------------|--------------------|-----------|
+| `AETHER_F32` | `float` | `f32` |
+| `AETHER_I32` | `int32_t` | `i32` |
+| `AETHER_F64` | `double` | `f64` |
+| `AETHER_BOOL` | `bool` | `bool` |
+| `AETHER_STRING` | `char *` (popped strings are yours to free) | `String` |
+| `AETHER_BYTES` | `uint8_t *` plus a length (popped buffers are yours to free) | `Vec<u8>` |
+
+These are the Rust types the built-in blocks use, so a C `AETHER_F32` port connects directly to a Rust `f32` port.
+Calling the wrong typed function for a port, such as `pop_i32` on an `f32` input, returns `-1`.
+So does using a port index that doesn't exist.
+
+### Port functions
+
+| Functions | Does |
+|-----------|------|
+| `aether_ports_pop_<type>`, `aether_ports_push_<type>` | Data items. |
+| `aether_ports_recv_<type>`, `aether_ports_send_<type>` | Messages. |
+| `aether_ports_input_len`, `aether_ports_is_closed`, `aether_ports_inputs_done` | Inspect inputs. |
+| `aether_ports_close`, `aether_ports_close_all` | Close outputs. |
+| `aether_ports_num_inputs` (and `_outputs`, `_message_inputs`, `_message_outputs`) | Port counts. |
+| `aether_ports_set_error` | Describe a failure before returning `AETHER_WORK_ERROR`. |
+
+`<type>` is `f32`, `i32`, `f64`, `bool`, `string`, or `bytes`.
+
+### Messages
+
+Declare `message_inputs` and `message_outputs` in the definition.
+Read inboxes in `handle_messages`, which is called once per scheduler round.
+Without a `handle_messages` callback, incoming messages are discarded.
+Set `message_buffer` to cap each inbox; once it's full, the oldest message is dropped.
+
+```c
+static int alerts_handle(void *user, AetherPorts *ports) {
+    int *count = user;
+    char *message;
+    while (aether_ports_recv_string(ports, 0, &message) == 1) {
+        (*count)++;
+        aether_string_free(message);
+    }
+    return 0; /* -1 fails the block */
+}
+```
+
+### Failing and cleaning up
+
+To fail a block, call `aether_ports_set_error(ports, "why")` and return `AETHER_WORK_ERROR`, or `-1` from `handle_messages`.
+The block stops and its outputs close, so downstream blocks still finish.
+Then `aether_flowgraph_run` returns `-1`, with an error such as `block 'clip' failed in work: why`.
+
+`destroy(user_data)` is called once, when the flowgraph is freed.
+If `aether_flowgraph_add_block` itself fails, `destroy` isn't called, and `user_data` is still yours.
+
+## Spec files
+
+`aether_flowgraph_from_spec_file(path)` and `aether_flowgraph_from_spec(text, "json" | "toml" | "xml")` build a flowgraph from a [spec file](../aether/spec-format.md).
+The result is an ordinary flowgraph, so you can add C blocks and connect them to the spec's blocks by their dotted names before running.
+
+```c
+AetherFlowgraph *fg = aether_flowgraph_from_spec_file("pipeline.json");
+if (!fg) {
+    fprintf(stderr, "%s\n", aether_last_error());
+    return 1;
+}
+for (size_t i = 0; i < aether_flowgraph_num_blocks(fg); i++)
+    printf("%s\n", aether_flowgraph_block_name(fg, i));
+```
+
+## Testing
+
+`cargo test -p aether-c` checks the bindings in three ways:
+
+- It compiles and runs [`tests/c/test_api.c`](../../crates/aether-c/tests/c/test_api.c), which calls every function in the header, and the example program.
+- It checks that the header compiles as C++.
+- It checks that `aether.h` declares exactly the functions the library exports.
+  This keeps the header and the library from drifting apart.
+
+The compilers are `$CC` and `$CXX`, falling back to `cc` and `c++`.

@@ -364,6 +364,30 @@ class Specs(unittest.TestCase):
             self.assertEqual(path.read_text().split(), ["value", "1.5", "2.5"])
 
 
+class GuideExamples(unittest.TestCase):
+    """Every ```python block in docs/python/guide.md and the README runs."""
+
+    def test_guide_examples_run(self):
+        import contextlib
+        import io
+        import os
+
+        root = Path(__file__).resolve().parents[4]
+        blocks = []
+        for doc in (root / "docs" / "python" / "guide.md", root / "README.md"):
+            text = doc.read_text()
+            blocks += [b.split("```", 1)[0] for b in text.split("```python\n")[1:]]
+        self.assertGreater(len(blocks), 6)
+        cwd = os.getcwd()
+        os.chdir(root)
+        try:
+            for i, code in enumerate(blocks, 1):
+                with self.subTest(block=i), contextlib.redirect_stdout(io.StringIO()):
+                    exec(compile(code, f"docs block {i}", "exec"), {})
+        finally:
+            os.chdir(cwd)
+
+
 class Stubs(unittest.TestCase):
     def test_stub_names_exist(self):
         import ast

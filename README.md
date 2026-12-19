@@ -14,6 +14,7 @@ A blocking producer can run on its own thread without stalling the scheduler.
 
 Every block kind a spec can use is described by the **block catalog** (`aether::catalog`): its params, port types, and docs.
 An optional studio for building and running pipelines, **`aether-studio`**, is built entirely from the catalog, so new blocks show up in it automatically.
+The same goes for the optional **Python** and **C** bindings, which can also implement blocks in those languages.
 
 ![aether-studio showing a pipeline after a run](docs/studio.png)
 
@@ -21,7 +22,7 @@ An optional studio for building and running pipelines, **`aether-studio`**, is b
 > The API and spec format may still change in breaking ways.
 > See [CHANGES.md](CHANGES.md).
 
-**Documentation:** [docs/](docs/README.md) has guides to the [core concepts](docs/aether/concepts.md), [spec files](docs/aether/spec-format.md), [blocks](docs/aether/blocks.md), [writing blocks](docs/aether/custom-blocks.md), [file formats](docs/aether/file-formats.md), and the [studio](docs/studio/user-guide.md).
+**Documentation:** [docs/](docs/README.md) has guides to the [core concepts](docs/aether/concepts.md), [spec files](docs/aether/spec-format.md), [blocks](docs/aether/blocks.md), [writing blocks](docs/aether/custom-blocks.md), [file formats](docs/aether/file-formats.md), the [studio](docs/studio/user-guide.md), and the [Python](docs/python/guide.md) and [C](docs/c/guide.md) bindings.
 
 ## Features
 
@@ -56,6 +57,9 @@ An optional studio for building and running pipelines, **`aether-studio`**, is b
 | Catalog | `aether::catalog` | One `BlockDescriptor` per block kind (params with kinds, defaults, and docs; typed data and message ports; summary). The loader builds through it, and `catalog::to_json()` exports it. |
 | Catalog | Reports | `Block::report` lets a block describe its state after a run (summary plus a plottable series). `LoadedFlowgraph::reports()` collects them. |
 | Studio | `aether-studio` | Optional node editor: catalog-driven palette, typed connections, generated param editors, scopes, variables, undo/redo, static checks, and Run with results drawn on the nodes. |
+| Bindings | `aether-python` | Optional Python package `aether`: build pipelines from catalog kinds, write blocks in Python with typed ports, load and extend specs. Ships `.pyi` stubs. |
+| Bindings | `aether-c` | Optional C library with `aether.h`: build pipelines from catalog kinds, write blocks in C, load and extend specs. Shared and static builds. |
+| Bindings | `aether::dynamic` | Runtime-typed ports (`f32`, `i32`, `f64`, `bool`, `string`, `bytes`) that let blocks in other languages connect to built-in blocks. |
 | Variables | `SharedVar<T>` | A live, thread-shareable value, mutex-backed (`Access::Safe`) or lock-free atomic (`Access::Unsafe`). |
 
 ### Spec block kinds
@@ -82,6 +86,7 @@ That one entry is all it takes:
 - **Spec files** can use the new kind, with params checked and `$variables` resolved.
 - **`aether-studio`** lists it in the palette, draws its ports, generates its param editor, and checks it.
   There is no GUI code to change.
+- **The Python and C bindings** can create it by name, with the same param checks.
 - **`crates/aether/tests/catalog.rs`** builds it and fails if the declared ports or params don't match what the block actually does.
 
 Override `Block::report` too if the studio should show something after a run.
@@ -174,6 +179,38 @@ cargo run -p aether-studio -- --catalog                   # print the block cata
 
 See the [studio user guide](docs/studio/user-guide.md) for details.
 
+## Bindings
+
+The Python and C bindings are optional add-on crates.
+Both create built-in blocks by catalog kind name, so they need no changes when blocks are added, and both can implement new blocks.
+
+```python
+import aether
+
+fg = aether.Flowgraph()
+fg.add("vector_source_f32", "src", items_f32=[1, 2, 3])
+fg.add("scale", "gain", gain=0.5)
+out = aether.Collect("out", "f32")  # a block written in Python
+fg.add(out)
+fg.connect("src", "gain")
+fg.connect("gain", out)
+fg.run()
+assert out.items == [0.5, 1.0, 1.5]
+```
+
+```c
+AetherFlowgraph *fg = aether_flowgraph_new();
+aether_flowgraph_add(fg, "vector_source_f32", "src", "{\"items_f32\": [1, 2, 3]}", 0);
+aether_flowgraph_add(fg, "scale", "gain", "{\"gain\": 0.5}", 0);
+aether_flowgraph_add(fg, "vector_sink_f32", "out", NULL, 0);
+aether_flowgraph_connect(fg, "src", 0, "gain", 0);
+aether_flowgraph_connect(fg, "gain", 0, "out", 0);
+aether_flowgraph_run(fg);
+aether_flowgraph_free(fg);
+```
+
+See the [Python guide](docs/python/guide.md) and the [C guide](docs/c/guide.md).
+
 ## Examples
 
 ```sh
@@ -202,6 +239,8 @@ Cargo.toml              # virtual workspace: members = crates/*, default = crate
 crates/
   aether/               # the core library (required): src/, tests/, examples/
   aether-studio/        # optional add-on: visual studio for building and running pipelines
+  aether-python/        # optional add-on: Python bindings (the `aether` package)
+  aether-c/             # optional add-on: C bindings (libaether_c and aether.h)
 docs/                   # guides for both crates, and the README screenshot
 ```
 
@@ -217,6 +256,8 @@ A new add-on is a new folder in `crates/`, and the `crates/*` glob picks it up.
 cargo test                       # core: unit, integration, and doc tests
 cargo test -p aether-studio      # editor model and simulated-mouse canvas tests
 cargo test -p aether-studio --test screenshots -- --ignored   # render PNGs (needs a GPU)
+cargo test -p aether-python      # build the extension and run the Python tests (needs Python 3.10+ headers)
+cargo test -p aether-c           # compile and run the C tests (needs a C compiler)
 AETHER_BLESS=1 cargo test --test docs   # regenerate docs/aether/blocks.md after changing the catalog
 cargo fmt --all --check
 cargo clippy --workspace --all-targets
@@ -236,7 +277,7 @@ Every change is recorded in [CHANGES.md](CHANGES.md).
 - **Extensibility:** let applications and third-party plugins register their own block kinds, and define hierarchical blocks in code as well as in specs.
 - **A complete spec language:** generic block kinds, message wiring across scopes, live shared variables, and a published JSON Schema.
 - **A better studio:** live views of a running flowgraph, introspection and debugging, a web build, and everyday editing conveniences.
-- **More ways to use Aether:** a command-line runner, Python and C bindings, WebAssembly and embedded targets, and distributed flowgraphs.
+- **More ways to use Aether:** a command-line runner, bindings for more languages, WebAssembly and embedded targets, and distributed flowgraphs.
 - **A stable release:** publish to crates.io with semver guarantees.
 
 ## License

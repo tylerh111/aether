@@ -19,6 +19,13 @@ The API reference is generated with `cargo doc --open`.
 | [User guide](studio/user-guide.md) | Launching, building, editing, scopes, checking, running, files, and shortcuts. |
 | [Architecture](studio/architecture.md) | How the studio is built from the catalog, its modules, and its tests. For contributors. |
 
+## Language bindings (optional add-ons)
+
+| Guide | Covers |
+|-------|--------|
+| [Python](python/guide.md) | `aether-python`: building pipelines from built-in blocks, writing blocks in Python, messages, specs, and typing. |
+| [C](c/guide.md) | `aether-c`: linking, building pipelines, writing blocks in C, messages, specs, and error handling. |
+
 ## Keeping these docs correct
 
 `crates/aether/tests/docs.rs` checks these docs as part of `cargo test`:
@@ -29,5 +36,6 @@ The API reference is generated with `cargo doc --open`.
   `version`) here and in the root README must parse, build, and run.
 
 The Rust examples in `aether/` are compiled and run as doctests by
-`cargo test --doc`. Mark a Rust block `rust,ignore` only if it can't run
+`cargo test --doc`, and the Python examples in `python/guide.md` are run
+by `cargo test -p aether-python`. Mark a Rust block `rust,ignore` only if it can't run
 on its own, like the `builtin.rs` excerpt in Writing blocks.
