@@ -1,0 +1,20 @@
+[package]
+name = "aether-derive"
+description = "#[derive(BlockParams)] for Aether blocks: declare params on struct fields"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "README.md"
+
+# An optional add-on: the core never depends on it. The code it generates
+# refers to `::aether`, so a crate using it depends on both.
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.106"
+quote = "1.0.46"
+syn = { version = "2.0.119", features = ["full"] }
+
+[dev-dependencies]
+aether.workspace = true

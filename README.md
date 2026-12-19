@@ -63,6 +63,7 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 | Studio | `aether-studio` | Optional node editor: catalog-driven palette, typed connections, generated param editors, scopes, variables, undo/redo, static checks (including load-time conditions and live variables), and Run and Stop with results drawn on the nodes. |
 | Bindings | `aether-python` | Optional Python package `aether`: build pipelines from catalog kinds, write blocks in Python with typed ports, load and extend specs with variable values, and change a running flowgraph through a `Handle`. The GIL is released while it runs. Ships `.pyi` stubs. |
 | Bindings | `aether-c` | Optional C library with `aether.h`: build pipelines from catalog kinds, write blocks in C, load and extend specs with variable values, and change a running flowgraph through an `AetherHandle`. Shared and static builds. |
+| Blocks | `aether-derive` | Optional `#[derive(BlockParams)]`: declare a block's params on its struct fields (type, docs, default, limits, live or owned), and get its catalog descriptors, param reading, and checked live changes generated. |
 | Bindings | `aether::dynamic` | Runtime-typed ports (`f32`, `i32`, `f64`, `bool`, `string`, `bytes`) that let blocks in other languages connect to built-in blocks. |
 | Variables | `SharedVar<T>` | A live, thread-shareable value, mutex-backed (`Access::Safe`) or lock-free atomic (`Access::Unsafe`). |
 
@@ -246,11 +247,12 @@ crates/
   aether-studio/        # optional add-on: visual studio for building and running pipelines
   aether-python/        # optional add-on: Python bindings (the `aether` package)
   aether-c/             # optional add-on: C bindings (libaether_c and aether.h)
+  aether-derive/        # optional add-on: #[derive(BlockParams)] for writing blocks
 docs/                   # guides for both crates, and the README screenshot
 ```
 
 `aether` is the base and the only required crate.
-Every other crate in `crates/` is an optional first-party add-on: it depends on `aether`, and `aether` never depends on it.
+Every other crate in `crates/` is an optional first-party add-on: it depends on `aether` (or, for `aether-derive`, generates code that does), and `aether` never depends on it.
 `default-members` is just the core, so `cargo build` / `cargo test` at the root never compile an add-on.
 Build one with `-p <name>`, or everything with `--workspace`.
 A new add-on is a new folder in `crates/`, and the `crates/*` glob picks it up.

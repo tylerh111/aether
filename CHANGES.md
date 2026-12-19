@@ -79,6 +79,7 @@ had a tagged release yet, so everything sits under Unreleased.
 - Targets: `control::Target` names a param (`"block:param"`, `"stage.amp:gain"`) or a live variable (`"volume"`). `set(target, value)` and `value(target)` on `Flowgraph`, `Handle`, and `LoadedFlowgraph` take either.
 - A `setter` block kind whose `target` is a param or a live variable; `param_setter` and `variable_setter` remain as the split-up forms. The studio checks setter targets and updates them when a block or variable is renamed.
 - Python: `Flowgraph.set` / `value` / `param` and `Handle.set` / `value` / `param`. C: `aether_flowgraph_set` / `value` / `param` and `aether_handle_set` / `value`.
+- New optional crate `aether-derive` with `#[derive(BlockParams)]`: declare a block's params on its struct fields (type from the field, docs from `///`, plus `live`, `owned`, `default`, `suggested`, `at_least`, `at_most`, `one_of`, `name`, `doc`, and `on_change`), and get its param descriptors, `read_params`, `param_value`, and checked `apply_param` generated.
 
 ### Changed
 

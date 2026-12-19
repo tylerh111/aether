@@ -199,6 +199,11 @@ That is the whole change. The block can now be used in spec files:
 | `.opens_resources()` | Building opens a file or socket, so tools won't build it just to inspect it. |
 | `.build_with(fn)` | The constructor. It receives a `BuildContext` and returns `Result<Box<dyn Block>, LoadError>`. |
 
+To declare params on the block's struct fields instead of writing
+descriptors by hand, use `#[derive(BlockParams)]` from the optional
+`aether-derive` crate and `.with_params(MyBlock::param_descriptors())`;
+see [Deriving params](live-control.md#deriving-params).
+
 The type is an `aether::variable::DataType`, the same type variables
 have: `I32`, `F32`, `Usize`, `Bool`, `String`, `Path` (a string the
 studio offers a file picker for), `F32List`, or `I32List`.

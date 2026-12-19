@@ -353,6 +353,74 @@ In the block's catalog entry, mark the param with `.live()`:
 The catalog tests check that every live param is accepted by the built
 block, and that every other param is refused.
 
+### Deriving params
+
+The optional `aether-derive` crate writes all of this from the struct.
+Mark each param field with `#[param(...)]`; its type comes from the
+field's Rust type (`f32`, `i32`, `usize`, `bool`, `String`, `PathBuf`,
+`Vec<f32>`, or `Vec<i32>`) and its docs from the field's `///` comments:
+
+```rust,ignore
+use aether::catalog::BlockParams;
+use aether_derive::BlockParams;
+
+#[derive(BlockParams)]
+struct Clip {
+    name: String,
+    /// The largest magnitude passed through.
+    #[param(live, default = "1.0", at_least = 0.0, on_change = limit_changed)]
+    limit: f32,
+    /// How many samples it has clipped.
+    #[param(owned, default = "0")]
+    clipped: usize,
+    input: InputPort,
+    output: OutputPort,
+}
+
+impl Block for Clip {
+    // ...
+    fn set_param(&mut self, name: &str, value: &Value) -> Result<(), ParamError> {
+        self.apply_param(name, value)
+    }
+}
+```
+
+| Attribute | Means |
+|-----------|-------|
+| `live` | The param can change while the block runs. |
+| `owned` | The block changes it itself: readable, but not settable from outside (implies `live`). |
+| `default = "text"` | The param is optional, with this default. Without it, the param is required. |
+| `suggested = "text"` | For a required param, the value a front end pre-fills. Defaults to a zero value of the type. |
+| `at_least = n`, `at_most = n` | Limits on a number, or on every number in a list. |
+| `one_of = ["a", "b"]` | The allowed strings. |
+| `name = "text"` | The param's name, if not the field's. |
+| `doc = "text"` | The param's docs, if not the field's `///` comments. |
+| `on_change = method` | Calls `self.method()` after a live change is applied. |
+
+The derive implements `BlockParams`: `param_descriptors()` lists the
+params, `read_params(ctx)` sets every field from a `BuildContext`,
+`param_value(name)` reads one, and `apply_param(name, value)` applies a
+live change, converted to the field's type and checked against its
+limits.
+So a catalog entry is:
+
+```rust,ignore
+BlockDescriptor::new("clip", Transform, "Limits every sample to [-limit, limit].")
+    .with_params(Clip::param_descriptors())
+    .input::<f32>()
+    .output::<f32>()
+    .build_with(|ctx| {
+        let mut clip = Clip::new(ctx.name());
+        clip.read_params(ctx)?;
+        Ok(Box::new(clip))
+    })
+```
+
+Outside the catalog, `fg.add_tunable(Clip::new("clip"))` adds it with
+the same checks.
+The built-in blocks don't use the derive, because the core crate
+doesn't depend on any add-on.
+
 ### Declaring params without a catalog entry
 
 A block that implements `aether::catalog::BlockParams` declares its
