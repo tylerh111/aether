@@ -87,6 +87,16 @@ impl LoadedFlowgraph {
         self.flowgraph.set_param(block, param, value)
     }
 
+    /// The value live param `param` of `block` last took; see
+    /// [`crate::Flowgraph::param`].
+    pub fn param(
+        &self,
+        block: impl Into<BlockRef>,
+        param: &str,
+    ) -> Result<Option<Value>, ControlError> {
+        self.flowgraph.param(block, param)
+    }
+
     /// Sets a live variable, and every param that follows it, now; see
     /// [`crate::Flowgraph::set_variable`].
     pub fn set_variable(&mut self, id: &str, value: impl Into<Value>) -> Result<(), ControlError> {

@@ -1,8 +1,9 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
 use crate::block::{Block, WorkStatus};
-use crate::catalog::{self, BlockDescriptor, Control};
+use crate::catalog::{self, BlockParams, Built, Control};
 use crate::control::{BlockRef, ControlError, Handle, ParamError, Shared};
 use crate::spec::{LoadError, Params};
 use crate::variable::Value;
@@ -65,19 +66,50 @@ impl Flowgraph {
     /// [`Flowgraph::find`]) unless an earlier block already took it.
     pub fn add_boxed(&mut self, block: Box<dyn Block>) -> BlockId {
         let name = block.name().to_string();
-        self.add_registered(block, name, None)
+        let id = BlockId(self.blocks.len());
+        self.control.state().register(id, name, None, Vec::new());
+        self.push(block)
     }
 
-    /// Adds `block` under `name`, with the catalog entry it was built
-    /// from (which lets handles check param changes before queuing them).
-    pub(crate) fn add_registered(
-        &mut self,
-        block: Box<dyn Block>,
-        name: String,
-        descriptor: Option<&'static BlockDescriptor>,
-    ) -> BlockId {
+    /// Adds a block that declares its params (see [`BlockParams`], which
+    /// `#[derive(BlockParams)]` from the `aether-derive` crate
+    /// implements). Like a catalog block, its param changes are then
+    /// checked against the declarations (type, limits, live, owned)
+    /// before they're queued, and [`Flowgraph::param`] knows its live
+    /// params' values from the start.
+    pub fn add_tunable<B: Block + BlockParams + 'static>(&mut self, block: B) -> BlockId {
+        let declared = B::param_descriptors();
+        let live = declared
+            .iter()
+            .filter(|p| p.is_live())
+            .filter_map(|p| Some((p.name(), block.param_value(p.name())?)))
+            .collect();
         let id = BlockId(self.blocks.len());
-        self.control.state().register(id, name, descriptor);
+        self.control.state().register(
+            id,
+            block.name().to_string(),
+            Some(Cow::Owned(declared)),
+            live,
+        );
+        self.push(Box::new(block))
+    }
+
+    /// Adds a block built from a catalog entry under `name`. The entry
+    /// lets handles check param changes before queuing them, and its live
+    /// params' starting values seed the registry.
+    pub(crate) fn add_built(&mut self, built: Built<'static>, name: String) -> BlockId {
+        let id = BlockId(self.blocks.len());
+        self.control.state().register(
+            id,
+            name,
+            Some(Cow::Borrowed(built.descriptor.params())),
+            built.live,
+        );
+        self.push(built.block)
+    }
+
+    fn push(&mut self, block: Box<dyn Block>) -> BlockId {
+        let id = BlockId(self.blocks.len());
         self.blocks.push(block);
         self.done.push(false);
         id
@@ -104,7 +136,7 @@ impl Flowgraph {
             namespace: "",
             live_variable: None,
         };
-        let block = descriptor.instantiate_with(
+        let built = descriptor.instantiate_with(
             name,
             name,
             params,
@@ -112,7 +144,7 @@ impl Flowgraph {
             message_capacity,
             Some(control),
         )?;
-        Ok(self.add_registered(block, name.to_string(), Some(descriptor)))
+        Ok(self.add_built(built, name.to_string()))
     }
 
     /// A [`Handle`] for changing this flowgraph while it runs, from this
@@ -144,7 +176,10 @@ impl Flowgraph {
     fn apply(&mut self, id: BlockId, param: &str, value: &Value) -> Result<(), ControlError> {
         let label = || self.control.state().label(id).to_string();
         match self.blocks[id.0].set_param(param, value) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.control.state().commit(id, param, value.clone());
+                Ok(())
+            }
             Err(ParamError::Unknown) => Err(ControlError::NotTunable {
                 block: label(),
                 param: param.to_string(),
@@ -199,6 +234,16 @@ impl Flowgraph {
     /// The current value of live variable `name`.
     pub fn variable(&self, name: &str) -> Option<Value> {
         self.control.state().variable(name)
+    }
+
+    /// The value live param `param` of `block` last took. See
+    /// [`Handle::param`].
+    pub fn param(
+        &self,
+        block: impl Into<BlockRef>,
+        param: &str,
+    ) -> Result<Option<Value>, ControlError> {
+        self.control.state().param(&block.into(), param)
     }
 
     /// Every live variable and its current value, sorted by name.

@@ -580,7 +580,11 @@ fn checker_applies_param_limits_to_literals_and_variables() {
             .set("window", ParamValue::Scalar(v.into()))
     };
     set(&mut doc, "0");
-    assert!(errors(&doc).iter().any(|e| e.contains("less than the minimum, 1")));
+    assert!(
+        errors(&doc)
+            .iter()
+            .any(|e| e.contains("less than the minimum, 1"))
+    );
     set(&mut doc, "$w");
     assert!(
         errors(&doc)

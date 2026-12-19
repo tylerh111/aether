@@ -31,6 +31,7 @@ use std::sync::OnceLock;
 use serde::Serialize;
 
 use crate::Block;
+use crate::control::ParamError;
 use crate::spec::{LoadError, Params};
 use crate::variable::{DataType, Value};
 
@@ -164,7 +165,7 @@ impl ParamDescriptor {
     /// Marks a live param as one the block changes itself (an automatic
     /// gain, say). Its current value can be read while running, but not
     /// set from outside or bound to a variable. The block publishes each
-    /// new value with `Handle::publish_param`.
+    /// new value with [`Handle::publish_param`](crate::control::Handle::publish_param).
     pub const fn owned(mut self) -> Self {
         self.live = true;
         self.owned = true;
@@ -519,10 +520,12 @@ impl BlockDescriptor {
         message_capacity: Option<usize>,
     ) -> Result<Box<dyn Block>, LoadError> {
         self.instantiate_with(name, name, params, &|_| None, message_capacity, None)
+            .map(|built| built.block)
     }
 
     /// [`BlockDescriptor::instantiate`] with a dotted `full_id` for error
-    /// messages and a `lookup` for `$name` variables.
+    /// messages and a `lookup` for `$name` variables. Also returns the
+    /// starting value of every live param, for the flowgraph's registry.
     pub(crate) fn instantiate_with(
         &self,
         name: &str,
@@ -531,7 +534,7 @@ impl BlockDescriptor {
         lookup: &dyn Fn(&str) -> Option<Value>,
         message_capacity: Option<usize>,
         control: Option<Control<'_>>,
-    ) -> Result<Box<dyn Block>, LoadError> {
+    ) -> Result<Built<'_>, LoadError> {
         if let Some((param, _)) = params.iter().find(|(p, _)| self.param_named(p).is_none()) {
             return Err(LoadError::UnknownParam {
                 id: full_id.to_string(),
@@ -543,8 +546,62 @@ impl BlockDescriptor {
         if let Some(control) = control {
             ctx = ctx.with_control(control);
         }
-        self.build(&ctx)
+        let block = self.build(&ctx)?;
+        // The build succeeded, so every param it read resolves.
+        let live = self
+            .params
+            .iter()
+            .filter(|p| p.is_live())
+            .filter_map(|p| Some((p.name(), ctx.value(p.name()).ok()?)))
+            .collect();
+        Ok(Built {
+            block,
+            descriptor: self,
+            live,
+        })
     }
+}
+
+/// A block that declares its params, so a flowgraph can check changes
+/// to them and report their values (see
+/// [`Flowgraph::add_tunable`](crate::Flowgraph::add_tunable)), and a
+/// catalog entry can list them ([`BlockDescriptor::with_params`]).
+///
+/// Implement it with `#[derive(BlockParams)]` from the `aether-derive`
+/// crate, then forward [`Block::set_param`] to
+/// [`BlockParams::apply_param`]:
+///
+/// ```ignore
+/// fn set_param(&mut self, name: &str, value: &Value) -> Result<(), ParamError> {
+///     self.apply_param(name, value)
+/// }
+/// ```
+pub trait BlockParams {
+    /// Every param the block has, in order.
+    fn param_descriptors() -> Vec<ParamDescriptor>
+    where
+        Self: Sized;
+
+    /// The current value of param `name`, or `None` if there's no such
+    /// param.
+    fn param_value(&self, name: &str) -> Option<Value>;
+
+    /// Changes live param `name`: converts `value` to the param's type,
+    /// checks it against the param's limits, and stores it. Refuses a
+    /// param that isn't live (or is owned) with [`ParamError::Unknown`].
+    fn apply_param(&mut self, name: &str, value: &Value) -> Result<(), ParamError>;
+
+    /// Sets every param from `ctx`, for a catalog entry's build function.
+    fn read_params(&mut self, ctx: &BuildContext) -> Result<(), LoadError>;
+}
+
+/// A block built from a catalog entry, with what the flowgraph's
+/// registry needs to know about it.
+pub(crate) struct Built<'a> {
+    pub(crate) block: Box<dyn Block>,
+    pub(crate) descriptor: &'a BlockDescriptor,
+    /// The starting value of each live param.
+    pub(crate) live: Vec<(&'static str, Value)>,
 }
 
 /// Every block kind a spec file can use, in display order.

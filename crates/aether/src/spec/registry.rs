@@ -1,8 +1,7 @@
 //! Turns a [`BlockSpec`] into a concrete [`Block`] by looking its `type`
 //! up in the [`crate::catalog`].
 
-use crate::Block;
-use crate::catalog::{self, BlockDescriptor, Control};
+use crate::catalog::{self, Built, Control};
 use crate::control::Handle;
 
 use super::error::LoadError;
@@ -31,7 +30,7 @@ pub(super) fn build_block(
     env: &[Frame],
     handle: Handle,
     message_capacity: Option<usize>,
-) -> Result<(Box<dyn Block>, &'static BlockDescriptor), LoadError> {
+) -> Result<Built<'static>, LoadError> {
     let descriptor = catalog::find(kind).ok_or_else(|| LoadError::UnknownBlockKind {
         id: full_id.to_string(),
         kind: kind.to_string(),
@@ -43,13 +42,12 @@ pub(super) fn build_block(
         namespace,
         live_variable: Some(&live),
     };
-    let block = descriptor.instantiate_with(
+    descriptor.instantiate_with(
         &spec.id,
         full_id,
         &spec.params,
         &lookup,
         message_capacity,
         Some(control),
-    )?;
-    Ok((block, descriptor))
+    )
 }

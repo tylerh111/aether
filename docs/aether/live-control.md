@@ -44,6 +44,31 @@ A block is named by its id (`amp`, or a `BlockId`), or for a spec by its
 dotted path (`"stage.gain"`).
 Values convert to the param's type: an `i32` works for an `f32` param,
 and text works for anything.
+A value outside the param's limits (shown in the
+[Block reference](blocks.md), such as `usize (≥ 1)`) is refused.
+
+The flowgraph keeps the current value of every live param, so you can
+read one back with `fg.param(block, param)` (or `handle.param(..)`).
+It reports the value the block last accepted, not a change still
+queued:
+
+```rust
+use aether::spec::Params;
+use aether::variable::Value;
+use aether::Flowgraph;
+
+let mut fg = Flowgraph::new();
+fg.add_kind("scale", "amp", &Params::new().with("gain", "0.5"), None).unwrap();
+assert_eq!(fg.param("amp", "gain"), Ok(Some(Value::F32(0.5))));
+fg.set_param("amp", "gain", 2).unwrap();
+assert_eq!(fg.param("amp", "gain"), Ok(Some(Value::F32(2.0))));
+```
+
+A catalog block's live params are known from the start.
+A block added with plain `fg.add` declares nothing, so its params are
+known once they're first set; see
+[Making your own blocks tunable](#making-your-own-blocks-tunable) for
+how a block declares its params.
 
 ## Handles
 
@@ -169,6 +194,12 @@ to it with `fg.bind_variable(name, block, param)`.
 Binding sets the param to the variable's current value.
 The variable's type is the type of its starting value.
 
+A param that follows a live variable changes only through it.
+Setting the param directly is refused with `ControlError::Follows`
+("…follows live variable 'volume'; set the variable instead"), so the
+variable and the params that follow it can't drift apart.
+A param follows at most one variable.
+
 ## Switching with `select` and `route`
 
 `select_f32` and `select_i32` pass one of two inputs (`a` and `b`)
@@ -256,7 +287,9 @@ used in specs and with `fg.add_kind`, but not built on their own with
 
 ## Making your own blocks tunable
 
-Override `Block::set_param`:
+The quickest way is `#[derive(BlockParams)]` from the `aether-derive`
+crate (see [Deriving params](#deriving-params)).
+By hand, override `Block::set_param`:
 
 ```rust,ignore
 fn set_param(&mut self, name: &str, value: &Value) -> Result<(), ParamError> {
@@ -281,3 +314,24 @@ In the block's catalog entry, mark the param with `.live()`:
 
 The catalog tests check that every live param is accepted by the built
 block, and that every other param is refused.
+
+### Declaring params without a catalog entry
+
+A block that implements `aether::catalog::BlockParams` declares its
+params (types, limits, which are live) and reports their values.
+Add it with `fg.add_tunable(block)` instead of `fg.add(block)`, and the
+flowgraph checks changes to it before queuing them and knows its live
+params' values from the start, exactly as for a catalog block.
+The same declarations can fill a catalog entry with
+`BlockDescriptor::with_params(MyBlock::param_descriptors())`.
+
+### Params a block sets itself
+
+Some params are changed by the block itself: an automatic gain control
+adjusting its gain, say.
+Declare such a param with `.owned()`.
+It can be read while running, but setting it or binding it to a
+variable is refused with `ControlError::Owned`.
+The block reports each new value with
+`handle.publish_param(name, param, value)`, on the handle it got from
+`ctx.handle()` (or `fg.handle()`), so `param` stays current.

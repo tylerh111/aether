@@ -380,7 +380,7 @@ fn instantiate_body<'a>(
                     .settings
                     .message_buffer
                     .or(scope.settings.message_buffer);
-                let (block, descriptor) = build_block(
+                let built = build_block(
                     block_spec,
                     &kind,
                     &full_id,
@@ -389,9 +389,7 @@ fn instantiate_body<'a>(
                     out.fg.handle(),
                     message_capacity,
                 )?;
-                let handle = out
-                    .fg
-                    .add_registered(block, full_id.clone(), Some(descriptor));
+                let handle = out.fg.add_built(built, full_id.clone());
                 bind_live_params(block_spec, &full_id, handle, env, &mut out.fg)?;
                 ids.insert(block_spec.id.clone(), handle);
                 out.flat_ids.insert(full_id, handle);

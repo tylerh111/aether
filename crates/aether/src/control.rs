@@ -44,12 +44,13 @@
 //! assert_eq!(fg.get::<VectorSink<f32>>(dst).unwrap().data(), &[10.0, 20.0]);
 //! ```
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::catalog::BlockDescriptor;
+use crate::catalog::ParamDescriptor;
 use crate::flowgraph::BlockId;
 use crate::variable::Value;
 
@@ -89,6 +90,17 @@ pub enum ControlError {
     DuplicateVariable(String),
     /// The value doesn't fit the variable's type.
     VariableType { variable: String, message: String },
+    /// The param follows a live variable, so it changes only through
+    /// that variable.
+    Follows {
+        block: String,
+        param: String,
+        variable: String,
+    },
+    /// The block sets this param itself (see
+    /// [`ParamDescriptor::owned`](crate::catalog::ParamDescriptor::owned)):
+    /// it can be read, but not set or bound from outside.
+    Owned { block: String, param: String },
 }
 
 impl fmt::Display for ControlError {
@@ -111,6 +123,18 @@ impl fmt::Display for ControlError {
             ControlError::VariableType { variable, message } => {
                 write!(f, "variable '{variable}': {message}")
             }
+            ControlError::Follows {
+                block,
+                param,
+                variable,
+            } => write!(
+                f,
+                "block '{block}' param '{param}' follows live variable '{variable}'; set the variable instead"
+            ),
+            ControlError::Owned { block, param } => write!(
+                f,
+                "block '{block}' sets param '{param}' itself; it can be read, but not set"
+            ),
         }
     }
 }
@@ -165,14 +189,28 @@ struct LiveVariable {
     bindings: Vec<(BlockId, String)>,
 }
 
+/// What the registry knows about one live param.
+#[derive(Default)]
+struct ParamSlot {
+    /// The value the block last accepted, if known: every live param of
+    /// a catalog block starts known; other params once they're set.
+    value: Option<Value>,
+    /// The live variable the param follows, if any.
+    follows: Option<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pending: Vec<Command>,
     errors: Vec<ControlError>,
     names: HashMap<String, BlockId>,
     labels: Vec<String>,
-    descriptors: Vec<Option<&'static BlockDescriptor>>,
+    /// Each block's declared params, if it declares them (catalog blocks
+    /// and blocks added with
+    /// [`Flowgraph::add_tunable`](crate::Flowgraph::add_tunable)).
+    declared: Vec<Option<Cow<'static, [ParamDescriptor]>>>,
     variables: BTreeMap<String, LiveVariable>,
+    params: HashMap<(BlockId, String), ParamSlot>,
 }
 
 impl State {
@@ -180,12 +218,93 @@ impl State {
         &mut self,
         id: BlockId,
         name: String,
-        descriptor: Option<&'static BlockDescriptor>,
+        declared: Option<Cow<'static, [ParamDescriptor]>>,
+        live: Vec<(&'static str, Value)>,
     ) {
         debug_assert_eq!(id.index(), self.labels.len());
         self.names.entry(name.clone()).or_insert(id);
         self.labels.push(name);
-        self.descriptors.push(descriptor);
+        self.declared.push(declared);
+        for (param, value) in live {
+            self.params.insert(
+                (id, param.to_string()),
+                ParamSlot {
+                    value: Some(value),
+                    follows: None,
+                },
+            );
+        }
+    }
+
+    /// Param `param` of block `id` as it declares it. `None` if the
+    /// block declares no params (`Some(None)` if it declares others).
+    fn declared(&self, id: BlockId, param: &str) -> Option<Option<&ParamDescriptor>> {
+        self.declared[id.index()]
+            .as_deref()
+            .map(|params| params.iter().find(|p| p.name() == param))
+    }
+
+    fn is_owned(&self, id: BlockId, param: &str) -> bool {
+        self.declared(id, param)
+            .flatten()
+            .is_some_and(|p| p.is_owned())
+    }
+
+    fn follows(&self, id: BlockId, param: &str) -> Option<&str> {
+        self.params
+            .get(&(id, param.to_string()))
+            .and_then(|slot| slot.follows.as_deref())
+    }
+
+    /// Records the value a block accepted.
+    pub(crate) fn commit(&mut self, id: BlockId, param: &str, value: Value) {
+        self.params
+            .entry((id, param.to_string()))
+            .or_default()
+            .value = Some(value);
+    }
+
+    /// The value param `param` of `block` last took, if known.
+    pub(crate) fn param(
+        &self,
+        block: &BlockRef,
+        param: &str,
+    ) -> Result<Option<Value>, ControlError> {
+        let id = self.resolve(block)?;
+        Ok(self
+            .params
+            .get(&(id, param.to_string()))
+            .and_then(|slot| slot.value.clone()))
+    }
+
+    /// Records a new value for a param the block sets itself.
+    pub(crate) fn publish(
+        &mut self,
+        block: &BlockRef,
+        param: &str,
+        value: Value,
+    ) -> Result<(), ControlError> {
+        let id = self.resolve(block)?;
+        let value = match self.declared(id, param) {
+            Some(declared) => {
+                let p = declared.filter(|p| p.is_owned()).ok_or_else(|| {
+                    ControlError::InvalidValue {
+                        block: self.label(id).to_string(),
+                        param: param.to_string(),
+                        message: "only a param the block owns can be published".to_string(),
+                    }
+                })?;
+                p.coerce(&value)
+                    .map_err(|message| ControlError::InvalidValue {
+                        block: self.label(id).to_string(),
+                        param: param.to_string(),
+                        message,
+                    })?
+            }
+            None => value,
+        };
+        self.commit(id, param, value);
+        Ok(())
     }
 
     pub(crate) fn label(&self, id: BlockId) -> &str {
@@ -208,17 +327,14 @@ impl State {
     /// and converts the value to the param's type. Blocks without a
     /// catalog entry get the value as given and check it themselves.
     fn prepare(&self, id: BlockId, param: &str, value: Value) -> Result<Value, ControlError> {
-        let Some(descriptor) = self.descriptors[id.index()] else {
+        let Some(declared) = self.declared(id, param) else {
             return Ok(value);
         };
         let not_tunable = || ControlError::NotTunable {
             block: self.label(id).to_string(),
             param: param.to_string(),
         };
-        let p = descriptor.param_named(param).ok_or_else(not_tunable)?;
-        if !p.is_live() {
-            return Err(not_tunable());
-        }
+        let p = declared.filter(|p| p.is_live()).ok_or_else(not_tunable)?;
         p.coerce(&value)
             .map_err(|message| ControlError::InvalidValue {
                 block: self.label(id).to_string(),
@@ -243,7 +359,9 @@ impl State {
         self.names.get(name).copied()
     }
 
-    /// Resolves and checks a param change without applying it.
+    /// Resolves and checks a change made directly to a param (not
+    /// through a variable) without applying it. A param that follows a
+    /// variable, or that the block owns, can't be set this way.
     pub(crate) fn check_param(
         &self,
         block: &BlockRef,
@@ -252,6 +370,19 @@ impl State {
     ) -> Result<(BlockId, Value), ControlError> {
         let id = self.resolve(block)?;
         let value = self.prepare(id, param, value)?;
+        if self.is_owned(id, param) {
+            return Err(ControlError::Owned {
+                block: self.label(id).to_string(),
+                param: param.to_string(),
+            });
+        }
+        if let Some(variable) = self.follows(id, param) {
+            return Err(ControlError::Follows {
+                block: self.label(id).to_string(),
+                param: param.to_string(),
+                variable: variable.to_string(),
+            });
+        }
         Ok((id, value))
     }
 
@@ -270,7 +401,7 @@ impl State {
     }
 
     /// Records a binding and returns the variable's current value,
-    /// converted for the param.
+    /// converted for the param. A param follows at most one variable.
     pub(crate) fn bind(
         &mut self,
         variable: &str,
@@ -283,17 +414,42 @@ impl State {
             .ok_or_else(|| ControlError::UnknownVariable(variable.to_string()))?
             .value
             .clone();
-        let (id, value) = self.check_param(block, param, current)?;
+        let id = self.resolve(block)?;
+        let value = self.prepare(id, param, current)?;
+        if self.is_owned(id, param) {
+            return Err(ControlError::Owned {
+                block: self.label(id).to_string(),
+                param: param.to_string(),
+            });
+        }
+        if let Some(other) = self.follows(id, param)
+            && other != variable
+        {
+            return Err(ControlError::Follows {
+                block: self.label(id).to_string(),
+                param: param.to_string(),
+                variable: other.to_string(),
+            });
+        }
         let var = self.variables.get_mut(variable).expect("checked above");
         if !var.bindings.iter().any(|(b, p)| *b == id && p == param) {
             var.bindings.push((id, param.to_string()));
         }
+        self.params
+            .entry((id, param.to_string()))
+            .or_default()
+            .follows = Some(variable.to_string());
         Ok((id, value))
     }
 
     pub(crate) fn unbind(&mut self, variable: &str, id: BlockId, param: &str) {
         if let Some(var) = self.variables.get_mut(variable) {
             var.bindings.retain(|(b, p)| !(*b == id && p == param));
+        }
+        if let Some(slot) = self.params.get_mut(&(id, param.to_string()))
+            && slot.follows.as_deref() == Some(variable)
+        {
+            slot.follows = None;
         }
     }
 
@@ -418,6 +574,33 @@ impl Handle {
     /// The current value of live variable `name`.
     pub fn variable(&self, name: &str) -> Option<Value> {
         self.shared.state().variable(name)
+    }
+
+    /// The value live param `param` of `block` last took: the value the
+    /// block accepted, not one still queued. `None` if it isn't known: a
+    /// block without a catalog entry, before the param is first set.
+    pub fn param(
+        &self,
+        block: impl Into<BlockRef>,
+        param: &str,
+    ) -> Result<Option<Value>, ControlError> {
+        self.shared.state().param(&block.into(), param)
+    }
+
+    /// Records a new value for a param `block` sets itself (one marked
+    /// [`ParamDescriptor::owned`](crate::catalog::ParamDescriptor::owned)
+    /// in its catalog entry), so [`Handle::param`] reports it. Blocks
+    /// call this on the handle from
+    /// [`BuildContext::handle`](crate::catalog::BuildContext::handle).
+    pub fn publish_param(
+        &self,
+        block: impl Into<BlockRef>,
+        param: &str,
+        value: impl Into<Value>,
+    ) -> Result<(), ControlError> {
+        self.shared
+            .state()
+            .publish(&block.into(), param, value.into())
     }
 
     /// Every live variable and its current value, sorted by name.

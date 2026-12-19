@@ -72,6 +72,10 @@ had a tagged release yet, so everything sits under Unreleased.
 - Param limits: `ParamDescriptor::at_least`, `at_most`, and `one_of`, checked in specs, at load time (including values from variables), and on live changes. `moving_average.window` is at least 1, and `select`/`route` `active` at most 1. The block reference and the studio show them, and the studio checks them.
 - `BuildContext::value` and `get::<T>`, and `BlockDescriptor::with_params`.
 - Python values may be lists (an `i32_list` or `f32_list`), path-like objects, and ints past the `i32` range (a `usize`). `Flowgraph.add_variable` takes `type=`.
+- The flowgraph's control registry is the source of truth for live params: `Flowgraph::param` / `Handle::param` / `LoadedFlowgraph::param` read the value a block last accepted. A catalog block's live params are known from the start.
+- A param that follows a live variable can only change through it: setting it directly is refused with `ControlError::Follows`, and a param follows at most one variable.
+- `ParamDescriptor::owned()` for params a block sets itself: readable, but setting or binding them is refused with `ControlError::Owned`. The block reports new values with `Handle::publish_param`.
+- `catalog::BlockParams` lets a block declare its params and report their values; `Flowgraph::add_tunable` adds such a block so its changes are checked like a catalog block's.
 
 ### Changed
 
