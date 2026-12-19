@@ -68,3 +68,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - `cargo doc` builds without warnings: the docs for `ThreadedSource`, `OutputPort`, and `MessageOutbox` no longer link to private items.
 - The README links the guides, points to the generated block reference instead of a hand-kept list, and says palette blocks are added by clicking (not dragging).
 - The README roadmap is now a short list of overarching directions instead of a detailed checklist, and the README puts each sentence on its own line, with a blank line after every heading.
+- The README states the MIT license (from `LICENSE.md`), and every crate declares `license = "MIT"` through `[workspace.package]`.

@@ -237,8 +237,9 @@ Every change is recorded in [CHANGES.md](CHANGES.md).
 - **A complete spec language:** generic block kinds, message wiring across scopes, live shared variables, and a published JSON Schema.
 - **A better studio:** live views of a running flowgraph, introspection and debugging, a web build, and everyday editing conveniences.
 - **More ways to use Aether:** a command-line runner, Python and C bindings, WebAssembly and embedded targets, and distributed flowgraphs.
-- **A stable release:** publish to crates.io with semver guarantees and choose a license.
+- **A stable release:** publish to crates.io with semver guarantees.
 
 ## License
 
-No license has been chosen yet.
+Aether is licensed under the [MIT License](LICENSE.md).
+This covers every crate in the workspace.

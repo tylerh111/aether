@@ -3,6 +3,7 @@ name = "aether"
 description = "Typed dataflow blocks, a flowgraph scheduler, and spec-file loading"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 readme = "README.md"
 
 [dependencies]
