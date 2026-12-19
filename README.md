@@ -14,6 +14,13 @@ Blocks can also exchange **messages** over a second channel that is
 separate from the data stream. A blocking producer can run on its own
 thread without stalling the scheduler.
 
+Every block kind a spec can use is described by the **block catalog**
+(`aether::catalog`): its params, port types, and docs. An optional
+visual editor, **`aether-gui`**, is built entirely from the catalog, so
+new blocks show up in it automatically.
+
+![aether-gui showing a pipeline after a run](docs/gui.png)
+
 > Status: early development (`0.0.0`). The API and spec format may still
 > change in breaking ways. See [CHANGES.md](CHANGES.md).
 
@@ -45,15 +52,47 @@ thread without stalling the scheduler.
 | Specs | Scopes | Reusable, nestable subgraphs with `entry` / `exit` boundaries, `scope_ref` instantiation, `variable_overrides`, lexical lookup, and dotted-path access (`"stage.capture"`). |
 | Specs | Message wiring | `message_connections`, plus per-scope and per-block `settings`. |
 | Specs | Errors | Structured `LoadError` variants for every failure mode, such as unknown block kinds, type mismatches, and bad scope wiring. |
+| Specs | Params | Values may be strings or plain numbers/booleans. Unknown params are rejected. |
+| Specs | Editing | `spec::parse` / `serialize` / `write_file` read and write specs without building them, round-tripping exactly in all three formats. |
+| Catalog | `aether::catalog` | One `BlockDescriptor` per block kind (params with kinds, defaults, and docs; typed data and message ports; summary). The loader builds through it, and `catalog::to_json()` exports it. |
+| Catalog | Reports | `Block::report` lets a block describe its state after a run (summary plus a plottable series). `LoadedFlowgraph::reports()` collects them. |
+| GUI | `aether-gui` | Optional node editor: catalog-driven palette, typed connections, generated param editors, scopes, variables, undo/redo, static checks, and Run with results drawn on the nodes. |
 | Variables | `SharedVar<T>` | A live, thread-shareable value, mutex-backed (`Access::Safe`) or lock-free atomic (`Access::Unsafe`). |
 
 ### Spec block kinds
 
-`vector_source_i32`, `vector_source_f32`, `signal_source`,
-`tcp_line_source`, `scale`, `moving_average`, `add`, `subtract`,
-`multiply`, `divide`, `max`, `min`, `threshold`, `vector_sink_i32`,
-`vector_sink_f32`, `print_sink_i32`, `print_sink_f32`, `message_log`,
-plus the structural kinds `entry`, `exit`, and `scope_ref`.
+The catalog is the authoritative list (`cargo run -p aether-gui -- --catalog`
+prints it as JSON). It currently contains:
+
+- **Sources:** `vector_source_i32`, `vector_source_f32`, `signal_source`,
+  `tcp_line_source`, and `csv_file_source_*`, `binary_file_source_*`,
+  `dat_file_source_*` for `i32` and `f32`
+- **Transforms:** `scale`, `moving_average`, `add`, `subtract`,
+  `multiply`, `divide`, `max`, `min`, `threshold`
+- **Sinks:** `vector_sink_i32`, `vector_sink_f32`, `print_sink_i32`,
+  `print_sink_f32`, `message_log`, and `csv_file_sink_*`,
+  `binary_file_sink_*`, `dat_file_sink_*` for `i32` and `f32`
+- **Structural:** `entry`, `exit`, `scope_ref`
+
+### Adding a block kind
+
+Write the block (implement `Block`), then add **one** entry to
+`src/catalog/builtin.rs`:
+
+```rust
+BlockDescriptor::new("scale", Transform, "Multiplies every sample by a constant gain.")
+    .param(ParamDescriptor::required("gain", ParamKind::F32, "0.5", "The factor to multiply by."))
+    .input::<f32>()
+    .output::<f32>()
+    .build_with(|ctx| Ok(Box::new(Scale::new(ctx.name(), ctx.f32("gain")?)))),
+```
+
+That one entry is all it takes:
+- **Spec files** can use the new kind, with params checked and `$variables` resolved.
+- **`aether-gui`** lists it in the palette, draws its ports, generates its param editor, and checks it. There is no GUI code to change.
+- **`tests/catalog.rs`** builds it and fails if the declared ports or params don't match what the block actually does.
+
+Override `Block::report` too if the GUI should show something after a run.
 
 ## Quick start
 
@@ -116,6 +155,36 @@ loaded.run();
 let samples = loaded.get::<aether::blocks::VectorSink<f32>>("capture").unwrap().data();
 ```
 
+## Visual editor (`aether-gui`)
+
+The editor is a separate workspace member (`gui/`), so the core crate never
+depends on it, and a plain `cargo build` / `cargo test` doesn't compile it.
+
+```sh
+cargo run -p aether-gui                                   # empty flowgraph
+cargo run -p aether-gui -- examples/specs/scoped_pipeline.json
+cargo run -p aether-gui -- --catalog                      # print the block catalog as JSON
+```
+
+- **Build:** drag blocks from the palette or right-click the canvas, then
+  drag between ports to connect them. Data ports are circles colored by
+  type, and message ports are orange diamonds. Mismatched types are refused.
+- **Edit:** the inspector generates a field for every param from the catalog,
+  with its type, default, docs, inline validation, and a `$` picker
+  showing variables of the matching type. With nothing selected, it edits the
+  spec header, scope settings, and variables.
+- **Scopes:** create scope definitions, open one by double-clicking a
+  `scope_ref` (or from the Scopes list), and use the breadcrumb to go back.
+  `scope_ref` ports follow the definition's `entry`/`exit` blocks.
+- **Check and run:** problems appear live without building anything.
+  **Run** (F5) builds with the real loader on a background thread and draws
+  each block's report (item counts, a sparkline of collected values) on its node.
+- **Files:** opens and saves `.json`, `.toml`, and `.xml`, so Save As also
+  converts between formats. Node positions are stored next to the spec in
+  `name.layout.json`, which keeps the spec itself clean.
+- **Shortcuts:** Ctrl+Z/Ctrl+Shift+Z undo/redo, Ctrl+D duplicate, Del delete,
+  Ctrl+S/Ctrl+O/Ctrl+N, F5 run.
+
 ## Examples
 
 ```sh
@@ -139,8 +208,11 @@ File examples write to `examples/data/`, which is gitignored.
 ## Development
 
 ```sh
-cargo test           # unit, integration, and doc tests
-cargo fmt --check
+cargo test                       # core: unit, integration, and doc tests
+cargo test -p aether-gui         # editor model and simulated-mouse canvas tests
+cargo test -p aether-gui --test screenshots -- --ignored   # render PNGs (needs a GPU)
+cargo fmt --all --check
+cargo clippy --workspace --all-targets
 cargo doc --open
 ```
 
@@ -156,7 +228,8 @@ recorded in [CHANGES.md](CHANGES.md).
 - [ ] Graph validation before running: unconnected inputs, cycles, and type mismatches reported up front
 - [ ] More `WireFormat` item types: `i8`/`i16`/`i64`, `u8`/`u16`/`u32`/`u64`, `f64`, `bool`, complex `Complex<f32>`/`Complex<f64>`
 - [ ] Generic spec block kinds instead of per-type names (`vector_source` with `"item_type": "f32"`)
-- [ ] All file, stdio, and vector-operator blocks registered as spec block kinds
+- [x] File source/sink blocks registered as spec block kinds
+- [ ] Stdio and vector-operator blocks registered as spec block kinds (and a `Vec<f32>` framing block so the vector operators are usable)
 - [ ] `message_connections` spliced through scope `entry`/`exit` boundaries
 - [ ] Spec variables bound to live `SharedVar`s so `access` takes effect without code
 - [ ] `RwLock`-backed `Access` mode for read-heavy shared variables
@@ -182,16 +255,21 @@ recorded in [CHANGES.md](CHANGES.md).
 - [ ] Hardware I/O: SDR devices (SoapySDR, UHD, RTL-SDR), audio (ALSA, CoreAudio, WASAPI), and serial or GPIO ports
 - [ ] Network I/O: UDP, ZeroMQ, WebSocket, MQTT, and gRPC sources and sinks
 - [ ] Standard data formats: WAV, SigMF, HDF5, Parquet, and Arrow
+- [x] Machine-readable block catalog (`aether::catalog`, `catalog::to_json`)
+- [ ] Runtime-extensible catalog (`Catalog::register`) so applications can add their own block kinds to specs and the GUI
 - [ ] Plugin system: load third-party block libraries dynamically and register their spec kinds
 - [ ] Hierarchical blocks defined in Rust code as well as in specs
 - [ ] Distributed flowgraphs: split one graph across processes or machines with transparent transport
 - [ ] GPU offload (wgpu, CUDA, or Vulkan compute) for heavy transforms
-- [ ] Visual flowgraph editor (web or desktop) that reads and writes spec files
+- [x] Visual flowgraph editor (desktop) that reads and writes spec files (`aether-gui`)
+- [ ] Live view in the editor: stream values and counters from a running flowgraph instead of reporting only after it finishes
+- [ ] Web build of `aether-gui` (egui runs on wasm) running flowgraphs in the browser
 - [ ] Live introspection: per-block throughput, queue depths, and a debugging and tracing UI
 - [ ] Python bindings (PyO3) and a C ABI for embedding in other languages
 - [ ] WebAssembly target for running flowgraphs in the browser
 - [ ] Embedded / `no_std` subset for microcontroller pipelines
-- [ ] Spec schema published as JSON Schema, with editor autocompletion and a `aether lint` CLI
+- [ ] Spec schema published as JSON Schema (generated from the catalog), with editor autocompletion and a `aether lint` CLI
+- [ ] Editor niceties: copy/paste across scopes, multi-select and box select, minimap, "extract selection into a scope", search
 - [ ] `aether` command-line runner: `aether run pipeline.toml --set gain=0.5`
 
 ## License

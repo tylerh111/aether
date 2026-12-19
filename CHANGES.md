@@ -45,6 +45,7 @@ had a tagged release yet, so everything sits under Unreleased.
 - `Block::report` (default: none) and `BlockReport { summary, series }`: a block can describe its state after a run. `VectorSink` reports its item count and, for `f32`/`i32`/`f64`, the values. `MessageLog` reports how many messages it received and the last one. Read them with `LoadedFlowgraph::reports` or `Flowgraph::block`.
 - `aether-gui`, an optional visual pipeline editor (egui) in its own workspace member (`gui/`). It has no per-block code: the palette, node ports and type colors, inspector param editors, `$variable` pickers, and static checks all come from `aether::catalog`, so new block kinds appear automatically. It can open and save JSON/TOML/XML specs (node positions go in a `*.layout.json` sidecar), edit nested scopes, variables, and message connections, undo and redo, check without building, and run on a background thread with the real loader, drawing each block's `report` (summary and sparkline) on its node.
 - GUI interaction tests (`gui/tests/canvas.rs`): simulated mouse drags connect ports (and reject mismatched types), move nodes, undo, clear the selection, and add blocks from the catalog-built right-click menu, with no GPU needed.
+- README sections on the block catalog (including how to add a block kind) and the visual editor, with a screenshot (`docs/gui.png`). The roadmap is updated.
 
 ### Changed
 
