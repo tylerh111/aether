@@ -27,8 +27,8 @@ fn main() {
         loaded.variable("stage1.factor").unwrap(),
         loaded.variable("stage2.factor").unwrap(),
     );
-    assert!(matches!(loaded.variable("stage1.factor"), Some(Value::F32(f)) if *f == 2.0));
-    assert!(matches!(loaded.variable("stage2.factor"), Some(Value::F32(f)) if *f == 10.0));
+    assert!(matches!(loaded.variable("stage1.factor"), Some(Value::F32(f)) if f == 2.0));
+    assert!(matches!(loaded.variable("stage2.factor"), Some(Value::F32(f)) if f == 10.0));
 
     // entry/exit are virtual: they never become real blocks.
     assert!(loaded.block_id("stage1.in").is_none());

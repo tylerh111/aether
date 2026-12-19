@@ -13,6 +13,10 @@ scalar param can also be a `$variable` reference whose type matches the
 param (`usize` params take `i32` variables). List params take literals
 only. See [Spec files](spec-format.md) for the file format.
 
+A param marked **Live** can also change while the flowgraph runs, set
+directly or through a live variable. See
+[Changing a running flowgraph](live-control.md).
+
 | Kind | Category | Summary |
 |------|----------|---------|
 | [`vector_source_i32`](#vector_source_i32) | source | Emits a fixed list of i32 items, then finishes. |
@@ -25,7 +29,7 @@ only. See [Spec files](spec-format.md) for the file format.
 | [`csv_file_source_f32`](#csv_file_source_f32) | source | Reads items from a single-column CSV file. |
 | [`binary_file_source_f32`](#binary_file_source_f32) | source | Reads items from a raw little-endian binary file. |
 | [`dat_file_source_f32`](#dat_file_source_f32) | source | Reads items from an Aether .dat file, checking its type header. |
-| [`scale`](#scale) | transform | Multiplies every sample by a constant gain. |
+| [`scale`](#scale) | transform | Multiplies every sample by a gain. |
 | [`moving_average`](#moving_average) | transform | Averages each sample with the ones before it. |
 | [`add`](#add) | transform | Adds the two inputs element-wise. |
 | [`subtract`](#subtract) | transform | Subtracts input b from input a element-wise. |
@@ -34,11 +38,17 @@ only. See [Spec files](spec-format.md) for the file format.
 | [`max`](#max) | transform | Takes the larger of the two inputs element-wise. |
 | [`min`](#min) | transform | Takes the smaller of the two inputs element-wise. |
 | [`threshold`](#threshold) | transform | Passes samples through unchanged and sends an alert message for each one above the threshold. |
+| [`select_f32`](#select_f32) | transform | Passes one input through and drops the other. Finishes when every connected input has. |
+| [`select_i32`](#select_i32) | transform | Passes one input through and drops the other. Finishes when every connected input has. |
+| [`route_f32`](#route_f32) | transform | Sends its input to one of two outputs. |
+| [`route_i32`](#route_i32) | transform | Sends its input to one of two outputs. |
 | [`vector_sink_i32`](#vector_sink_i32) | sink | Collects every i32 item it receives in memory. |
 | [`vector_sink_f32`](#vector_sink_f32) | sink | Collects every f32 item it receives in memory. |
 | [`print_sink_i32`](#print_sink_i32) | sink | Prints every item it receives. |
 | [`print_sink_f32`](#print_sink_f32) | sink | Prints every item it receives. |
 | [`message_log`](#message_log) | sink | Prints every message it receives. |
+| [`param_setter`](#param_setter) | sink | Sets a live param of another block whenever a message arrives. |
+| [`variable_setter`](#variable_setter) | sink | Sets a live variable, and every param following it, whenever a message arrives. |
 | [`csv_file_sink_i32`](#csv_file_sink_i32) | sink | Writes every item it receives to a single-column CSV file. |
 | [`binary_file_sink_i32`](#binary_file_sink_i32) | sink | Writes every item it receives to a raw little-endian binary file. |
 | [`dat_file_sink_i32`](#dat_file_sink_i32) | sink | Writes every item it receives to an Aether .dat file with a type header. |
@@ -52,9 +62,9 @@ only. See [Spec files](spec-format.md) for the file format.
 
 Emits a fixed list of i32 items, then finishes.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `items_i32` | list of i32 | yes | (suggested `1, 2, 3`) | The items to emit, in order. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `items_i32` | list of i32 | yes | (suggested `1, 2, 3`) |  | The items to emit, in order. |
 
 - Data outputs: `i32`
 
@@ -62,9 +72,9 @@ Emits a fixed list of i32 items, then finishes.
 
 Emits a fixed list of f32 items, then finishes.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `items_f32` | list of f32 | yes | (suggested `1.0, 2.0, 3.0`) | The items to emit, in order. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `items_f32` | list of f32 | yes | (suggested `1.0, 2.0, 3.0`) |  | The items to emit, in order. |
 
 - Data outputs: `f32`
 
@@ -72,12 +82,12 @@ Emits a fixed list of f32 items, then finishes.
 
 Generates a sine tone of a fixed number of samples.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `frequency_hz` | f32 | yes | (suggested `5.0`) | Tone frequency in Hz. |
-| `sample_rate_hz` | f32 | yes | (suggested `100.0`) | Samples per second. |
-| `amplitude` | f32 | yes | (suggested `1.0`) | Peak amplitude. |
-| `num_samples` | usize | yes | (suggested `20`) | How many samples to emit before finishing. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `frequency_hz` | f32 | yes | (suggested `5.0`) | yes | Tone frequency in Hz. |
+| `sample_rate_hz` | f32 | yes | (suggested `100.0`) |  | Samples per second. |
+| `amplitude` | f32 | yes | (suggested `1.0`) | yes | Peak amplitude. |
+| `num_samples` | usize | yes | (suggested `20`) |  | How many samples to emit before finishing. |
 
 - Data outputs: `f32`
 
@@ -85,9 +95,9 @@ Generates a sine tone of a fixed number of samples.
 
 Connects to a TCP server and emits each line it sends as a String.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `address` | string | yes | (suggested `127.0.0.1:9000`) | host:port to connect to. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `address` | string | yes | (suggested `127.0.0.1:9000`) |  | host:port to connect to. |
 
 - Data outputs: `String`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -96,9 +106,9 @@ Connects to a TCP server and emits each line it sends as a String.
 
 Reads items from a single-column CSV file.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `data.csv`) | The CSV file to read. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `data.csv`) |  | The CSV file to read. |
 
 - Data outputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -107,9 +117,9 @@ Reads items from a single-column CSV file.
 
 Reads items from a raw little-endian binary file.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `data.bin`) | The binary file to read. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `data.bin`) |  | The binary file to read. |
 
 - Data outputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -118,9 +128,9 @@ Reads items from a raw little-endian binary file.
 
 Reads items from an Aether .dat file, checking its type header.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `data.dat`) | The .dat file to read. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `data.dat`) |  | The .dat file to read. |
 
 - Data outputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -129,9 +139,9 @@ Reads items from an Aether .dat file, checking its type header.
 
 Reads items from a single-column CSV file.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `data.csv`) | The CSV file to read. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `data.csv`) |  | The CSV file to read. |
 
 - Data outputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -140,9 +150,9 @@ Reads items from a single-column CSV file.
 
 Reads items from a raw little-endian binary file.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `data.bin`) | The binary file to read. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `data.bin`) |  | The binary file to read. |
 
 - Data outputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -151,9 +161,9 @@ Reads items from a raw little-endian binary file.
 
 Reads items from an Aether .dat file, checking its type header.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `data.dat`) | The .dat file to read. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `data.dat`) |  | The .dat file to read. |
 
 - Data outputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -162,11 +172,11 @@ Reads items from an Aether .dat file, checking its type header.
 
 ### `scale`
 
-Multiplies every sample by a constant gain.
+Multiplies every sample by a gain.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `gain` | f32 | yes | (suggested `0.5`) | The factor to multiply by. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `gain` | f32 | yes | (suggested `0.5`) | yes | The factor to multiply by. |
 
 - Data inputs: `f32`
 - Data outputs: `f32`
@@ -175,9 +185,9 @@ Multiplies every sample by a constant gain.
 
 Averages each sample with the ones before it.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `window` | usize | yes | (suggested `4`) | How many samples to average over. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `window` | usize | yes | (suggested `4`) | yes | How many samples to average over. |
 
 - Data inputs: `f32`
 - Data outputs: `f32`
@@ -240,13 +250,57 @@ No params.
 
 Passes samples through unchanged and sends an alert message for each one above the threshold.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `threshold` | f32 | yes | (suggested `0.5`) | Samples above this value trigger an alert. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `threshold` | f32 | yes | (suggested `0.5`) | yes | Samples above this value trigger an alert. |
 
 - Data inputs: `f32`
 - Data outputs: `f32`
 - Message outputs: `String`
+
+### `select_f32`
+
+Passes one input through and drops the other. Finishes when every connected input has.
+
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `active` | usize | no | `0` | yes | The input to pass through: 0 for a, 1 for b. |
+
+- Data inputs: `a: f32`, `b: f32`
+- Data outputs: `f32`
+
+### `select_i32`
+
+Passes one input through and drops the other. Finishes when every connected input has.
+
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `active` | usize | no | `0` | yes | The input to pass through: 0 for a, 1 for b. |
+
+- Data inputs: `a: i32`, `b: i32`
+- Data outputs: `i32`
+
+### `route_f32`
+
+Sends its input to one of two outputs.
+
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `active` | usize | no | `0` | yes | The output to send to: 0 for a, 1 for b. |
+
+- Data inputs: `f32`
+- Data outputs: `a: f32`, `b: f32`
+
+### `route_i32`
+
+Sends its input to one of two outputs.
+
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `active` | usize | no | `0` | yes | The output to send to: 0 for a, 1 for b. |
+
+- Data inputs: `i32`
+- Data outputs: `a: i32`, `b: i32`
 
 ## Sinks
 
@@ -290,13 +344,36 @@ No params.
 
 - Message inputs: `String`
 
+### `param_setter`
+
+Sets a live param of another block whenever a message arrives.
+
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `block` | string | yes | (suggested `gain`) |  | The id of the block to change, in the same scope. |
+| `param` | string | yes | (suggested `gain`) |  | The live param to change. |
+| `value` | string | no | `` |  | The value to set on every message. Leave empty to use each message's text. |
+
+- Message inputs: `String`
+
+### `variable_setter`
+
+Sets a live variable, and every param following it, whenever a message arrives.
+
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `variable` | string | yes | (suggested `gain`) |  | The live variable to change, as named in this scope. |
+| `value` | string | no | `` |  | The value to set on every message. Leave empty to use each message's text. |
+
+- Message inputs: `String`
+
 ### `csv_file_sink_i32`
 
 Writes every item it receives to a single-column CSV file.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `out.csv`) | The CSV file to write. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `out.csv`) |  | The CSV file to write. |
 
 - Data inputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -305,9 +382,9 @@ Writes every item it receives to a single-column CSV file.
 
 Writes every item it receives to a raw little-endian binary file.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `out.bin`) | The binary file to write. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `out.bin`) |  | The binary file to write. |
 
 - Data inputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -316,9 +393,9 @@ Writes every item it receives to a raw little-endian binary file.
 
 Writes every item it receives to an Aether .dat file with a type header.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `out.dat`) | The .dat file to write. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `out.dat`) |  | The .dat file to write. |
 
 - Data inputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -327,9 +404,9 @@ Writes every item it receives to an Aether .dat file with a type header.
 
 Writes every item it receives to a single-column CSV file.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `out.csv`) | The CSV file to write. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `out.csv`) |  | The CSV file to write. |
 
 - Data inputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -338,9 +415,9 @@ Writes every item it receives to a single-column CSV file.
 
 Writes every item it receives to a raw little-endian binary file.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `out.bin`) | The binary file to write. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `out.bin`) |  | The binary file to write. |
 
 - Data inputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
@@ -349,9 +426,9 @@ Writes every item it receives to a raw little-endian binary file.
 
 Writes every item it receives to an Aether .dat file with a type header.
 
-| Param | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `path` | path | yes | (suggested `out.dat`) | The .dat file to write. |
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `path` | path | yes | (suggested `out.dat`) |  | The .dat file to write. |
 
 - Data inputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.

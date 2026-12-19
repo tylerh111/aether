@@ -73,6 +73,7 @@ impl OutputPort {
     /// future pushes and closes reach it too. Called by
     /// [`crate::Flowgraph::connect`]; not meant to be called directly.
     pub(crate) fn connect(&self, input: &InputPort) {
+        input.queue.borrow_mut().add_upstream();
         self.subscribers.borrow_mut().push(input.queue.clone());
     }
 }

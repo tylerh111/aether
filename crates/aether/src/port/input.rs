@@ -56,6 +56,12 @@ impl InputPort {
         self.queue.borrow().is_closed()
     }
 
+    /// Whether any output has been connected to this input. An input
+    /// that isn't connected never receives anything and never closes.
+    pub fn is_connected(&self) -> bool {
+        self.queue.borrow().upstreams() > 0
+    }
+
     /// Pops the oldest buffered item, if any. `T` must match the type
     /// the port was created with, or this panics.
     pub fn pop<T: 'static>(&self) -> Option<T> {

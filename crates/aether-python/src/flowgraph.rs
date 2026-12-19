@@ -176,11 +176,7 @@ impl Flowgraph {
     fn from_loaded(loaded: spec::LoadedFlowgraph) -> Self {
         let mut blocks: Vec<_> = loaded.blocks().map(|(n, id)| (n.to_string(), id)).collect();
         blocks.sort_by_key(|(_, id)| id.index());
-        let mut variables: Vec<_> = loaded
-            .variables()
-            .map(|(n, v)| (n.to_string(), v.clone()))
-            .collect();
-        variables.sort_by(|a, b| a.0.cmp(&b.0));
+        let variables = loaded.variables();
         Self {
             order: blocks.iter().map(|(n, _)| n.clone()).collect(),
             ids: blocks.into_iter().collect(),

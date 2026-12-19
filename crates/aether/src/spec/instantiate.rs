@@ -47,11 +47,23 @@ enum Endpoint {
 /// [`instantiate_body`]).
 pub(super) struct Frame<'a> {
     variables: HashMap<String, Value>,
+    /// The dotted path of each of `variables` that is live.
+    live: HashMap<String, String>,
     scopes: HashMap<String, &'a ScopeSpec>,
 }
 
 pub(super) fn lookup_variable<'a>(env: &'a [Frame<'a>], name: &str) -> Option<&'a Value> {
     env.iter().rev().find_map(|frame| frame.variables.get(name))
+}
+
+/// The dotted path of the variable `name` resolves to, if it is live. A
+/// closer variable that isn't live shadows a farther one that is.
+pub(super) fn lookup_live(env: &[Frame], name: &str) -> Option<String> {
+    let frame = env
+        .iter()
+        .rev()
+        .find(|frame| frame.variables.contains_key(name))?;
+    frame.live.get(name).cloned()
 }
 
 fn lookup_scope<'a>(env: &[Frame<'a>], name: &str) -> Option<&'a ScopeSpec> {
@@ -145,6 +157,7 @@ fn build_frame<'a>(
 ) -> Result<Frame<'a>, LoadError> {
     let mut used_overrides: HashSet<&str> = HashSet::new();
     let mut variables: HashMap<String, Value> = HashMap::new();
+    let mut live: HashMap<String, String> = HashMap::new();
     for var_spec in &scope.variables {
         let full_id = namespaced(namespace, &var_spec.id);
         // A value given at load time beats a scope_ref's override, which
@@ -180,6 +193,12 @@ fn build_frame<'a>(
                 id: namespaced(namespace, &var_spec.id),
                 message,
             })?;
+        }
+        if var_spec.live {
+            out.fg
+                .add_variable(&full_id, value.clone())
+                .map_err(|_| LoadError::DuplicateVariableId(full_id.clone()))?;
+            live.insert(var_spec.id.clone(), full_id.clone());
         }
         let variable = Variable {
             id: var_spec.id.clone(),
@@ -218,7 +237,11 @@ fn build_frame<'a>(
         }
     }
 
-    Ok(Frame { variables, scopes })
+    Ok(Frame {
+        variables,
+        live,
+        scopes,
+    })
 }
 
 /// Instantiates one graph level — the root scope (`namespace == ""`,
@@ -357,8 +380,19 @@ fn instantiate_body<'a>(
                     .settings
                     .message_buffer
                     .or(scope.settings.message_buffer);
-                let block = build_block(block_spec, &kind, &full_id, env, message_capacity)?;
-                let handle = out.fg.add_boxed(block);
+                let (block, descriptor) = build_block(
+                    block_spec,
+                    &kind,
+                    &full_id,
+                    namespace,
+                    env,
+                    out.fg.handle(),
+                    message_capacity,
+                )?;
+                let handle = out
+                    .fg
+                    .add_registered(block, full_id.clone(), Some(descriptor));
+                bind_live_params(block_spec, &full_id, handle, env, &mut out.fg)?;
                 ids.insert(block_spec.id.clone(), handle);
                 out.flat_ids.insert(full_id, handle);
             }
@@ -478,6 +512,33 @@ fn instantiate_body<'a>(
     }
 
     Ok(BoundaryPorts { entries, exits })
+}
+
+/// Binds every param of a just-added block that references a live
+/// variable to it.
+fn bind_live_params(
+    block_spec: &BlockSpec,
+    full_id: &str,
+    id: BlockId,
+    env: &[Frame],
+    fg: &mut Flowgraph,
+) -> Result<(), LoadError> {
+    for (param, value) in block_spec.params.iter() {
+        let Some(name) = value.as_scalar().and_then(|t| t.strip_prefix('$')) else {
+            continue;
+        };
+        let Some(variable) = lookup_live(env, name) else {
+            continue;
+        };
+        fg.bind_variable(&variable, id, param)
+            .map_err(|e| LoadError::LiveParam {
+                id: full_id.to_string(),
+                param: param.to_string(),
+                variable: name.to_string(),
+                message: e.to_string(),
+            })?;
+    }
+    Ok(())
 }
 
 /// Evaluates an `enabled` condition against the visible variables.

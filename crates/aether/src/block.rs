@@ -2,8 +2,10 @@
 
 use std::any::Any;
 
+use crate::control::ParamError;
 use crate::message::{MessageInbox, MessageOutbox};
 use crate::port::{InputPort, OutputPort};
+use crate::variable::Value;
 
 /// The result of a single [`Block::work`] call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +125,23 @@ pub trait Block: Any {
     /// that collect or count things override it.
     fn report(&self) -> Option<BlockReport> {
         None
+    }
+
+    /// Changes param `name` while the block runs. Called by the
+    /// scheduler between rounds (see [`crate::control`]), never during
+    /// [`Block::work`]. The default refuses every param; a block that
+    /// overrides this should return [`ParamError::Unknown`] for any param
+    /// it doesn't support changing, and mark the ones it does with
+    /// [`ParamDescriptor::live`](crate::catalog::ParamDescriptor::live)
+    /// in its catalog entry.
+    ///
+    /// For a catalog block, `value` has already been converted to the
+    /// param's type ([`ParamKind::coerce`](crate::catalog::ParamKind::coerce)).
+    /// Other blocks get it as the caller gave it; [`Value::to_f32`] and
+    /// its siblings convert leniently.
+    fn set_param(&mut self, name: &str, value: &Value) -> Result<(), ParamError> {
+        let _ = (name, value);
+        Err(ParamError::Unknown)
     }
 
     /// Type-erased view of this block, used by [`crate::Flowgraph::get`]

@@ -35,6 +35,7 @@ use crate::spec::{LoadError, Params};
 use crate::variable::{DataType, Value};
 
 pub use context::BuildContext;
+pub(crate) use context::Control;
 
 /// Which role a block kind plays in a flowgraph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -118,6 +119,25 @@ impl ParamKind {
     pub fn validate_literal(&self, text: &str) -> Result<(), String> {
         context::validate_literal(*self, text)
     }
+
+    /// Converts `value` (see [`Value::coerce`]) to the type a
+    /// [`crate::Block::set_param`] call for this kind
+    /// receives: an `i32` for [`ParamKind::Usize`] (never negative), a
+    /// `string` for [`ParamKind::Path`]. List params can't be changed
+    /// while a block runs.
+    pub fn coerce(&self, value: &Value) -> Result<Value, String> {
+        let Some(data_type) = self.variable_type() else {
+            return Err(format!(
+                "{} params can't change while a block runs",
+                self.name()
+            ));
+        };
+        let value = value.coerce(data_type)?;
+        if *self == ParamKind::Usize {
+            value.to_usize()?;
+        }
+        Ok(value)
+    }
 }
 
 /// One param a block kind accepts.
@@ -128,6 +148,7 @@ pub struct ParamDescriptor {
     required: bool,
     default: &'static str,
     doc: &'static str,
+    live: bool,
 }
 
 impl ParamDescriptor {
@@ -145,6 +166,7 @@ impl ParamDescriptor {
             required: true,
             default: suggested,
             doc,
+            live: false,
         }
     }
 
@@ -161,6 +183,7 @@ impl ParamDescriptor {
             required: false,
             default,
             doc,
+            live: false,
         }
     }
 
@@ -184,6 +207,21 @@ impl ParamDescriptor {
 
     pub fn doc(&self) -> &'static str {
         self.doc
+    }
+
+    /// Marks the param as changeable while the block runs. The block's
+    /// [`crate::Block::set_param`] must accept it; the
+    /// catalog tests check that it does, and that it refuses every param
+    /// not marked live.
+    pub const fn live(mut self) -> Self {
+        self.live = true;
+        self
+    }
+
+    /// Whether the param can change while the block runs (see
+    /// [`crate::control`]).
+    pub fn is_live(&self) -> bool {
+        self.live
     }
 }
 
@@ -323,6 +361,11 @@ impl BlockDescriptor {
         self
     }
 
+    pub fn output_labeled<T: 'static>(mut self, label: &'static str) -> Self {
+        self.outputs.push(PortDescriptor::of::<T>(Some(label)));
+        self
+    }
+
     pub fn message_input<M: 'static>(mut self) -> Self {
         self.message_inputs.push(PortDescriptor::of::<M>(None));
         self
@@ -413,7 +456,7 @@ impl BlockDescriptor {
         params: &Params,
         message_capacity: Option<usize>,
     ) -> Result<Box<dyn Block>, LoadError> {
-        self.instantiate_with(name, name, params, &|_| None, message_capacity)
+        self.instantiate_with(name, name, params, &|_| None, message_capacity, None)
     }
 
     /// [`BlockDescriptor::instantiate`] with a dotted `full_id` for error
@@ -425,6 +468,7 @@ impl BlockDescriptor {
         params: &Params,
         lookup: &dyn Fn(&str) -> Option<Value>,
         message_capacity: Option<usize>,
+        control: Option<Control<'_>>,
     ) -> Result<Box<dyn Block>, LoadError> {
         if let Some((param, _)) = params.iter().find(|(p, _)| self.param_named(p).is_none()) {
             return Err(LoadError::UnknownParam {
@@ -433,7 +477,10 @@ impl BlockDescriptor {
                 param: param.to_string(),
             });
         }
-        let ctx = BuildContext::new(name, full_id, self, params, lookup, message_capacity);
+        let mut ctx = BuildContext::new(name, full_id, self, params, lookup, message_capacity);
+        if let Some(control) = control {
+            ctx = ctx.with_control(control);
+        }
         self.build(&ctx)
     }
 }

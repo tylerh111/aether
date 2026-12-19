@@ -86,6 +86,15 @@ pub enum LoadError {
     /// variable the spec declares (dotted for one inside a scope
     /// instance, e.g. `"stage.factor"`).
     UnknownVariableOverride(String),
+    /// A param references a live variable, but it can't follow one: it
+    /// isn't a live param of its block kind, or the variable's value
+    /// doesn't fit it.
+    LiveParam {
+        id: String,
+        param: String,
+        variable: String,
+        message: String,
+    },
     /// A block that does its own I/O at construction time (e.g.
     /// `tcp_line_source` connecting) failed to do so.
     BlockIo { id: String, message: String },
@@ -154,6 +163,15 @@ impl fmt::Display for LoadError {
             LoadError::Condition { id, message } => {
                 write!(f, "'{id}' has an invalid enabled condition: {message}")
             }
+            LoadError::LiveParam {
+                id,
+                param,
+                variable,
+                message,
+            } => write!(
+                f,
+                "block '{id}' param '{param}' can't follow live variable '${variable}': {message}"
+            ),
             LoadError::UnknownVariableOverride(id) => write!(
                 f,
                 "variable '{id}' was given a value at load time, but the spec declares no such variable"

@@ -78,6 +78,14 @@ fn every_kind_built_from_gui_defaults_loads_with_the_real_loader() {
     // What the GUI writes must be what aether accepts.
     for d in catalog::blocks().iter().filter(|d| !d.is_opens_resources()) {
         let mut doc = Document::new();
+        // The live variable a new variable_setter points at.
+        doc.spec.scope.variables.push(spec::VariableSpec {
+            id: "gain".into(),
+            data_type: "f32".into(),
+            value: "1.0".into(),
+            access: None,
+            live: true,
+        });
         doc.add_block(&[], d.kind(), [0.0, 0.0]);
         for format in spec::SpecFormat::ALL {
             let text = spec::serialize(&doc.spec, format).unwrap();

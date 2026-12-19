@@ -274,7 +274,7 @@ Every change is recorded in [CHANGES.md](CHANGES.md).
   - [ ] Keep running while a threaded source is still alive, so a slow producer on its own isn't cut off early.
   - [ ] Order blocks upstream-first automatically instead of relying on the order they were added.
   - [ ] Check a graph before it runs and report unconnected inputs and outputs.
-  - [ ] Add a stop handle that cancels a running flowgraph from another thread.
+  - [x] Add a stop handle that cancels a running flowgraph from another thread.
   - [ ] Add a multithreaded scheduler with bounded queues for backpressure.
 - **Blocks and data**
   - [ ] Add a complex-number item type with its wire format.
@@ -284,7 +284,7 @@ Every change is recorded in [CHANGES.md](CHANGES.md).
 - **Specs and extensibility**
   - [ ] Let applications and plugins register their own block kinds in the catalog.
   - [ ] Route message connections through scope `entry` and `exit` boundaries.
-  - [ ] Wire spec variables to live `SharedVar`s, so a variable's `access` setting takes effect.
+  - [ ] Make a live variable's `access` setting choose how its value is shared between threads.
   - [ ] Publish a JSON Schema for spec files.
 - **Tools and distribution**
   - [ ] Add a Stop button to the studio for runs that never end.

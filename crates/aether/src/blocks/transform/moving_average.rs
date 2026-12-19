@@ -2,7 +2,9 @@ use std::any::Any;
 use std::collections::VecDeque;
 
 use crate::block::{Block, WorkStatus};
+use crate::control::ParamError;
 use crate::port::{InputPort, OutputPort};
+use crate::variable::Value;
 
 /// A running-mean filter over the last `window` samples.
 ///
@@ -76,6 +78,23 @@ impl Block for MovingAverage {
         } else {
             WorkStatus::Idle
         }
+    }
+
+    fn set_param(&mut self, name: &str, value: &Value) -> Result<(), ParamError> {
+        match name {
+            "window" => {
+                let window = value.to_usize()?;
+                if window == 0 {
+                    return Err(ParamError::Invalid("the window must be at least 1".into()));
+                }
+                self.window = window;
+                while self.history.len() > window {
+                    self.sum -= self.history.pop_front().expect("longer than the window");
+                }
+            }
+            _ => return Err(ParamError::Unknown),
+        }
+        Ok(())
     }
 
     fn as_any(&self) -> &dyn Any {

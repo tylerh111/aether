@@ -584,6 +584,7 @@ impl Document {
             data_type: "f32".to_string(),
             value: "0.0".to_string(),
             access: None,
+            live: false,
         });
         id
     }

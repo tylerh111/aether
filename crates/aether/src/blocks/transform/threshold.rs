@@ -1,8 +1,10 @@
 use std::any::Any;
 
 use crate::block::{Block, WorkStatus};
+use crate::control::ParamError;
 use crate::message::MessageOutbox;
 use crate::port::{InputPort, OutputPort};
+use crate::variable::Value;
 
 /// Passes every f32 sample through unchanged, and additionally sends a
 /// `String` message on its message output whenever a sample exceeds a
@@ -80,6 +82,14 @@ impl Block for Threshold {
         } else {
             WorkStatus::Idle
         }
+    }
+
+    fn set_param(&mut self, name: &str, value: &Value) -> Result<(), ParamError> {
+        match name {
+            "threshold" => self.threshold = value.to_f32()?,
+            _ => return Err(ParamError::Unknown),
+        }
+        Ok(())
     }
 
     fn num_message_outputs(&self) -> usize {

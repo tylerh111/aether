@@ -53,7 +53,7 @@ fn load_options_override_variables() {
     assert_eq!(collected(&loaded), [2.0]);
     assert_eq!(
         loaded.variable("use_b"),
-        Some(&aether::variable::Value::Bool(true))
+        Some(aether::variable::Value::Bool(true))
     );
 }
 

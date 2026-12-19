@@ -148,6 +148,9 @@ Some notes:
   `MessageLog` (receives) are complete examples in
   `crates/aether/src/blocks/`.
 - **Blocking I/O** belongs in a `ThreadedSource` closure, not in `work`.
+- **Live params:** override `set_param` to let a param change while the
+  block runs (see
+  [Making your own blocks tunable](live-control.md#making-your-own-blocks-tunable)).
 - **Files:** for a new item type in the file blocks and stdin/stdout,
   implement `aether::io::WireFormat` (see [File formats](file-formats.md)).
 
@@ -187,8 +190,9 @@ That is the whole change. The block can now be used in spec files:
 |----------------|----------|
 | `.param(ParamDescriptor::required(name, kind, suggested, doc))` | A required param. `suggested` pre-fills new blocks. |
 | `.param(ParamDescriptor::optional(name, kind, default, doc))` | An optional param and the value used when it's left out. |
+| `.param(ParamDescriptor::required(..).live())` | A param that can change while the block runs. The block's `set_param` must accept it. |
 | `.input::<T>()` / `.input_labeled::<T>("a")` | A data input, optionally labeled. |
-| `.output::<T>()` | A data output. |
+| `.output::<T>()` / `.output_labeled::<T>("a")` | A data output, optionally labeled. |
 | `.message_input::<M>()` / `.message_output::<M>()` | A message port. |
 | `.opens_resources()` | Building opens a file or socket, so tools won't build it just to inspect it. |
 | `.build_with(fn)` | The constructor. It receives a `BuildContext` and returns `Result<Box<dyn Block>, LoadError>`. |
@@ -202,7 +206,9 @@ Inside `build_with`, read params through the `BuildContext`:
 `ctx.path(..)`, `ctx.f32_list(..)`, `ctx.i32_list(..)`. These resolve
 `$variables`, apply defaults, and produce precise `LoadError`s.
 `ctx.name()` is the block's id, and `ctx.message_capacity()` is the
-`message_buffer` setting that applies to it. For a resource that fails
+`message_buffer` setting that applies to it. A block that changes other
+blocks gets the flowgraph's handle from `ctx.handle()?`, and names them
+with `ctx.block_path(id)` and `ctx.live_variable(name)`. For a resource that fails
 to open, return `LoadError::BlockIo`.
 
 ### Mistakes the tests catch
@@ -212,7 +218,9 @@ to open, return `LoadError::BlockIo`.
 - `build_with` reads a param the descriptor doesn't declare, or reads
   it as the wrong kind;
 - the declared ports (count or types) differ from the built block's;
-- kinds or param names repeat, or a default doesn't parse as its kind.
+- kinds or param names repeat, or a default doesn't parse as its kind;
+- a param marked `.live()` is refused by the block's `set_param`, or one
+  that isn't is accepted.
 
 So a descriptor can't silently drift from the block it builds.
 

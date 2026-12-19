@@ -9,11 +9,14 @@ pub(super) trait AnyQueue: Any {
     fn len(&self) -> usize;
     fn is_closed(&self) -> bool;
     fn close(&mut self);
+    fn add_upstream(&mut self);
+    fn upstreams(&self) -> usize;
 }
 
 pub(super) struct Queue<T> {
     pub(super) items: VecDeque<T>,
     closed: bool,
+    upstreams: usize,
 }
 
 impl<T> Queue<T> {
@@ -21,6 +24,7 @@ impl<T> Queue<T> {
         Queue {
             items: VecDeque::new(),
             closed: false,
+            upstreams: 0,
         }
     }
 }
@@ -40,5 +44,13 @@ impl<T: 'static> AnyQueue for Queue<T> {
 
     fn close(&mut self) {
         self.closed = true;
+    }
+
+    fn add_upstream(&mut self) {
+        self.upstreams += 1;
+    }
+
+    fn upstreams(&self) -> usize {
+        self.upstreams
     }
 }

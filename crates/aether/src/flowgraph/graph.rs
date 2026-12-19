@@ -1,6 +1,11 @@
 use std::fmt;
+use std::sync::Arc;
 
 use crate::block::{Block, WorkStatus};
+use crate::catalog::{self, BlockDescriptor, Control};
+use crate::control::{BlockRef, ControlError, Handle, ParamError, Shared};
+use crate::spec::{LoadError, Params};
+use crate::variable::Value;
 
 use super::block_id::BlockId;
 use super::error::ConnectError;
@@ -23,6 +28,7 @@ use super::error::ConnectError;
 pub struct Flowgraph {
     blocks: Vec<Box<dyn Block>>,
     done: Vec<bool>,
+    control: Arc<Shared>,
 }
 
 impl fmt::Debug for Flowgraph {
@@ -42,6 +48,7 @@ impl Flowgraph {
         Self {
             blocks: Vec::new(),
             done: Vec::new(),
+            control: Arc::new(Shared::default()),
         }
     }
 
@@ -53,10 +60,170 @@ impl Flowgraph {
     /// Adds an already-boxed block to the flowgraph and returns a handle
     /// to it. Useful when the concrete block type is only known at
     /// runtime, e.g. when building a flowgraph from [`crate::spec`].
+    ///
+    /// The block can be found by its [`Block::name`] (see
+    /// [`Flowgraph::find`]) unless an earlier block already took it.
     pub fn add_boxed(&mut self, block: Box<dyn Block>) -> BlockId {
+        let name = block.name().to_string();
+        self.add_registered(block, name, None)
+    }
+
+    /// Adds `block` under `name`, with the catalog entry it was built
+    /// from (which lets handles check param changes before queuing them).
+    pub(crate) fn add_registered(
+        &mut self,
+        block: Box<dyn Block>,
+        name: String,
+        descriptor: Option<&'static BlockDescriptor>,
+    ) -> BlockId {
+        let id = BlockId(self.blocks.len());
+        self.control.state().register(id, name, descriptor);
         self.blocks.push(block);
         self.done.push(false);
-        BlockId(self.blocks.len() - 1)
+        id
+    }
+
+    /// Builds a block of catalog kind `kind` called `name` (see
+    /// [`catalog::instantiate`]) and adds it. Unlike adding a block built
+    /// on its own, this gives the block the flowgraph's [`Handle`], which
+    /// kinds such as `param_setter` need, and lets handles check changes
+    /// to its params against its catalog entry.
+    pub fn add_kind(
+        &mut self,
+        kind: &str,
+        name: &str,
+        params: &Params,
+        message_capacity: Option<usize>,
+    ) -> Result<BlockId, LoadError> {
+        let descriptor = catalog::find(kind).ok_or_else(|| LoadError::UnknownBlockKind {
+            id: name.to_string(),
+            kind: kind.to_string(),
+        })?;
+        let control = Control {
+            handle: self.handle(),
+            namespace: "",
+            live_variable: None,
+        };
+        let block = descriptor.instantiate_with(
+            name,
+            name,
+            params,
+            &|_| None,
+            message_capacity,
+            Some(control),
+        )?;
+        Ok(self.add_registered(block, name.to_string(), Some(descriptor)))
+    }
+
+    /// A [`Handle`] for changing this flowgraph while it runs, from this
+    /// thread or another. See [`crate::control`].
+    pub fn handle(&self) -> Handle {
+        Handle::new(self.control.clone())
+    }
+
+    /// The block called `name`: its spec path for a flowgraph loaded from
+    /// a spec, otherwise the name it was added with.
+    pub fn find(&self, name: &str) -> Option<BlockId> {
+        self.control.state().find(name)
+    }
+
+    /// Changes param `param` of `block` now. See [`Block::set_param`].
+    pub fn set_param(
+        &mut self,
+        block: impl Into<BlockRef>,
+        param: &str,
+        value: impl Into<Value>,
+    ) -> Result<(), ControlError> {
+        let (id, value) = self
+            .control
+            .state()
+            .check_param(&block.into(), param, value.into())?;
+        self.apply(id, param, &value)
+    }
+
+    fn apply(&mut self, id: BlockId, param: &str, value: &Value) -> Result<(), ControlError> {
+        let label = || self.control.state().label(id).to_string();
+        match self.blocks[id.0].set_param(param, value) {
+            Ok(()) => Ok(()),
+            Err(ParamError::Unknown) => Err(ControlError::NotTunable {
+                block: label(),
+                param: param.to_string(),
+            }),
+            Err(ParamError::Invalid(message)) => Err(ControlError::InvalidValue {
+                block: label(),
+                param: param.to_string(),
+                message,
+            }),
+        }
+    }
+
+    /// Declares live variable `name` with a starting value, whose type
+    /// is the variable's type from then on. Bind params to it with
+    /// [`Flowgraph::bind_variable`].
+    pub fn add_variable(
+        &mut self,
+        name: &str,
+        value: impl Into<Value>,
+    ) -> Result<(), ControlError> {
+        self.control.state().add_variable(name, value.into())
+    }
+
+    /// Binds param `param` of `block` to live variable `variable`, and
+    /// sets the param to the variable's current value. From then on,
+    /// setting the variable sets the param.
+    pub fn bind_variable(
+        &mut self,
+        variable: &str,
+        block: impl Into<BlockRef>,
+        param: &str,
+    ) -> Result<(), ControlError> {
+        let (id, value) = self.control.state().bind(variable, &block.into(), param)?;
+        self.apply(id, param, &value).inspect_err(|_| {
+            self.control.state().unbind(variable, id, param);
+        })
+    }
+
+    /// Sets live variable `name`, and every param bound to it, now.
+    pub fn set_variable(
+        &mut self,
+        name: &str,
+        value: impl Into<Value>,
+    ) -> Result<(), ControlError> {
+        let commands = self.control.state().update_variable(name, value.into())?;
+        for command in commands {
+            self.apply(command.block, &command.param, &command.value)?;
+        }
+        Ok(())
+    }
+
+    /// The current value of live variable `name`.
+    pub fn variable(&self, name: &str) -> Option<Value> {
+        self.control.state().variable(name)
+    }
+
+    /// Every live variable and its current value, sorted by name.
+    pub fn variables(&self) -> Vec<(String, Value)> {
+        self.control.state().variables()
+    }
+
+    /// Takes the errors from changes that failed after they were queued:
+    /// a block without a catalog entry refusing a value, or a block
+    /// reporting one with [`Handle::report_error`].
+    pub fn take_control_errors(&mut self) -> Vec<ControlError> {
+        self.control.state().take_errors()
+    }
+
+    /// Applies every change queued through a [`Handle`], returning
+    /// whether there were any.
+    fn apply_pending(&mut self) -> bool {
+        let pending = self.control.state().take_pending();
+        let any = !pending.is_empty();
+        for command in pending {
+            if let Err(e) = self.apply(command.block, &command.param, &command.value) {
+                self.control.state().push_error(e);
+            }
+        }
+        any
     }
 
     /// Connects output port `src_port` of `src` to input port `dst_port`
@@ -132,9 +299,16 @@ impl Flowgraph {
     /// after its recipient in insertion order) is guaranteed to be
     /// delivered on the following round rather than silently dropped
     /// once data processing alone would have stopped the loop.
+    ///
+    /// Each round starts by applying the changes queued through a
+    /// [`Handle`] (which counts as progress) and checking for
+    /// [`Handle::stop`], which ends the run there.
     pub fn run(&mut self) {
         loop {
-            let mut progressed = false;
+            if self.control.take_stop() {
+                break;
+            }
+            let mut progressed = self.apply_pending();
 
             for (i, block) in self.blocks.iter_mut().enumerate() {
                 if self.done[i] {

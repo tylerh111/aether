@@ -200,14 +200,15 @@ overrides the scope's value.
 | `id` | Unique within its scope. Referenced as `$id`. |
 | `type` | One of `i32`, `f32`, `bool`, `string`. There is no type inference. |
 | `value` | Text, parsed according to `type`. An invalid value is a load error. |
-| `access` | `safe` (the default) or `unsafe`. Validated, and reserved for live shared variables (see [Threads](concepts.md#threads)). A `$name` reference always resolves to a one-time snapshot. |
+| `access` | `safe` (the default) or `unsafe`. Validated, but only used by a `SharedVar` wired up in code (see [Threads](concepts.md#threads)). |
+| `live` | `true` makes the variable changeable while the flowgraph runs. Every param that references it follows it, so each must be a live param. Without it, a `$name` reference is resolved once, when the spec loads. See [Live variables](live-control.md#live-variables). |
 
 **Lookup** walks outward. A block can use a variable declared in its own
 scope or in any enclosing scope. A closer declaration shadows a farther
 one with the same name.
 
-After loading, `loaded.variable("gain_var")` returns the resolved
-`Value`.
+After loading, `loaded.variable("gain_var")` returns its `Value`: the
+current value for a live variable, and the loaded value otherwise.
 
 ## Choosing at load time
 
@@ -488,4 +489,5 @@ involved. The main groups:
 | Variables | `InvalidVariableType`, `InvalidVariableValue`, `InvalidVariableAccess`, `DuplicateVariableId`, `UnknownVariable`, `VariableTypeMismatch` |
 | Wiring and scopes | `Connect` (type mismatch), `Scope` |
 | Load-time choices | `Condition` (a bad `enabled` value), `UnknownVariableOverride` |
+| Live variables | `LiveParam` (a param that can't follow a live variable) |
 | Resources | `BlockIo` (a file or socket failed to open while building) |

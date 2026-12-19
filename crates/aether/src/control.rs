@@ -1,0 +1,448 @@
+//! Changing a flowgraph while it runs: live params, live variables, and
+//! stopping a run.
+//!
+//! A block opts in to having a param changed by implementing
+//! [`Block::set_param`](crate::Block::set_param); catalog kinds mark
+//! such params with
+//! [`ParamDescriptor::live`](crate::catalog::ParamDescriptor::live).
+//!
+//! There are two ways in:
+//!
+//! - Directly on the [`Flowgraph`](crate::Flowgraph), between runs:
+//!   [`Flowgraph::set_param`](crate::Flowgraph::set_param) and
+//!   [`Flowgraph::set_variable`](crate::Flowgraph::set_variable) take
+//!   effect at once.
+//! - Through a [`Handle`] from
+//!   [`Flowgraph::handle`](crate::Flowgraph::handle), during a run. A
+//!   handle can be cloned and sent to other threads, and blocks can keep
+//!   one too. Its changes are queued and applied by the scheduler at the
+//!   start of its next round, so a block never sees a param change in the
+//!   middle of `work()`.
+//!
+//! A **live variable** is a named value with any number of block params
+//! bound to it. Setting the variable sets every bound param. Specs
+//! declare them with `"live": true`; in code, use
+//! [`Flowgraph::add_variable`](crate::Flowgraph::add_variable) and
+//! [`Flowgraph::bind_variable`](crate::Flowgraph::bind_variable).
+//!
+//! ```
+//! use aether::blocks::{Scale, VectorSink, VectorSource};
+//! use aether::Flowgraph;
+//!
+//! let mut fg = Flowgraph::new();
+//! let src = fg.add(VectorSource::new("src", vec![1.0_f32, 2.0]));
+//! let amp = fg.add(Scale::new("amp", 1.0));
+//! let dst = fg.add(VectorSink::<f32>::new("dst"));
+//! fg.connect(src, 0, amp, 0).unwrap();
+//! fg.connect(amp, 0, dst, 0).unwrap();
+//!
+//! fg.add_variable("volume", 1.0_f32).unwrap();
+//! fg.bind_variable("volume", "amp", "gain").unwrap();
+//! fg.set_variable("volume", 10.0_f32).unwrap();
+//!
+//! fg.run();
+//! assert_eq!(fg.get::<VectorSink<f32>>(dst).unwrap().data(), &[10.0, 20.0]);
+//! ```
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::catalog::BlockDescriptor;
+use crate::flowgraph::BlockId;
+use crate::variable::Value;
+
+/// Why [`Block::set_param`](crate::Block::set_param) refused a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParamError {
+    /// The block has no param by that name that can change while it
+    /// runs.
+    Unknown,
+    /// The value isn't acceptable, for the reason given.
+    Invalid(String),
+}
+
+impl From<String> for ParamError {
+    fn from(message: String) -> Self {
+        ParamError::Invalid(message)
+    }
+}
+
+/// Everything that can go wrong changing a flowgraph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlError {
+    /// No block has that name (or the id is from another flowgraph).
+    UnknownBlock(String),
+    /// The block has no param by that name that can change while it
+    /// runs.
+    NotTunable { block: String, param: String },
+    /// The block rejected the value.
+    InvalidValue {
+        block: String,
+        param: String,
+        message: String,
+    },
+    /// No live variable has that name.
+    UnknownVariable(String),
+    /// A live variable by that name already exists.
+    DuplicateVariable(String),
+    /// The value doesn't fit the variable's type.
+    VariableType { variable: String, message: String },
+}
+
+impl fmt::Display for ControlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ControlError::UnknownBlock(b) => write!(f, "no block named '{b}'"),
+            ControlError::NotTunable { block, param } => write!(
+                f,
+                "block '{block}' has no param '{param}' that can change while it runs"
+            ),
+            ControlError::InvalidValue {
+                block,
+                param,
+                message,
+            } => write!(f, "block '{block}' param '{param}': {message}"),
+            ControlError::UnknownVariable(v) => write!(f, "no live variable named '{v}'"),
+            ControlError::DuplicateVariable(v) => {
+                write!(f, "a live variable named '{v}' already exists")
+            }
+            ControlError::VariableType { variable, message } => {
+                write!(f, "variable '{variable}': {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ControlError {}
+
+/// A block, by id or by name.
+///
+/// A block's name is its spec path for a flowgraph loaded from a spec
+/// (`"stage.gain"`), and otherwise the [`Block::name`](crate::Block::name)
+/// it was added with. If two blocks share a name, the first one added
+/// keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockRef {
+    Id(BlockId),
+    Name(String),
+}
+
+impl From<BlockId> for BlockRef {
+    fn from(id: BlockId) -> Self {
+        BlockRef::Id(id)
+    }
+}
+
+impl From<&str> for BlockRef {
+    fn from(name: &str) -> Self {
+        BlockRef::Name(name.to_string())
+    }
+}
+
+impl From<String> for BlockRef {
+    fn from(name: String) -> Self {
+        BlockRef::Name(name)
+    }
+}
+
+impl From<&String> for BlockRef {
+    fn from(name: &String) -> Self {
+        BlockRef::Name(name.clone())
+    }
+}
+
+/// One queued param change.
+pub(crate) struct Command {
+    pub(crate) block: BlockId,
+    pub(crate) param: String,
+    pub(crate) value: Value,
+}
+
+struct LiveVariable {
+    value: Value,
+    bindings: Vec<(BlockId, String)>,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pending: Vec<Command>,
+    errors: Vec<ControlError>,
+    names: HashMap<String, BlockId>,
+    labels: Vec<String>,
+    descriptors: Vec<Option<&'static BlockDescriptor>>,
+    variables: BTreeMap<String, LiveVariable>,
+}
+
+impl State {
+    pub(crate) fn register(
+        &mut self,
+        id: BlockId,
+        name: String,
+        descriptor: Option<&'static BlockDescriptor>,
+    ) {
+        debug_assert_eq!(id.index(), self.labels.len());
+        self.names.entry(name.clone()).or_insert(id);
+        self.labels.push(name);
+        self.descriptors.push(descriptor);
+    }
+
+    pub(crate) fn label(&self, id: BlockId) -> &str {
+        &self.labels[id.index()]
+    }
+
+    fn resolve(&self, block: &BlockRef) -> Result<BlockId, ControlError> {
+        match block {
+            BlockRef::Id(id) if id.index() < self.labels.len() => Ok(*id),
+            BlockRef::Id(id) => Err(ControlError::UnknownBlock(format!("#{}", id.index()))),
+            BlockRef::Name(name) => self
+                .names
+                .get(name)
+                .copied()
+                .ok_or_else(|| ControlError::UnknownBlock(name.clone())),
+        }
+    }
+
+    /// Checks a change against the block's catalog entry, if it has one,
+    /// and converts the value to the param's type. Blocks without a
+    /// catalog entry get the value as given and check it themselves.
+    fn prepare(&self, id: BlockId, param: &str, value: Value) -> Result<Value, ControlError> {
+        let Some(descriptor) = self.descriptors[id.index()] else {
+            return Ok(value);
+        };
+        let not_tunable = || ControlError::NotTunable {
+            block: self.label(id).to_string(),
+            param: param.to_string(),
+        };
+        let p = descriptor.param_named(param).ok_or_else(not_tunable)?;
+        if !p.is_live() {
+            return Err(not_tunable());
+        }
+        p.kind()
+            .coerce(&value)
+            .map_err(|message| ControlError::InvalidValue {
+                block: self.label(id).to_string(),
+                param: param.to_string(),
+                message,
+            })
+    }
+
+    pub(crate) fn take_pending(&mut self) -> Vec<Command> {
+        std::mem::take(&mut self.pending)
+    }
+
+    pub(crate) fn push_error(&mut self, error: ControlError) {
+        self.errors.push(error);
+    }
+
+    pub(crate) fn take_errors(&mut self) -> Vec<ControlError> {
+        std::mem::take(&mut self.errors)
+    }
+
+    pub(crate) fn find(&self, name: &str) -> Option<BlockId> {
+        self.names.get(name).copied()
+    }
+
+    /// Resolves and checks a param change without applying it.
+    pub(crate) fn check_param(
+        &self,
+        block: &BlockRef,
+        param: &str,
+        value: Value,
+    ) -> Result<(BlockId, Value), ControlError> {
+        let id = self.resolve(block)?;
+        let value = self.prepare(id, param, value)?;
+        Ok((id, value))
+    }
+
+    pub(crate) fn add_variable(&mut self, name: &str, value: Value) -> Result<(), ControlError> {
+        if self.variables.contains_key(name) {
+            return Err(ControlError::DuplicateVariable(name.to_string()));
+        }
+        self.variables.insert(
+            name.to_string(),
+            LiveVariable {
+                value,
+                bindings: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Records a binding and returns the variable's current value,
+    /// converted for the param.
+    pub(crate) fn bind(
+        &mut self,
+        variable: &str,
+        block: &BlockRef,
+        param: &str,
+    ) -> Result<(BlockId, Value), ControlError> {
+        let current = self
+            .variables
+            .get(variable)
+            .ok_or_else(|| ControlError::UnknownVariable(variable.to_string()))?
+            .value
+            .clone();
+        let (id, value) = self.check_param(block, param, current)?;
+        let var = self.variables.get_mut(variable).expect("checked above");
+        if !var.bindings.iter().any(|(b, p)| *b == id && p == param) {
+            var.bindings.push((id, param.to_string()));
+        }
+        Ok((id, value))
+    }
+
+    pub(crate) fn unbind(&mut self, variable: &str, id: BlockId, param: &str) {
+        if let Some(var) = self.variables.get_mut(variable) {
+            var.bindings.retain(|(b, p)| !(*b == id && p == param));
+        }
+    }
+
+    /// Stores a new variable value and returns the param changes it
+    /// causes.
+    pub(crate) fn update_variable(
+        &mut self,
+        name: &str,
+        value: Value,
+    ) -> Result<Vec<Command>, ControlError> {
+        let var = self
+            .variables
+            .get(name)
+            .ok_or_else(|| ControlError::UnknownVariable(name.to_string()))?;
+        let value =
+            value
+                .coerce(var.value.data_type())
+                .map_err(|message| ControlError::VariableType {
+                    variable: name.to_string(),
+                    message,
+                })?;
+        let mut commands = Vec::with_capacity(var.bindings.len());
+        for (id, param) in &var.bindings {
+            let converted = self.prepare(*id, param, value.clone())?;
+            commands.push(Command {
+                block: *id,
+                param: param.clone(),
+                value: converted,
+            });
+        }
+        self.variables.get_mut(name).expect("checked above").value = value;
+        Ok(commands)
+    }
+
+    pub(crate) fn variable(&self, name: &str) -> Option<Value> {
+        self.variables.get(name).map(|v| v.value.clone())
+    }
+
+    pub(crate) fn variables(&self) -> Vec<(String, Value)> {
+        self.variables
+            .iter()
+            .map(|(k, v)| (k.clone(), v.value.clone()))
+            .collect()
+    }
+}
+
+/// What a [`Flowgraph`](crate::Flowgraph) shares with its handles.
+#[derive(Default)]
+pub(crate) struct Shared {
+    stop: AtomicBool,
+    state: Mutex<State>,
+}
+
+impl Shared {
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
+        // A panic while holding the lock can't leave the state half
+        // updated in a way that matters, so a poisoned lock is still
+        // usable.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Clears a pending stop request, returning whether there was one.
+    pub(crate) fn take_stop(&self) -> bool {
+        self.stop.swap(false, Ordering::SeqCst)
+    }
+}
+
+/// Changes a running [`Flowgraph`](crate::Flowgraph) from anywhere: other
+/// threads, callbacks, or blocks. Cheap to clone; every clone controls
+/// the same flowgraph. See the [module docs](self).
+///
+/// Changes are checked when they are made, as far as possible: an
+/// unknown block or variable, a param its catalog entry doesn't mark as
+/// live, or a value of the wrong type is an error straight away. A block
+/// without a catalog entry checks the value itself when the change is
+/// applied; if it refuses, the error is kept for
+/// [`Flowgraph::take_control_errors`](crate::Flowgraph::take_control_errors).
+#[derive(Clone)]
+pub struct Handle {
+    shared: Arc<Shared>,
+}
+
+impl fmt::Debug for Handle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Handle").finish_non_exhaustive()
+    }
+}
+
+impl Handle {
+    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+        Self { shared }
+    }
+
+    /// Queues a change to param `param` of `block`.
+    pub fn set_param(
+        &self,
+        block: impl Into<BlockRef>,
+        param: &str,
+        value: impl Into<Value>,
+    ) -> Result<(), ControlError> {
+        let mut state = self.shared.state();
+        let (id, value) = state.check_param(&block.into(), param, value.into())?;
+        state.pending.push(Command {
+            block: id,
+            param: param.to_string(),
+            value,
+        });
+        Ok(())
+    }
+
+    /// Sets live variable `name` and queues a change to every param bound
+    /// to it. The value is converted to the variable's type (an `i32`
+    /// for an `f32` variable, or text in any case), and the new value is
+    /// visible to [`Handle::variable`] at once.
+    pub fn set_variable(&self, name: &str, value: impl Into<Value>) -> Result<(), ControlError> {
+        let mut state = self.shared.state();
+        let commands = state.update_variable(name, value.into())?;
+        state.pending.extend(commands);
+        Ok(())
+    }
+
+    /// The current value of live variable `name`.
+    pub fn variable(&self, name: &str) -> Option<Value> {
+        self.shared.state().variable(name)
+    }
+
+    /// Every live variable and its current value, sorted by name.
+    pub fn variables(&self) -> Vec<(String, Value)> {
+        self.shared.state().variables()
+    }
+
+    /// The block called `name`, if there is one.
+    pub fn find(&self, name: &str) -> Option<BlockId> {
+        self.shared.state().find(name)
+    }
+
+    /// Asks the flowgraph to stop. A running
+    /// [`Flowgraph::run`](crate::Flowgraph::run) returns before its next
+    /// round; if none is running, the next one returns straight away.
+    /// Blocks are left as they are, so a later `run` carries on.
+    pub fn stop(&self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Records an error for
+    /// [`Flowgraph::take_control_errors`](crate::Flowgraph::take_control_errors),
+    /// for changes made by blocks, which have nowhere to return one.
+    pub fn report_error(&self, error: ControlError) {
+        self.shared.state().push_error(error);
+    }
+}

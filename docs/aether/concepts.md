@@ -76,9 +76,11 @@ one closes.
 
 `Flowgraph::run` works in **rounds**. In each round it:
 
-1. Calls `work()` on every block that isn't done yet, **in the order the
+1. Applies the changes queued through a `Handle`, or returns if a stop
+   was requested (see [Changing a running flowgraph](live-control.md)).
+2. Calls `work()` on every block that isn't done yet, **in the order the
    blocks were added**.
-2. Calls `handle_messages()` on every block, done or not (see
+3. Calls `handle_messages()` on every block, done or not (see
    [Messages](#messages)).
 
 `work()` returns a `WorkStatus`:
@@ -90,7 +92,8 @@ one closes.
 | `Done` | Finished for good. `work()` is never called again. |
 
 `run` returns after a round in which no block made progress (every
-block was `Idle` or already `Done`) and no messages were waiting.
+block was `Idle` or already `Done`), no messages were waiting, and no
+changes were applied.
 Because blocks run in insertion order, **add blocks upstream first**.
 Then data a source produces in a round reaches its consumers in the same
 round. Out-of-order graphs still finish correctly, they just take more

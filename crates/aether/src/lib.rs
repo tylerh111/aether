@@ -26,6 +26,10 @@
 //! format — built on [`io`], which also has functions to convert a file
 //! from one of those formats to another.
 //!
+//! Some block params can change while a flowgraph runs, directly or
+//! through a thread-safe [`control::Handle`], which can also stop a run;
+//! see [`control`].
+//!
 //! Flowgraphs can also be described in a JSON, TOML, or XML file and
 //! loaded with [`spec::from_file`] instead of being wired up in code —
 //! see the [`spec`] module. Spec files can declare named, typed
@@ -55,6 +59,7 @@
 pub mod block;
 pub mod blocks;
 pub mod catalog;
+pub mod control;
 pub mod dynamic;
 pub mod flowgraph;
 pub mod io;
@@ -77,6 +82,8 @@ mod guide_doctests {
     struct SpecFormat;
     #[doc = include_str!("../../../docs/aether/custom-blocks.md")]
     struct CustomBlocks;
+    #[doc = include_str!("../../../docs/aether/live-control.md")]
+    struct LiveControl;
     #[doc = include_str!("../../../docs/aether/file-formats.md")]
     struct FileFormats;
 }

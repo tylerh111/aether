@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::control::{BlockRef, ControlError, Handle};
 use crate::flowgraph::BlockId;
 use crate::variable::Value;
 use crate::{Block, BlockReport, Flowgraph};
@@ -35,11 +36,14 @@ impl LoadedFlowgraph {
         self.block_ids.get(id).copied()
     }
 
-    /// The resolved value of the variable declared with the given
-    /// spec-file `id`, if any. For a variable declared inside a scope
-    /// instance, `id` is the dotted path, e.g. `"stage.factor"`.
-    pub fn variable(&self, id: &str) -> Option<&Value> {
-        self.variables.get(id)
+    /// The value of the variable declared with the given spec-file `id`,
+    /// if any: its current value for a live variable, otherwise the value
+    /// it had when the spec loaded. For a variable declared inside a
+    /// scope instance, `id` is the dotted path, e.g. `"stage.factor"`.
+    pub fn variable(&self, id: &str) -> Option<Value> {
+        self.flowgraph
+            .variable(id)
+            .or_else(|| self.variables.get(id).cloned())
     }
 
     /// Every block's (dotted) spec-file id and runtime [`BlockId`], in no
@@ -50,12 +54,43 @@ impl LoadedFlowgraph {
             .map(|(id, &block)| (id.as_str(), block))
     }
 
-    /// Every variable's (dotted) spec-file id and resolved value, in no
-    /// particular order.
-    pub fn variables(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.variables
-            .iter()
-            .map(|(id, value)| (id.as_str(), value))
+    /// Every variable's (dotted) spec-file id and value (see
+    /// [`LoadedFlowgraph::variable`]), sorted by id.
+    pub fn variables(&self) -> Vec<(String, Value)> {
+        let mut all: Vec<(String, Value)> = self
+            .variables
+            .keys()
+            .filter_map(|id| Some((id.clone(), self.variable(id)?)))
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+
+    /// Whether the variable with this (dotted) id is live.
+    pub fn is_live(&self, id: &str) -> bool {
+        self.flowgraph.variable(id).is_some()
+    }
+
+    /// A [`Handle`] for changing the flowgraph while it runs. Blocks are
+    /// named by their (dotted) spec-file ids. See [`crate::control`].
+    pub fn handle(&self) -> Handle {
+        self.flowgraph.handle()
+    }
+
+    /// Changes a live param now; see [`crate::Flowgraph::set_param`].
+    pub fn set_param(
+        &mut self,
+        block: impl Into<BlockRef>,
+        param: &str,
+        value: impl Into<Value>,
+    ) -> Result<(), ControlError> {
+        self.flowgraph.set_param(block, param, value)
+    }
+
+    /// Sets a live variable, and every param that follows it, now; see
+    /// [`crate::Flowgraph::set_variable`].
+    pub fn set_variable(&mut self, id: &str, value: impl Into<Value>) -> Result<(), ControlError> {
+        self.flowgraph.set_variable(id, value)
     }
 
     /// Every block's [`Block::report`], keyed by its (dotted) spec-file

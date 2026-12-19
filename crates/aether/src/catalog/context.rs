@@ -1,6 +1,7 @@
 //! [`BuildContext`]: what a block kind's build function reads its params
 //! from.
 
+use crate::control::Handle;
 use crate::spec::{LoadError, ParamValue, Params};
 use crate::variable::Value;
 
@@ -21,6 +22,25 @@ pub struct BuildContext<'a> {
     params: &'a Params,
     lookup: &'a dyn Fn(&str) -> Option<Value>,
     message_capacity: Option<usize>,
+    handle: Option<Handle>,
+    namespace: &'a str,
+    live_variable: Option<LiveLookup<'a>>,
+}
+
+/// Maps a live variable name, as written in a scope, to its dotted path.
+pub(crate) type LiveLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// What a block being added to a flowgraph can reach: the flowgraph's
+/// [`Handle`], the scope it is declared in, and the live variables
+/// visible from there.
+pub(crate) struct Control<'a> {
+    pub(crate) handle: Handle,
+    /// The dotted path of the scope instance the block is in (empty at
+    /// the top level).
+    pub(crate) namespace: &'a str,
+    /// Maps a live variable name, as written in the block's scope, to
+    /// its dotted path. `None` means names are already full paths.
+    pub(crate) live_variable: Option<LiveLookup<'a>>,
 }
 
 impl<'a> BuildContext<'a> {
@@ -42,6 +62,57 @@ impl<'a> BuildContext<'a> {
             params,
             lookup,
             message_capacity,
+            handle: None,
+            namespace: "",
+            live_variable: None,
+        }
+    }
+
+    /// Gives the build function the [`Handle`] of the flowgraph the block
+    /// is being added to (see [`BuildContext::handle`]).
+    pub fn with_handle(mut self, handle: Handle) -> Self {
+        self.handle = Some(handle);
+        self
+    }
+
+    pub(crate) fn with_control(mut self, control: Control<'a>) -> Self {
+        self.handle = Some(control.handle);
+        self.namespace = control.namespace;
+        self.live_variable = control.live_variable;
+        self
+    }
+
+    /// The [`Handle`] of the flowgraph the block is being added to, for
+    /// blocks that change other blocks. Fails for a block built on its
+    /// own rather than with
+    /// [`Flowgraph::add_kind`](crate::Flowgraph::add_kind) or a spec.
+    pub fn handle(&self) -> Result<Handle, LoadError> {
+        self.handle.clone().ok_or_else(|| LoadError::BlockIo {
+            id: self.full_id.to_string(),
+            message: format!(
+                "block kind '{}' must be added to a flowgraph (with Flowgraph::add_kind or a spec), not built on its own",
+                self.descriptor.kind()
+            ),
+        })
+    }
+
+    /// The name another block in the same scope instance is known by
+    /// (its dotted path), given its `id` there.
+    pub fn block_path(&self, id: &str) -> String {
+        if self.namespace.is_empty() {
+            id.to_string()
+        } else {
+            format!("{}.{id}", self.namespace)
+        }
+    }
+
+    /// The name of the live variable `name` as seen from this block (its
+    /// dotted path), or `None` if no live variable by that name is
+    /// visible. Outside a spec, every name is taken as already complete.
+    pub fn live_variable(&self, name: &str) -> Option<String> {
+        match self.live_variable {
+            Some(lookup) => lookup(name),
+            None => Some(name.to_string()),
         }
     }
 

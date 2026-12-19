@@ -20,13 +20,15 @@ fn suggested_params(descriptor: &catalog::BlockDescriptor) -> Params {
 #[test]
 fn every_descriptor_matches_the_block_it_builds() {
     let no_vars = |_: &str| None;
+    let fg = aether::Flowgraph::new();
     let mut checked = 0;
     for d in catalog::blocks() {
         if d.is_opens_resources() {
             continue;
         }
         let params = suggested_params(d);
-        let ctx = BuildContext::new("probe", "probe", d, &params, &no_vars, None);
+        let ctx = BuildContext::new("probe", "probe", d, &params, &no_vars, None)
+            .with_handle(fg.handle());
         let block = d.build(&ctx).unwrap_or_else(|e| {
             panic!("{} doesn't build from its suggested params: {e}", d.kind())
         });
@@ -64,6 +66,68 @@ fn every_descriptor_matches_the_block_it_builds() {
         checked += 1;
     }
     assert!(checked >= 15, "only {checked} kinds were checked");
+}
+
+#[test]
+fn live_params_are_exactly_the_ones_blocks_accept() {
+    let no_vars = |_: &str| None;
+    let fg = aether::Flowgraph::new();
+    let mut live = 0;
+    for d in catalog::blocks().iter().filter(|d| !d.is_opens_resources()) {
+        let params = suggested_params(d);
+        let ctx = BuildContext::new("probe", "probe", d, &params, &no_vars, None)
+            .with_handle(fg.handle());
+        let mut block = d.build(&ctx).unwrap();
+        for p in d.params() {
+            let result = match p.kind().coerce(&p.default().into()) {
+                Ok(value) => block.set_param(p.name(), &value),
+                // List params can't be live.
+                Err(_) => {
+                    assert!(!p.is_live(), "{}.{} is a live list", d.kind(), p.name());
+                    continue;
+                }
+            };
+            if p.is_live() {
+                live += 1;
+                assert_eq!(
+                    result,
+                    Ok(()),
+                    "{}.{} is live but refused",
+                    d.kind(),
+                    p.name()
+                );
+            } else {
+                assert_eq!(
+                    result,
+                    Err(aether::control::ParamError::Unknown),
+                    "{}.{} isn't live but was accepted",
+                    d.kind(),
+                    p.name()
+                );
+            }
+        }
+        assert_eq!(
+            block.set_param("no_such_param", &"1".into()),
+            Err(aether::control::ParamError::Unknown),
+            "{}",
+            d.kind()
+        );
+    }
+    assert!(live >= 6, "only {live} live params");
+}
+
+#[test]
+fn kinds_that_change_other_blocks_need_a_flowgraph() {
+    let params = Params::new().with("block", "gain").with("param", "gain");
+    let Err(err) = catalog::instantiate("param_setter", "set", &params, None) else {
+        panic!("param_setter built without a flowgraph");
+    };
+    assert!(
+        err.to_string().contains("must be added to a flowgraph"),
+        "{err}"
+    );
+    let mut fg = aether::Flowgraph::new();
+    fg.add_kind("param_setter", "set", &params, None).unwrap();
 }
 
 #[test]

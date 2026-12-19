@@ -7,6 +7,7 @@
 | [Core concepts](aether/concepts.md) | Blocks, ports, connections, the scheduler, messages, threads, and getting results out. **Start here.** |
 | [Spec files](aether/spec-format.md) | Describing flowgraphs in JSON, TOML, or XML: blocks, params, connections, variables, reusable scopes, and load errors. |
 | [Block reference](aether/blocks.md) | Every block kind a spec can use, with params and ports. Generated from the catalog. |
+| [Changing a running flowgraph](aether/live-control.md) | Live params, handles, live variables, stopping a run, `select` / `route`, and the setter blocks. |
 | [Writing blocks](aether/custom-blocks.md) | Closures, implementing `Block`, and publishing a block to specs and the studio through the catalog. |
 | [File formats](aether/file-formats.md) | The raw binary, CSV, and `.dat` formats, stdin/stdout, and conversion. |
 

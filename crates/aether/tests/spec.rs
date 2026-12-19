@@ -353,7 +353,7 @@ fn unsupported_extension_is_reported() {
 #[test]
 fn variable_is_resolved_into_referencing_param() {
     let mut loaded = spec::from_json(&signal_pipeline_json()).unwrap();
-    assert_eq!(loaded.variable("sample_rate"), Some(&Value::F32(100.0)));
+    assert_eq!(loaded.variable("sample_rate"), Some(Value::F32(100.0)));
     loaded.run();
     let data = loaded.get::<VectorSink<f32>>("capture").unwrap().data();
     assert!(data.iter().all(|v| v.abs() <= 0.5 + 1e-6));
@@ -572,8 +572,8 @@ fn scope_is_instantiated_twice_with_independent_overrides() {
 
     assert!(loaded.block_id("stage1.in").is_none());
     assert!(loaded.block_id("stage1.out").is_none());
-    assert_eq!(loaded.variable("stage1.factor"), Some(&Value::F32(2.0)));
-    assert_eq!(loaded.variable("stage2.factor"), Some(&Value::F32(10.0)));
+    assert_eq!(loaded.variable("stage1.factor"), Some(Value::F32(2.0)));
+    assert_eq!(loaded.variable("stage2.factor"), Some(Value::F32(10.0)));
 
     loaded.run();
     // [1,2,3] -> x2 (stage1) -> [2,4,6] -> x10 (stage2, overridden) -> [20,40,60]
@@ -626,7 +626,7 @@ fn nested_scope_sees_ancestor_variable_two_levels_up() {
     // own, which is fine -- a scope_ref need not be connected. The spec
     // loading successfully at all proves both lookups worked.
     let loaded = spec::from_json(&spec_str).unwrap();
-    assert_eq!(loaded.variable("amp"), Some(&Value::F32(3.0)));
+    assert_eq!(loaded.variable("amp"), Some(Value::F32(3.0)));
     // "leaf" is nested two levels deep: global -> stage(middle) ->
     // inner(leaf) -> mul.
     assert!(loaded.block_id("stage.inner.mul").is_some());

@@ -41,8 +41,16 @@ fn describe(out: &mut String, d: &BlockDescriptor) {
     if d.params().is_empty() {
         writeln!(out, "No params.\n").unwrap();
     } else {
-        writeln!(out, "| Param | Type | Required | Default | Description |").unwrap();
-        writeln!(out, "|-------|------|----------|---------|-------------|").unwrap();
+        writeln!(
+            out,
+            "| Param | Type | Required | Default | Live | Description |"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "|-------|------|----------|---------|------|-------------|"
+        )
+        .unwrap();
         for p in d.params() {
             let (required, default) = if p.is_required() {
                 ("yes", format!("(suggested `{}`)", p.default()))
@@ -51,10 +59,11 @@ fn describe(out: &mut String, d: &BlockDescriptor) {
             };
             writeln!(
                 out,
-                "| `{}` | {} | {required} | {} | {} |",
+                "| `{}` | {} | {required} | {} | {} | {} |",
                 p.name(),
                 p.kind().name(),
                 escape(&default),
+                if p.is_live() { "yes" } else { "" },
                 escape(p.doc())
             )
             .unwrap();
@@ -96,7 +105,10 @@ fn block_reference() -> String {
          Param values may be written as strings or plain numbers and booleans. A\n\
          scalar param can also be a `$variable` reference whose type matches the\n\
          param (`usize` params take `i32` variables). List params take literals\n\
-         only. See [Spec files](spec-format.md) for the file format.\n\n",
+         only. See [Spec files](spec-format.md) for the file format.\n\n\
+         A param marked **Live** can also change while the flowgraph runs, set\n\
+         directly or through a live variable. See\n\
+         [Changing a running flowgraph](live-control.md).\n\n",
     );
 
     out.push_str("| Kind | Category | Summary |\n|------|----------|---------|\n");

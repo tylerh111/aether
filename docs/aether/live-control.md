@@ -1,0 +1,283 @@
+# Changing a running flowgraph
+
+A flowgraph doesn't have to be fixed once it's built.
+This guide covers what can change, and when:
+
+| When | What | How |
+|------|------|-----|
+| Building in code | Anything | Ordinary Rust: `if` around `fg.add(...)` and `fg.connect(...)`. |
+| Loading a spec | Which blocks and connections exist, a block's kind, a scope's target, any variable's value | `enabled`, `"type": "$name"`, and `spec::LoadOptions`. See [Choosing at load time](spec-format.md#choosing-at-load-time). |
+| Running | Live params, live variables, which input or output a `select` or `route` uses, and stopping | This guide. |
+
+The graph's shape stays the same while it runs: blocks and connections
+are fixed once the run starts.
+To switch between sources or sinks while running, connect them all and
+pick one with a [`select` or `route`](#switching-with-select-and-route)
+block.
+
+## Live params
+
+A block can let some of its params change while it runs.
+In the [Block reference](blocks.md) these are marked **Live**, for
+example `scale`'s `gain`, `threshold`'s `threshold`, `moving_average`'s
+`window`, and `signal_source`'s `frequency_hz` and `amplitude`.
+
+Change one directly when the flowgraph isn't running:
+
+```rust
+use aether::blocks::{Scale, VectorSink, VectorSource};
+use aether::Flowgraph;
+
+let mut fg = Flowgraph::new();
+let src = fg.add(VectorSource::new("src", vec![1.0_f32, 2.0]));
+let amp = fg.add(Scale::new("amp", 1.0));
+let dst = fg.add(VectorSink::<f32>::new("dst"));
+fg.connect(src, 0, amp, 0).unwrap();
+fg.connect(amp, 0, dst, 0).unwrap();
+
+fg.set_param("amp", "gain", 3.0_f32).unwrap();
+fg.run();
+assert_eq!(fg.get::<VectorSink<f32>>(dst).unwrap().data(), &[3.0, 6.0]);
+```
+
+A block is named by its id (`amp`, or a `BlockId`), or for a spec by its
+dotted path (`"stage.gain"`).
+Values convert to the param's type: an `i32` works for an `f32` param,
+and text works for anything.
+
+## Handles
+
+While `run()` is going, the flowgraph is busy, so changes go through a
+`Handle` instead.
+`fg.handle()` returns one.
+It can be cloned, sent to other threads, and kept by blocks.
+
+```rust
+use std::time::Duration;
+
+use aether::blocks::{Scale, SignalSource, VectorSink};
+use aether::Flowgraph;
+
+let mut fg = Flowgraph::new();
+// A tone that would take a long time to finish on its own.
+let tone = fg.add(SignalSource::new("tone", 5.0, 100.0, 1.0, usize::MAX));
+let amp = fg.add(Scale::new("amp", 1.0));
+let dst = fg.add(VectorSink::<f32>::new("dst"));
+fg.connect(tone, 0, amp, 0).unwrap();
+fg.connect(amp, 0, dst, 0).unwrap();
+
+let handle = fg.handle();
+let controller = std::thread::spawn(move || {
+    std::thread::sleep(Duration::from_millis(5));
+    handle.set_param("amp", "gain", 0.5_f32).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    handle.stop();
+});
+fg.run(); // returns once the controller calls stop()
+controller.join().unwrap();
+assert!(!fg.get::<VectorSink<f32>>(dst).unwrap().data().is_empty());
+```
+
+| Method | Does |
+|--------|------|
+| `set_param(block, param, value)` | Queues a change to a live param. |
+| `set_variable(name, value)` | Sets a live variable and queues a change to every param bound to it. |
+| `variable(name)` / `variables()` | Reads live variables. |
+| `find(name)` | Looks a block up by name. |
+| `stop()` | Ends the current run before its next round. If no run is going, the next one returns at once. Blocks keep their state, so a later `run()` carries on. |
+| `report_error(error)` | Records an error from a block that changes other blocks. |
+
+Queued changes are applied by the scheduler at the **start of its next
+round**, before any block's `work()` is called.
+A block never sees a param change halfway through `work()`, and the
+blocks after it in a round see the same values it did.
+
+Most mistakes are caught when the change is queued: an unknown block,
+a param its catalog entry doesn't mark as live, or a value of the wrong
+type all return a `ControlError` straight away.
+This works for blocks added from the catalog: by a spec, or with
+`fg.add_kind(kind, name, &params, None)`.
+A block added with `fg.add(...)` checks its own values when the change
+is applied.
+If it refuses, the error is kept, and `fg.take_control_errors()`
+returns it after the run.
+
+## Live variables
+
+A live variable is a named value that any number of params follow.
+Setting it sets all of them.
+
+In a spec, add `"live": true` to a variable.
+Every param that uses it with `$name` then follows it, so each of those
+must be a live param; otherwise loading fails with
+`LoadError::LiveParam`.
+A variable without `live` is read once, when the spec loads.
+
+```json
+{
+  "version": "0.0.0",
+  "name": "two_gains",
+  "scope": {
+    "id": "global",
+    "variables": [{ "id": "volume", "type": "f32", "value": "1.0", "live": true }],
+    "blocks": [
+      { "id": "src", "type": "vector_source_f32", "params": { "items_f32": [1.0, 2.0] } },
+      { "id": "left", "type": "scale", "params": { "gain": "$volume" } },
+      { "id": "right", "type": "scale", "params": { "gain": "$volume" } },
+      { "id": "l_out", "type": "vector_sink_f32" },
+      { "id": "r_out", "type": "vector_sink_f32" }
+    ],
+    "connections": [
+      { "from_block": "src", "to_block": "left" },
+      { "from_block": "src", "to_block": "right" },
+      { "from_block": "left", "to_block": "l_out" },
+      { "from_block": "right", "to_block": "r_out" }
+    ]
+  }
+}
+```
+
+```rust
+# let text = r#"{ "version": "0.0.0", "name": "two_gains", "scope": { "id": "global",
+#   "variables": [{ "id": "volume", "type": "f32", "value": "1.0", "live": true }],
+#   "blocks": [
+#     { "id": "src", "type": "vector_source_f32", "params": { "items_f32": [1.0, 2.0] } },
+#     { "id": "left", "type": "scale", "params": { "gain": "$volume" } },
+#     { "id": "right", "type": "scale", "params": { "gain": "$volume" } },
+#     { "id": "l_out", "type": "vector_sink_f32" },
+#     { "id": "r_out", "type": "vector_sink_f32" } ],
+#   "connections": [
+#     { "from_block": "src", "to_block": "left" }, { "from_block": "src", "to_block": "right" },
+#     { "from_block": "left", "to_block": "l_out" }, { "from_block": "right", "to_block": "r_out" } ] } }"#;
+use aether::blocks::VectorSink;
+use aether::variable::Value;
+
+let mut loaded = aether::spec::from_json(text).unwrap();
+loaded.set_variable("volume", 2.0_f32).unwrap(); // or loaded.handle().set_variable(..)
+loaded.run();
+assert_eq!(loaded.get::<VectorSink<f32>>("l_out").unwrap().data(), &[2.0, 4.0]);
+assert_eq!(loaded.get::<VectorSink<f32>>("r_out").unwrap().data(), &[2.0, 4.0]);
+assert_eq!(loaded.variable("volume"), Some(Value::F32(2.0)));
+```
+
+A live variable declared inside a scope has one copy per scope instance,
+named by its dotted path (`"stage.factor"`), just like an ordinary
+variable.
+
+In code, declare one with `fg.add_variable(name, value)` and bind params
+to it with `fg.bind_variable(name, block, param)`.
+Binding sets the param to the variable's current value.
+The variable's type is the type of its starting value.
+
+## Switching with `select` and `route`
+
+`select_f32` and `select_i32` pass one of two inputs (`a` and `b`)
+through and drop whatever arrives on the other.
+`route_f32` and `route_i32` send their input to one of two outputs.
+Both have a live `active` param: 0 for `a`, 1 for `b`.
+For more than two choices, chain them.
+
+A `select` finishes once every connected input has closed; an input
+left unconnected is ignored.
+Because the inactive input is drained, a live source that isn't selected
+doesn't pile up.
+It does keep running, though, so a file source that isn't selected is
+still read.
+
+```json
+{
+  "version": "0.0.0",
+  "name": "switchable",
+  "scope": {
+    "id": "global",
+    "variables": [{ "id": "source", "type": "i32", "value": "0", "live": true }],
+    "blocks": [
+      { "id": "low", "type": "signal_source", "params": { "frequency_hz": 2.0, "sample_rate_hz": 100.0, "amplitude": 1.0, "num_samples": 50 } },
+      { "id": "high", "type": "signal_source", "params": { "frequency_hz": 20.0, "sample_rate_hz": 100.0, "amplitude": 1.0, "num_samples": 50 } },
+      { "id": "pick", "type": "select_f32", "params": { "active": "$source" } },
+      { "id": "dst", "type": "vector_sink_f32" }
+    ],
+    "connections": [
+      { "from_block": "low", "to_block": "pick" },
+      { "from_block": "high", "to_block": "pick", "to_port": 1 },
+      { "from_block": "pick", "to_block": "dst" }
+    ]
+  }
+}
+```
+
+Setting `source` to 1 while it runs switches to the 20 Hz tone.
+
+## Changing things from inside the graph
+
+Two message-driven blocks make changes when a message arrives:
+
+| Kind | Changes |
+|------|---------|
+| `param_setter` | Param `param` of block `block` (in the same scope). |
+| `variable_setter` | Live variable `variable` (looked up like a `$name` reference), and every param following it. |
+
+The new value is the `value` param if it is set, or otherwise the
+message's text.
+So a `threshold` alert, whose text isn't a number, can still set a gain
+to a fixed value.
+This mutes a tone from the round after it first goes above 0.9:
+
+```json
+{
+  "version": "0.0.0",
+  "name": "mute_on_peak",
+  "scope": {
+    "id": "global",
+    "blocks": [
+      { "id": "tone", "type": "signal_source", "params": { "frequency_hz": 5.0, "sample_rate_hz": 100.0, "amplitude": 1.0, "num_samples": 20 } },
+      { "id": "watch", "type": "threshold", "params": { "threshold": 0.9 } },
+      { "id": "gain", "type": "scale", "params": { "gain": 1.0 } },
+      { "id": "dst", "type": "vector_sink_f32" },
+      { "id": "mute", "type": "param_setter", "params": { "block": "gain", "param": "gain", "value": "0" } }
+    ],
+    "connections": [
+      { "from_block": "tone", "to_block": "watch" },
+      { "from_block": "watch", "to_block": "gain" },
+      { "from_block": "gain", "to_block": "dst" }
+    ],
+    "message_connections": [{ "from_block": "watch", "to_block": "mute" }]
+  }
+}
+```
+
+A setter changes things through the flowgraph's handle, so its change
+applies at the start of the next round.
+A change that fails, such as message text that isn't a number, is kept
+for `take_control_errors()`.
+Setters need the flowgraph's handle when they are built, so they can be
+used in specs and with `fg.add_kind`, but not built on their own with
+`catalog::instantiate`.
+
+## Making your own blocks tunable
+
+Override `Block::set_param`:
+
+```rust,ignore
+fn set_param(&mut self, name: &str, value: &Value) -> Result<(), ParamError> {
+    match name {
+        "limit" => self.limit = value.to_f32()?,
+        _ => return Err(ParamError::Unknown),
+    }
+    Ok(())
+}
+```
+
+Return `ParamError::Unknown` for any param that can't change, and
+`ParamError::Invalid(reason)` for a value you refuse.
+`Value::to_f32`, `to_i32`, `to_usize`, and `to_bool` convert leniently
+(text is parsed), so the block works whether or not it has a catalog
+entry.
+In the block's catalog entry, mark the param with `.live()`:
+
+```rust,ignore
+.param(ParamDescriptor::required("limit", ParamKind::F32, "1.0", "The largest magnitude.").live())
+```
+
+The catalog tests check that every live param is accepted by the built
+block, and that every other param is refused.

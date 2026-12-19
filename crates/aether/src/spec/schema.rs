@@ -101,13 +101,16 @@ pub struct VariableSpec {
     pub value: String,
     /// `"safe"` (mutual exclusion, the default) or `"unsafe"` (lock-free
     /// atomic — see [`crate::variable::Access`]). Validated wherever a
-    /// variable is declared; today it only has an observable effect if
-    /// the variable is wired into a live [`crate::variable::SharedVar`]
-    /// in code (not yet something a spec alone can do) — an ordinary
-    /// `$name` param reference still just resolves to a one-time
-    /// snapshot value regardless of this field.
+    /// variable is declared, but it only has an effect on a
+    /// [`crate::variable::SharedVar`] wired up in code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<String>,
+    /// Makes the variable changeable while the flowgraph runs (see
+    /// [`crate::control`]). Every param that references it with `$name`
+    /// follows it, so each must be a live param. Without this, a `$name`
+    /// reference is resolved once, when the spec loads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
 }
 
 /// Reserved for future per-scope configuration (e.g. a fuller threading
