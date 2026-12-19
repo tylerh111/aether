@@ -365,6 +365,169 @@ static void test_specs(const char *specs_dir) {
     CHECK(aether_last_error() != NULL);
 }
 
+/* ---- Live changes ------------------------------------------------------ */
+
+typedef struct {
+    float offset;
+} Offset;
+
+static AetherWorkStatus offset_work(void *user, AetherPorts *ports) {
+    Offset *o = user;
+    float x;
+    int got = 0;
+    while (aether_ports_pop_f32(ports, 0, &x) == 1) {
+        OK(aether_ports_push_f32(ports, 0, x + o->offset));
+        got = 1;
+    }
+    if (aether_ports_inputs_done(ports) == 1) {
+        OK(aether_ports_close_all(ports));
+        return AETHER_WORK_DONE;
+    }
+    return got ? AETHER_WORK_OK : AETHER_WORK_IDLE;
+}
+
+static int offset_set_param(void *user, const char *name, const char *value) {
+    Offset *o = user;
+    char *end;
+    float v;
+    if (strcmp(name, "offset") != 0) return AETHER_PARAM_UNKNOWN;
+    v = strtof(value, &end);
+    if (*end != '\0' || v < 0) return AETHER_PARAM_INVALID;
+    o->offset = v;
+    return AETHER_PARAM_OK;
+}
+
+typedef struct {
+    float n;
+    AetherHandle *handle;
+} Ticker;
+
+/* Emits 1, 2, 3, ... forever; sets the offset to 10 after item 2 and
+ * stops the run after every 4th item. */
+static AetherWorkStatus ticker_work(void *user, AetherPorts *ports) {
+    Ticker *t = user;
+    t->n += 1;
+    OK(aether_ports_push_f32(ports, 0, t->n));
+    if (t->n == 2) OK(aether_handle_set_param(t->handle, "offset", "offset", "10"));
+    if ((int)t->n % 4 == 0) OK(aether_handle_stop(t->handle));
+    return AETHER_WORK_OK;
+}
+
+static int is(char *s, const char *expected) {
+    int same = s != NULL && strcmp(s, expected) == 0;
+    aether_string_free(s);
+    return same;
+}
+
+static void test_live_changes(void) {
+    AetherFlowgraph *fg = aether_flowgraph_new();
+    AetherHandle *h = aether_flowgraph_handle(fg);
+    Ticker ticker = {0, h};
+    Offset offset = {0};
+    AetherBlockDef tick = {.name = "tick", .outputs = F32, .num_outputs = 1,
+                           .user_data = &ticker, .work = ticker_work};
+    AetherBlockDef add = {.name = "offset", .inputs = F32, .num_inputs = 1,
+                          .outputs = F32, .num_outputs = 1, .user_data = &offset,
+                          .work = offset_work, .set_param = offset_set_param};
+    AetherReport *r;
+    size_t n;
+    const double *s;
+    CHECK(h != NULL);
+    OK(aether_flowgraph_add_block(fg, &tick));
+    OK(aether_flowgraph_add_block(fg, &add));
+    OK(aether_flowgraph_add(fg, "vector_sink_f32", "dst", NULL, 0));
+    OK(aether_flowgraph_connect(fg, "tick", 0, "offset", 0));
+    OK(aether_flowgraph_connect(fg, "offset", 0, "dst", 0));
+
+    /* A C block's set_param. */
+    OK(aether_flowgraph_set_param(fg, "offset", "offset", "0.5"));
+    CHECK(aether_flowgraph_set_param(fg, "offset", "scale", "1") == -1);
+    CHECK(error_contains("can change while it runs"));
+    CHECK(aether_flowgraph_set_param(fg, "offset", "offset", "-1") == -1);
+    CHECK(error_contains("refused the value"));
+    CHECK(aether_flowgraph_set_param(fg, "ghost", "offset", "1") == -1);
+    CHECK(error_contains("no block named 'ghost'"));
+
+    /* A change made through the handle mid-run, and a stop. */
+    OK(aether_flowgraph_run(fg));
+    r = aether_flowgraph_report(fg, "dst");
+    s = aether_report_series(r, &n);
+    CHECK(n == 4 && s[0] == 1.5 && s[1] == 2.5 && s[2] == 13.0 && s[3] == 14.0);
+    aether_report_free(r);
+
+    /* The handle can't check a C block's values, so a refusal is kept. */
+    OK(aether_handle_set_param(h, "offset", "offset", "-5"));
+    OK(aether_flowgraph_run(fg)); /* runs until the ticker's next stop */
+    CHECK(is(aether_flowgraph_take_control_errors(fg), "block 'offset' param 'offset': block 'offset' refused the value"));
+    CHECK(is(aether_flowgraph_take_control_errors(fg), ""));
+
+    /* Catalog blocks are checked when the change is queued. */
+    OK(aether_flowgraph_add(fg, "scale", "amp", "{\"gain\": 1}", 0));
+    CHECK(aether_handle_set_param(h, "amp", "gain", "loud") == -1);
+    CHECK(error_contains("not a valid f32"));
+    CHECK(aether_handle_set_param(h, "amp", "volume", "1") == -1);
+    CHECK(error_contains("can change while it runs"));
+
+    /* Live variables. */
+    OK(aether_flowgraph_add_variable(fg, "volume", "f32", "2"));
+    CHECK(aether_flowgraph_add_variable(fg, "loud", "f64", "2") == -1);
+    CHECK(error_contains("unknown data type 'f64'"));
+    OK(aether_flowgraph_bind_variable(fg, "volume", "amp", "gain"));
+    CHECK(aether_flowgraph_bind_variable(fg, "nope", "amp", "gain") == -1);
+    CHECK(error_contains("no live variable named 'nope'"));
+    CHECK(is(aether_flowgraph_variable(fg, "volume"), "2.0"));
+    OK(aether_flowgraph_set_variable(fg, "volume", "3"));
+    CHECK(is(aether_handle_variable(h, "volume"), "3.0"));
+    OK(aether_handle_set_variable(h, "volume", "4"));
+    CHECK(is(aether_flowgraph_variable(fg, "volume"), "4.0"));
+    CHECK(aether_handle_set_variable(h, "volume", "true") == -1);
+    CHECK(error_contains("not a valid f32"));
+    CHECK(aether_handle_variable(h, "nope") == NULL);
+    CHECK(aether_flowgraph_variable(fg, "nope") == NULL);
+    CHECK(aether_handle_stop(NULL) == -1);
+
+    aether_flowgraph_free(fg);
+    /* The handle outlives the flowgraph harmlessly. */
+    OK(aether_handle_stop(h));
+    aether_handle_free(h);
+    aether_handle_free(NULL);
+}
+
+static void test_load_time_variables(const char *specs_dir) {
+    const char *text =
+        "{\"version\": \"0.0.0\", \"name\": \"t\", \"scope\": {\"id\": \"global\","
+        " \"variables\": [{\"id\": \"use_b\", \"type\": \"bool\", \"value\": \"false\"}],"
+        " \"blocks\": ["
+        " {\"id\": \"a\", \"type\": \"vector_source_i32\", \"params\": {\"items_i32\": [1]}, \"enabled\": \"!$use_b\"},"
+        " {\"id\": \"b\", \"type\": \"vector_source_i32\", \"params\": {\"items_i32\": [2]}, \"enabled\": \"$use_b\"}]}}";
+    char path[1024];
+    AetherFlowgraph *fg = aether_flowgraph_from_spec_with(text, "json", "{\"use_b\": true}");
+    AetherReport *r;
+    size_t n;
+    const double *s;
+    CHECK(fg != NULL);
+    CHECK(aether_flowgraph_has_block(fg, "a") == 0);
+    CHECK(aether_flowgraph_has_block(fg, "b") == 1);
+    CHECK(is(aether_flowgraph_variable(fg, "use_b"), "true"));
+    aether_flowgraph_free(fg);
+    CHECK(aether_flowgraph_from_spec_with(text, "json", "{\"nope\": 1}") == NULL);
+    CHECK(error_contains("declares no such variable"));
+    CHECK(aether_flowgraph_from_spec_with(text, "json", "[1]") == NULL);
+    CHECK(error_contains("not a JSON object"));
+    CHECK(aether_flowgraph_from_spec_with(text, "json", "{\"use_b\": [1]}") == NULL);
+    CHECK(error_contains("must be a string, number, or boolean"));
+
+    snprintf(path, sizeof path, "%s/scoped_pipeline.json", specs_dir);
+    fg = aether_flowgraph_from_spec_file_with(path, "{\"stage2.factor\": 3}");
+    CHECK(fg != NULL);
+    OK(aether_flowgraph_run(fg));
+    r = aether_flowgraph_report(fg, "dst");
+    s = aether_report_series(r, &n);
+    CHECK(n == 3 && s[0] == 6.0 && s[2] == 18.0);
+    aether_report_free(r);
+    aether_flowgraph_free(fg);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s SPECS_DIR\n", argv[0]);
@@ -377,6 +540,8 @@ int main(int argc, char **argv) {
     test_messages();
     test_message_buffer();
     test_specs(argv[1]);
+    test_live_changes();
+    test_load_time_variables(argv[1]);
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

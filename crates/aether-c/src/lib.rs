@@ -13,6 +13,7 @@
 #![allow(clippy::missing_safety_doc)] // the safety contract is in aether.h
 
 mod block;
+mod control;
 mod flowgraph;
 mod ports;
 mod report;

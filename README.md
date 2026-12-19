@@ -289,7 +289,7 @@ Every change is recorded in [CHANGES.md](CHANGES.md).
 - **Tools and distribution**
   - [ ] Add a Stop button to the studio for runs that never end.
   - [ ] Add an `aether run` command-line runner for spec files.
-  - [ ] Release the Python GIL while a flowgraph runs.
+  - [x] Release the Python GIL while a flowgraph runs.
   - [ ] Publish the crates to crates.io and the Python package to PyPI.
 
 ## License

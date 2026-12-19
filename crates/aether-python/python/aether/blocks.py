@@ -7,7 +7,10 @@ A Python block is any object with:
 - optionally ``message_inputs`` / ``message_outputs`` (lists of type names)
   and ``message_buffer`` (an inbox capacity);
 - ``work(ports)``, returning an :class:`aether.WorkStatus`;
-- optionally ``handle_messages(ports)`` and ``report()``.
+- optionally ``handle_messages(ports)``, ``report()``, and
+  ``set_param(name, value)`` (to let a param change while it runs: raise
+  ``KeyError`` for a name it doesn't support, or any other exception to
+  refuse the value).
 
 :class:`Block` provides sensible defaults for all of these.
 """

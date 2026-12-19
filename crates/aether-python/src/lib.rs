@@ -39,6 +39,7 @@ fn catalog_json() -> String {
 #[pymodule]
 fn _aether(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<flowgraph::Flowgraph>()?;
+    m.add_class::<flowgraph::PyHandle>()?;
     m.add_class::<flowgraph::Report>()?;
     m.add_class::<flowgraph::Status>()?;
     m.add_class::<ports::Ports>()?;

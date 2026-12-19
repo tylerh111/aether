@@ -4,13 +4,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use aether::control::ControlError;
 use aether::flowgraph::BlockId;
-use aether::spec::{self, ParamValue, Params, SpecFormat};
+use aether::spec::{self, LoadOptions, ParamValue, Params, SpecFormat};
 use aether::variable::Value;
 use aether::{BlockReport, WorkStatus};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyInt;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyList, PyString, PyTuple};
 
 use crate::AetherError;
@@ -142,7 +144,115 @@ fn params_from(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Params> {
     Ok(params)
 }
 
-fn value_to_python(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+/// A Python `bool`, `int`, `float`, or `str` as a [`Value`].
+pub(crate) fn value_from_python(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+    if let Ok(b) = value.cast::<PyBool>() {
+        Ok(Value::Bool(b.is_true()))
+    } else if value.is_instance_of::<PyInt>() {
+        Ok(Value::I32(value.extract()?))
+    } else if value.is_instance_of::<PyFloat>() {
+        Ok(Value::F32(value.extract::<f64>()? as f32))
+    } else if let Ok(s) = value.cast::<PyString>() {
+        Ok(Value::String(s.to_string()))
+    } else {
+        Err(PyTypeError::new_err(format!(
+            "expected a bool, int, float, or str, not {}",
+            value.get_type().name()?
+        )))
+    }
+}
+
+/// An unknown block or variable is a `KeyError`; anything else an
+/// `AetherError`.
+pub(crate) fn control_err(e: ControlError) -> PyErr {
+    match e {
+        ControlError::UnknownBlock(_) | ControlError::UnknownVariable(_) => {
+            PyKeyError::new_err(e.to_string())
+        }
+        other => aether_err(other),
+    }
+}
+
+fn load_options(variables: Option<&Bound<'_, PyDict>>) -> PyResult<LoadOptions> {
+    let mut options = LoadOptions::new();
+    for (key, value) in variables.into_iter().flatten() {
+        options.set_variable(key.extract::<String>()?, param_text(&value)?);
+    }
+    Ok(options)
+}
+
+fn parse_format(format: &str) -> PyResult<SpecFormat> {
+    match format {
+        "json" => Ok(SpecFormat::Json),
+        "toml" => Ok(SpecFormat::Toml),
+        "xml" => Ok(SpecFormat::Xml),
+        other => Err(PyValueError::new_err(format!(
+            "unknown spec format '{other}' (expected json, toml, or xml)"
+        ))),
+    }
+}
+
+/// Lets a `&mut` cross into [`Python::detach`]. The flowgraph never
+/// leaves this thread: `detach` runs the closure here, with the GIL
+/// released, and every Python block takes the GIL back
+/// (`Python::attach`) before it touches a Python object.
+struct OnThisThread<T>(T);
+
+// SAFETY: see the type's docs. The value is only used on the thread
+// that created it.
+unsafe impl<T> Send for OnThisThread<T> {}
+
+impl<T> OnThisThread<T> {
+    fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+/// A handle for changing a running flowgraph: `aether.Handle`.
+#[pyclass(name = "Handle", module = "aether", frozen)]
+pub struct PyHandle {
+    inner: aether::control::Handle,
+}
+
+#[pymethods]
+impl PyHandle {
+    fn set_param(&self, block: &str, param: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner
+            .set_param(block, param, value_from_python(value)?)
+            .map_err(control_err)
+    }
+
+    fn set_variable(&self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner
+            .set_variable(name, value_from_python(value)?)
+            .map_err(control_err)
+    }
+
+    fn variable(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+        self.inner
+            .variable(name)
+            .map(|v| value_to_python(py, &v))
+            .transpose()
+    }
+
+    fn variables<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let dict = PyDict::new(py);
+        for (name, value) in self.inner.variables() {
+            dict.set_item(name, value_to_python(py, &value)?)?;
+        }
+        Ok(dict)
+    }
+
+    fn stop(&self) {
+        self.inner.stop();
+    }
+
+    fn __repr__(&self) -> String {
+        "<aether.Handle>".to_string()
+    }
+}
+
+pub(crate) fn value_to_python(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
     match value {
         Value::I32(v) => v.into_py_any(py),
         Value::F32(v) => f64::from(*v).into_py_any(py),
@@ -207,6 +317,10 @@ impl Flowgraph {
 
     fn insert(&mut self, name: String, block: Box<dyn aether::Block>) {
         let id = self.inner.add_boxed(block);
+        self.record(name, id);
+    }
+
+    fn record(&mut self, name: String, id: BlockId) {
         self.ids.insert(name.clone(), id);
         self.order.push(name);
     }
@@ -265,29 +379,27 @@ impl Flowgraph {
     /// Builds a flowgraph from spec text in `format` ("json", "toml", or
     /// "xml"). More blocks can be added to it afterwards.
     #[staticmethod]
-    #[pyo3(signature = (text, format = "json"))]
-    fn from_spec(text: &str, format: &str) -> PyResult<Self> {
-        let format = match format {
-            "json" => SpecFormat::Json,
-            "toml" => SpecFormat::Toml,
-            "xml" => SpecFormat::Xml,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown spec format '{other}' (expected json, toml, or xml)"
-                )));
-            }
-        };
-        let parsed = spec::parse(text, format).map_err(aether_err)?;
-        Ok(Self::from_loaded(spec::build(parsed).map_err(aether_err)?))
+    #[pyo3(signature = (text, format = "json", *, variables = None))]
+    fn from_spec(
+        text: &str,
+        format: &str,
+        variables: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let parsed = spec::parse(text, parse_format(format)?).map_err(aether_err)?;
+        let loaded = spec::build_with(parsed, &load_options(variables)?).map_err(aether_err)?;
+        Ok(Self::from_loaded(loaded))
     }
 
     /// Builds a flowgraph from a spec file, choosing the format from its
     /// extension.
     #[staticmethod]
-    fn from_spec_file(path: std::path::PathBuf) -> PyResult<Self> {
-        Ok(Self::from_loaded(
-            spec::from_file(path).map_err(aether_err)?,
-        ))
+    #[pyo3(signature = (path, *, variables = None))]
+    fn from_spec_file(
+        path: std::path::PathBuf,
+        variables: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let loaded = spec::from_file_with(path, &load_options(variables)?).map_err(aether_err)?;
+        Ok(Self::from_loaded(loaded))
     }
 
     /// Adds a block and returns its name.
@@ -295,14 +407,19 @@ impl Flowgraph {
     /// `block` is either a catalog kind such as "scale", configured by
     /// keyword params (`gain=0.5`), or a Python block object. `name`
     /// defaults to the kind (made unique) or the object's `.name`.
-    #[pyo3(signature = (block, name = None, *, message_buffer = None, **params))]
+    // The first two parameters are positional-only and named so that no
+    // catalog param can clash with them: `block=` and `name=` keywords
+    // land in `params` (PyO3 matches keywords against positional-only
+    // names too).
+    #[pyo3(signature = (block_, name_ = None, /, *, message_buffer = None, **params))]
     fn add(
         &mut self,
-        block: &Bound<'_, PyAny>,
-        name: Option<String>,
+        block_: &Bound<'_, PyAny>,
+        name_: Option<String>,
         message_buffer: Option<usize>,
         params: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
+        let (block, name) = (block_, name_);
         if let Ok(kind) = block.cast::<PyString>() {
             let kind = kind.to_str()?;
             let name = name.unwrap_or_else(|| self.unique_name(kind));
@@ -311,10 +428,11 @@ impl Flowgraph {
                     "a block named '{name}' already exists"
                 )));
             }
-            let built =
-                aether::catalog::instantiate(kind, &name, &params_from(params)?, message_buffer)
-                    .map_err(aether_err)?;
-            self.insert(name.clone(), built);
+            let id = self
+                .inner
+                .add_kind(kind, &name, &params_from(params)?, message_buffer)
+                .map_err(aether_err)?;
+            self.record(name.clone(), id);
             return Ok(name);
         }
 
@@ -386,8 +504,9 @@ impl Flowgraph {
     /// Runs every block until the flowgraph settles. If a Python block
     /// raised, its exception is re-raised here, with a note naming the
     /// block, after the rest of the graph has finished.
-    fn run(&mut self) -> PyResult<()> {
-        self.inner.run();
+    fn run(&mut self, py: Python<'_>) -> PyResult<()> {
+        let fg = OnThisThread(&mut self.inner);
+        py.detach(move || fg.into_inner().run());
         match self.take_error() {
             Some(err) => Err(err),
             None => Ok(()),
@@ -429,11 +548,77 @@ impl Flowgraph {
     /// (dotted) id.
     #[getter]
     fn variables<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let mut all: std::collections::BTreeMap<String, Value> =
+            self.variables.iter().cloned().collect();
+        all.extend(self.inner.variables());
         let dict = PyDict::new(py);
-        for (name, value) in &self.variables {
+        for (name, value) in &all {
             dict.set_item(name, value_to_python(py, value)?)?;
         }
         Ok(dict)
+    }
+
+    fn set_param(
+        &mut self,
+        block: &Bound<'_, PyAny>,
+        param: &str,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let (_, id) = self.id_of(block)?;
+        let result = self.inner.set_param(id, param, value_from_python(value)?);
+        result.map_err(control_err)?;
+        match self.take_error() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    fn add_variable(&mut self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner
+            .add_variable(name, value_from_python(value)?)
+            .map_err(control_err)
+    }
+
+    fn bind_variable(
+        &mut self,
+        variable: &str,
+        block: &Bound<'_, PyAny>,
+        param: &str,
+    ) -> PyResult<()> {
+        let (_, id) = self.id_of(block)?;
+        self.inner
+            .bind_variable(variable, id, param)
+            .map_err(control_err)
+    }
+
+    fn set_variable(&mut self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner
+            .set_variable(name, value_from_python(value)?)
+            .map_err(control_err)
+    }
+
+    fn variable(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+        let value = self.inner.variable(name).or_else(|| {
+            self.variables
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.clone())
+        });
+        value.map(|v| value_to_python(py, &v)).transpose()
+    }
+
+    fn handle(&self) -> PyHandle {
+        PyHandle {
+            inner: self.inner.handle(),
+        }
+    }
+
+    fn take_control_errors(&mut self) -> Vec<String> {
+        self.inner
+            .take_control_errors()
+            .into_iter()
+            .map(|e| e.to_string())
+            .collect()
     }
 
     /// The ports of block `name`: a dict with "inputs", "outputs",

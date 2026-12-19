@@ -16,7 +16,9 @@
  * - Strings are NUL-terminated UTF-8. Strings and buffers the library
  *   allocates for you are freed with aether_string_free / aether_bytes_free.
  * - A flowgraph and everything it hands out belong to one thread at a time.
- *   Different flowgraphs may be used on different threads.
+ *   Different flowgraphs may be used on different threads. The exception is
+ *   an AetherHandle, which any thread may use at any time, including while
+ *   aether_flowgraph_run is going.
  * - Port indices start at 0.
  *
  * See docs/c/guide.md in the repository for a walkthrough.
@@ -46,6 +48,9 @@ typedef struct AetherPorts AetherPorts;
 /** What a block reports about itself after a run. */
 typedef struct AetherReport AetherReport;
 
+/** Changes a running flowgraph from any thread: see aether_flowgraph_handle. */
+typedef struct AetherHandle AetherHandle;
+
 /** Item types a port can carry. They match the Rust types f32, i32, f64,
  *  bool, String, and Vec<u8>, so C ports connect to built-in blocks. */
 typedef enum AetherType {
@@ -71,6 +76,16 @@ typedef enum AetherWorkStatus {
      *  aether_ports_set_error. */
     AETHER_WORK_ERROR = -1
 } AetherWorkStatus;
+
+/** What a block's set_param callback returns. */
+typedef enum AetherParamResult {
+    /** The param was changed. */
+    AETHER_PARAM_OK = 0,
+    /** The block has no param by that name that can change while it runs. */
+    AETHER_PARAM_UNKNOWN = 1,
+    /** The value was refused. */
+    AETHER_PARAM_INVALID = -1
+} AetherParamResult;
 
 /** Describes a block implemented in C, for aether_flowgraph_add_block.
  *  The library copies everything it needs; the struct and its arrays may
@@ -112,6 +127,11 @@ typedef struct AetherBlockDef {
     /** Optional. Called once when the flowgraph is freed, to release
      *  user_data. */
     void (*destroy)(void *user_data);
+
+    /** Optional. Changes param `name` to `value` (as text) while the block
+     *  runs. Called between scheduler rounds, never during work. Return an
+     *  AetherParamResult. If NULL, every param is refused. */
+    int (*set_param)(void *user_data, const char *name, const char *value);
 } AetherBlockDef;
 
 /* ------------------------------------------------------------------------ */
@@ -151,6 +171,18 @@ AetherFlowgraph *aether_flowgraph_from_spec(const char *text, const char *format
 /** Builds a flowgraph from a .json, .toml, or .xml spec file. NULL on
  *  error. */
 AetherFlowgraph *aether_flowgraph_from_spec_file(const char *path);
+
+/** aether_flowgraph_from_spec, with spec variables given new values at
+ *  load time. variables_json is a JSON object such as
+ *  "{\"use_file\": true, \"stage.factor\": 2.5}" (dotted ids reach
+ *  variables inside scope instances), or NULL for none. Naming a variable
+ *  the spec doesn't declare is an error. */
+AetherFlowgraph *aether_flowgraph_from_spec_with(const char *text, const char *format,
+                                                 const char *variables_json);
+
+/** aether_flowgraph_from_spec_file, with variables_json as above. */
+AetherFlowgraph *aether_flowgraph_from_spec_file_with(const char *path,
+                                                      const char *variables_json);
 
 /** Frees a flowgraph, its blocks, and their reports' strings. Calls each C
  *  block's destroy callback. NULL is ignored. */
@@ -196,6 +228,68 @@ int aether_flowgraph_has_block(const AetherFlowgraph *fg, const char *name);
  *  if the block reports nothing (aether_last_error() is then unchanged)
  *  or on error. */
 AetherReport *aether_flowgraph_report(AetherFlowgraph *fg, const char *name);
+
+/* ------------------------------------------------------------------------ */
+/* Live changes                                                             */
+/* ------------------------------------------------------------------------ */
+
+/* Some params can change while a flowgraph runs: the catalog marks them
+ * "live", and a C block opts in with its set_param callback. Values are
+ * given as text and converted to the param's or variable's type. Blocks are
+ * named as in aether_flowgraph_block_name (dotted paths for a spec). */
+
+/** Changes a live param of block `block` now. */
+int aether_flowgraph_set_param(AetherFlowgraph *fg, const char *block, const char *param,
+                               const char *value);
+
+/** Declares a live variable called `name`. type is "i32", "f32", "bool",
+ *  or "string"; value is its starting value. */
+int aether_flowgraph_add_variable(AetherFlowgraph *fg, const char *name, const char *type,
+                                  const char *value);
+
+/** Makes live param `param` of block `block` follow live variable
+ *  `variable`, and sets it to the variable's current value. */
+int aether_flowgraph_bind_variable(AetherFlowgraph *fg, const char *variable,
+                                   const char *block, const char *param);
+
+/** Sets live variable `name`, and every param bound to it, now. */
+int aether_flowgraph_set_variable(AetherFlowgraph *fg, const char *name, const char *value);
+
+/** The value of a variable (live or from a spec) as text. Free with
+ *  aether_string_free. NULL if there is no such variable. */
+char *aether_flowgraph_variable(const AetherFlowgraph *fg, const char *name);
+
+/** Takes the errors from changes that failed after they were queued (a C
+ *  block refusing a value, or a setter block's failed change), one per
+ *  line, or "" if there were none. Free with aether_string_free. */
+char *aether_flowgraph_take_control_errors(AetherFlowgraph *fg);
+
+/** A handle for changing the flowgraph while it runs. Its functions may be
+ *  called from any thread, at any time; changes are applied at the start
+ *  of the scheduler's next round. It stays valid after the flowgraph is
+ *  freed (its changes then go nowhere). Free with aether_handle_free. */
+AetherHandle *aether_flowgraph_handle(const AetherFlowgraph *fg);
+
+/** Frees a handle. NULL is ignored. */
+void aether_handle_free(AetherHandle *handle);
+
+/** Queues a change to a live param. Fails at once for an unknown block, a
+ *  param a built-in block can't change, or a value of the wrong type. */
+int aether_handle_set_param(const AetherHandle *handle, const char *block, const char *param,
+                            const char *value);
+
+/** Sets a live variable and queues a change to every param bound to it. */
+int aether_handle_set_variable(const AetherHandle *handle, const char *name,
+                               const char *value);
+
+/** The current value of a live variable as text. Free with
+ *  aether_string_free. NULL if there is no such variable. */
+char *aether_handle_variable(const AetherHandle *handle, const char *name);
+
+/** Asks the flowgraph to stop: a running aether_flowgraph_run returns
+ *  before its next round, or the next one returns at once. Blocks keep
+ *  their state, so running again carries on. */
+int aether_handle_stop(const AetherHandle *handle);
 
 /* ------------------------------------------------------------------------ */
 /* Reports                                                                  */

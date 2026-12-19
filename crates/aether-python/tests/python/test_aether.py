@@ -364,6 +364,216 @@ class Specs(unittest.TestCase):
             self.assertEqual(path.read_text().split(), ["value", "1.5", "2.5"])
 
 
+PICK_SOURCE = """{
+  "version": "0.0.0", "name": "pick", "scope": { "id": "global",
+    "variables": [
+      { "id": "use_b", "type": "bool", "value": "false" },
+      { "id": "gain", "type": "f32", "value": "1.0", "live": true }
+    ],
+    "blocks": [
+      { "id": "a", "type": "vector_source_f32", "params": { "items_f32": [1.0] }, "enabled": "!$use_b" },
+      { "id": "b", "type": "vector_source_f32", "params": { "items_f32": [2.0] }, "enabled": "$use_b" },
+      { "id": "amp", "type": "scale", "params": { "gain": "$gain" } },
+      { "id": "dst", "type": "vector_sink_f32" }
+    ],
+    "connections": [
+      { "from_block": "a", "to_block": "amp" },
+      { "from_block": "b", "to_block": "amp" },
+      { "from_block": "amp", "to_block": "dst" }
+    ] } }"""
+
+
+class Counter(Block):
+    """Emits 1.0, 2.0, ... one per round, calling hook(n) after each."""
+
+    outputs = ["f32"]
+
+    def __init__(self, limit=None, hook=None):
+        super().__init__("count")
+        self.n = 0.0
+        self.limit = limit
+        self.hook = hook or (lambda n: None)
+
+    def work(self, ports):
+        if self.limit is not None and self.n >= self.limit:
+            ports.close()
+            return WorkStatus.DONE
+        self.n += 1
+        ports.push(self.n)
+        self.hook(self.n)
+        return WorkStatus.OK
+
+
+class Tunable(Block):
+    """Adds `offset` to every sample; `offset` can change while running."""
+
+    inputs = ["f32"]
+    outputs = ["f32"]
+
+    def __init__(self):
+        super().__init__("offset")
+        self.offset = 0.0
+
+    def set_param(self, name, value):
+        if name != "offset":
+            raise KeyError(name)
+        if value < 0:
+            raise ValueError("offset must not be negative")
+        self.offset = value
+
+    def work(self, ports):
+        items = ports.pop_all()
+        for x in items:
+            ports.push(x + self.offset)
+        if ports.inputs_done():
+            ports.close()
+            return WorkStatus.DONE
+        return WorkStatus.OK if items else WorkStatus.IDLE
+
+
+class LiveControl(unittest.TestCase):
+    def test_load_time_variables(self):
+        fg = aether.Flowgraph.from_spec(PICK_SOURCE, variables={"use_b": True, "gain": 3.0})
+        self.assertNotIn("a", fg)
+        fg.run()
+        self.assertEqual(fg.report("dst").series, [6.0])
+        with self.assertRaisesRegex(aether.AetherError, "declares no such variable"):
+            aether.Flowgraph.from_spec(PICK_SOURCE, variables={"nope": 1})
+
+    def test_load_time_variables_from_a_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pick.json"
+            path.write_text(PICK_SOURCE)
+            fg = aether.Flowgraph.from_spec_file(path, variables={"use_b": True})
+            self.assertIn("b", fg)
+
+    def test_live_spec_variable(self):
+        fg = aether.Flowgraph.from_spec(PICK_SOURCE)
+        fg.set_variable("gain", 4)
+        self.assertEqual(fg.variable("gain"), 4.0)
+        self.assertEqual(fg.variables["gain"], 4.0)
+        self.assertEqual(fg.variables["use_b"], False)
+        with self.assertRaises(KeyError):
+            fg.set_variable("use_b", True)  # not live
+        with self.assertRaisesRegex(aether.AetherError, "expected a f32"):
+            fg.set_variable("gain", True)
+        fg.run()
+        self.assertEqual(fg.report("dst").series, [4.0])
+
+    def test_set_param_on_catalog_blocks(self):
+        fg = aether.Flowgraph()
+        fg.add(IterSource("src", [1.0, 2.0]))
+        fg.add("scale", "amp", gain=1.0)
+        out = fg.add(Collect("out"))
+        fg.connect("src", "amp")
+        fg.connect("amp", out)
+        fg.set_param("amp", "gain", 5)
+        with self.assertRaises(KeyError):
+            fg.set_param("nope", "gain", 1.0)
+        with self.assertRaisesRegex(aether.AetherError, "can change while it runs"):
+            fg.set_param("amp", "volume", 1.0)
+        with self.assertRaisesRegex(aether.AetherError, "not a valid f32"):
+            fg.set_param("amp", "gain", "loud")
+        with self.assertRaises(TypeError):
+            fg.set_param("amp", "gain", [1.0])
+        fg.run()
+        self.assertEqual(fg.report(out).series, [5.0, 10.0])
+
+    def test_python_blocks_can_have_live_params(self):
+        fg = aether.Flowgraph()
+        fg.add(Counter(limit=4, hook=lambda n: n == 2 and handle.set_param("offset", "offset", 10)))
+        handle = fg.handle()
+        fg.add(Tunable())
+        out = fg.add(Collect("out"))
+        fg.connect("count", "offset")
+        fg.connect("offset", out)
+        fg.set_param("offset", "offset", 0.5)
+        with self.assertRaisesRegex(aether.AetherError, "can change while it runs"):
+            fg.set_param("offset", "scale", 1)
+        with self.assertRaisesRegex(aether.AetherError, "must not be negative"):
+            fg.set_param("offset", "offset", -1)
+        fg.run()
+        # The change made after item 2 applies from the next round on.
+        self.assertEqual(fg.report(out).series, [1.5, 2.5, 13.0, 14.0])
+
+    def test_refused_queued_changes_are_reported_after_the_run(self):
+        fg = aether.Flowgraph()
+        fg.add(Counter(limit=1))
+        fg.add(Tunable())
+        fg.connect("count", "offset")
+        fg.handle().set_param("offset", "offset", -5)
+        fg.run()
+        errors = fg.take_control_errors()
+        self.assertEqual(len(errors), 1)
+        self.assertIn("must not be negative", errors[0])
+
+    def test_live_variables_in_code(self):
+        fg = aether.Flowgraph()
+        fg.add(IterSource("src", [1.0]))
+        fg.add("scale", "left", gain=1.0)
+        fg.add("scale", "right", gain=1.0)
+        fg.connect("src", "left")
+        fg.connect("left", "right")
+        out = fg.add(Collect("out"))
+        fg.connect("right", out)
+        fg.add_variable("volume", 2.0)
+        fg.bind_variable("volume", "left", "gain")
+        fg.bind_variable("volume", "right", "gain")
+        fg.handle().set_variable("volume", 3.0)
+        self.assertEqual(fg.handle().variables(), {"volume": 3.0})
+        self.assertEqual(fg.variables, {"volume": 3.0})
+        fg.run()
+        self.assertEqual(fg.report(out).series, [9.0])
+
+    def test_another_thread_can_stop_a_run(self):
+        import threading
+        import time
+
+        fg = aether.Flowgraph()
+        fg.add("signal_source", "tone", frequency_hz=5.0, sample_rate_hz=100.0, amplitude=1.0,
+               num_samples=2**62)
+        fg.add("vector_sink_f32", "dst")
+        fg.connect("tone", "dst")
+        handle = fg.handle()
+
+        def stop_soon():
+            time.sleep(0.05)
+            handle.stop()
+
+        stopper = threading.Thread(target=stop_soon)
+        stopper.start()
+        fg.run()  # only returns because the GIL is released while it runs
+        stopper.join()
+        self.assertTrue(fg.report("dst").summary.endswith("items"))
+
+    def test_select_and_param_setter_from_python(self):
+        fg = aether.Flowgraph()
+        tone(fg, n=10)
+        fg.add("threshold", "watch", threshold=0.9)
+        fg.add("scale", "gain", gain=1.0)
+        fg.add("param_setter", "mute", block="gain", param="gain", value="0")
+        out = fg.add(Collect("out"))
+        fg.connect("tone", "watch")
+        fg.connect("watch", "gain")
+        fg.connect("gain", out)
+        fg.connect_message("watch", "mute")
+        fg.run()
+        series = fg.report(out).series
+        self.assertTrue(all(x > 0 for x in series[1:5]), series)
+        self.assertEqual(series[5:], [0.0] * 5)
+
+        fg = aether.Flowgraph()
+        fg.add(IterSource("a", [1.0]))
+        fg.add(IterSource("b", [2.0]))
+        fg.add("select_f32", "pick", active=1)
+        out = fg.add(Collect("out"))
+        fg.connect("a", "pick")
+        fg.connect("b", "pick", dst_port=1)
+        fg.connect("pick", out)
+        fg.run()
+        self.assertEqual(fg.report(out).series, [2.0])
+
+
 class GuideExamples(unittest.TestCase):
     """Every ```python block in docs/python/guide.md and the README runs."""
 

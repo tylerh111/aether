@@ -11,6 +11,20 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Builds the extension module. `cargo test` doesn't rebuild a cdylib
+/// for an integration test, so without this the suite could run against
+/// a stale library.
+fn build_library(profile_dir: &Path) {
+    let cargo = option_env!("CARGO").unwrap_or("cargo");
+    let mut command = Command::new(cargo);
+    command.args(["build", "-p", "aether-python"]);
+    if profile_dir.file_name().is_some_and(|p| p == "release") {
+        command.arg("--release");
+    }
+    let status = command.status().expect("failed to run cargo build");
+    assert!(status.success(), "cargo build -p aether-python failed");
+}
+
 fn built_library() -> PathBuf {
     // The test binary lives in target/<profile>/deps/; the cdylib is in
     // target/<profile>/.
@@ -20,6 +34,7 @@ fn built_library() -> PathBuf {
         .and_then(Path::parent)
         .unwrap()
         .to_path_buf();
+    build_library(&profile_dir);
     let name = if cfg!(windows) {
         "_aether.dll"
     } else if cfg!(target_os = "macos") {

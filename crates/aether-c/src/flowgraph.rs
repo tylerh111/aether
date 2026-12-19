@@ -6,17 +6,20 @@ use std::ffi::{CString, c_char, c_int};
 use std::rc::Rc;
 
 use aether::flowgraph::BlockId;
-use aether::spec::{self, Params, SpecFormat};
+use aether::spec::{self, LoadOptions, Params, SpecFormat};
+use aether::variable::Value;
 
 use crate::block::{AetherBlockDef, CBlock, ErrorSlot};
 use crate::report::AetherReport;
 use crate::{Error, Result, guard, obj, obj_mut, str_arg};
 
 pub struct AetherFlowgraph {
-    inner: aether::Flowgraph,
+    pub(crate) inner: aether::Flowgraph,
     ids: HashMap<String, BlockId>,
     names: Vec<CString>,
     errors: Vec<ErrorSlot>,
+    /// A spec's variables, as they were when it loaded.
+    pub(crate) variables: HashMap<String, Value>,
 }
 
 impl AetherFlowgraph {
@@ -26,6 +29,7 @@ impl AetherFlowgraph {
             ids: HashMap::new(),
             names: Vec::new(),
             errors: Vec::new(),
+            variables: HashMap::new(),
         }
     }
 
@@ -39,6 +43,7 @@ impl AetherFlowgraph {
         Ok(Self {
             ids: blocks.into_iter().collect(),
             names,
+            variables: loaded.variables().into_iter().collect(),
             inner: loaded.flowgraph,
             errors: Vec::new(),
         })
@@ -50,6 +55,25 @@ impl AetherFlowgraph {
         self.ids.insert(name.to_string(), id);
         self.names.push(c_name);
         Ok(())
+    }
+
+    fn insert_kind(
+        &mut self,
+        kind: &str,
+        name: &str,
+        params: &Params,
+        capacity: Option<usize>,
+    ) -> Result<()> {
+        let c_name = CString::new(name)?;
+        let id = self.inner.add_kind(kind, name, params, capacity)?;
+        self.ids.insert(name.to_string(), id);
+        self.names.push(c_name);
+        Ok(())
+    }
+
+    /// Block `name`'s id, for the live-change functions.
+    pub(crate) fn block_id(&self, name: &str) -> Result<BlockId> {
+        self.id(name)
     }
 
     fn check_new_name(&self, name: &str) -> Result<()> {
@@ -115,24 +139,60 @@ pub extern "C" fn aether_flowgraph_new() -> *mut AetherFlowgraph {
     guard(std::ptr::null_mut(), || Ok(boxed(AetherFlowgraph::new())))
 }
 
+fn parse_format(format: &str) -> Result<SpecFormat> {
+    match format {
+        "json" => Ok(SpecFormat::Json),
+        "toml" => Ok(SpecFormat::Toml),
+        "xml" => Ok(SpecFormat::Xml),
+        other => Err(Error(format!(
+            "unknown spec format '{other}' (expected json, toml, or xml)"
+        ))),
+    }
+}
+
+/// `variables_json` (a JSON object of scalars, or NULL) as load options.
+unsafe fn load_options(variables_json: *const c_char) -> Result<LoadOptions> {
+    let mut options = LoadOptions::new();
+    if variables_json.is_null() {
+        return Ok(options);
+    }
+    let text = unsafe { str_arg(variables_json, "variables_json") }?;
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text)
+        .map_err(|e| Error(format!("variables_json is not a JSON object: {e}")))?;
+    for (id, value) in map {
+        let text = match value {
+            serde_json::Value::String(s) => s,
+            serde_json::Value::Bool(_) | serde_json::Value::Number(_) => value.to_string(),
+            other => {
+                return Err(Error(format!(
+                    "variables_json: '{id}' must be a string, number, or boolean, not {other}"
+                )));
+            }
+        };
+        options.set_variable(id, text);
+    }
+    Ok(options)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aether_flowgraph_from_spec(
     text: *const c_char,
     format: *const c_char,
 ) -> *mut AetherFlowgraph {
+    unsafe { aether_flowgraph_from_spec_with(text, format, std::ptr::null()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_flowgraph_from_spec_with(
+    text: *const c_char,
+    format: *const c_char,
+    variables_json: *const c_char,
+) -> *mut AetherFlowgraph {
     guard(std::ptr::null_mut(), || {
         let text = unsafe { str_arg(text, "text") }?;
-        let format = match unsafe { str_arg(format, "format") }? {
-            "json" => SpecFormat::Json,
-            "toml" => SpecFormat::Toml,
-            "xml" => SpecFormat::Xml,
-            other => {
-                return Err(Error(format!(
-                    "unknown spec format '{other}' (expected json, toml, or xml)"
-                )));
-            }
-        };
-        let loaded = spec::build(spec::parse(text, format)?)?;
+        let format = parse_format(unsafe { str_arg(format, "format") }?)?;
+        let options = unsafe { load_options(variables_json) }?;
+        let loaded = spec::build_with(spec::parse(text, format)?, &options)?;
         Ok(boxed(AetherFlowgraph::from_loaded(loaded)?))
     })
 }
@@ -141,9 +201,19 @@ pub unsafe extern "C" fn aether_flowgraph_from_spec(
 pub unsafe extern "C" fn aether_flowgraph_from_spec_file(
     path: *const c_char,
 ) -> *mut AetherFlowgraph {
+    unsafe { aether_flowgraph_from_spec_file_with(path, std::ptr::null()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_flowgraph_from_spec_file_with(
+    path: *const c_char,
+    variables_json: *const c_char,
+) -> *mut AetherFlowgraph {
     guard(std::ptr::null_mut(), || {
         let path = unsafe { str_arg(path, "path") }?;
-        Ok(boxed(AetherFlowgraph::from_loaded(spec::from_file(path)?)?))
+        let options = unsafe { load_options(variables_json) }?;
+        let loaded = spec::from_file_with(path, &options)?;
+        Ok(boxed(AetherFlowgraph::from_loaded(loaded)?))
     })
 }
 
@@ -181,8 +251,7 @@ pub unsafe extern "C" fn aether_flowgraph_add(
             })?
         };
         let capacity = (message_buffer > 0).then_some(message_buffer);
-        let block = aether::catalog::instantiate(kind, name, &params, capacity)?;
-        fg.insert(name, block)?;
+        fg.insert_kind(kind, name, &params, capacity)?;
         Ok(0)
     })
 }

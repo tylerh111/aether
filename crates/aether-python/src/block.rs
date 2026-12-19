@@ -4,13 +4,15 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use aether::control::ParamError;
 use aether::message::{MessageInbox, MessageOutbox};
+use aether::variable::Value;
 use aether::{Block, BlockReport, InputPort, OutputPort, WorkStatus};
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyLookupError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 
-use crate::flowgraph::{Report, Status};
+use crate::flowgraph::{Report, Status, value_to_python};
 use crate::ports::Ports;
 use crate::types::{PortType, PyItem};
 
@@ -31,6 +33,7 @@ pub struct PyBlock {
     outboxes: Vec<MessageOutbox>,
     has_handle_messages: bool,
     has_report: bool,
+    has_set_param: bool,
     error: ErrorSlot,
     failed: bool,
 }
@@ -104,6 +107,7 @@ impl PyBlock {
             )?,
             has_handle_messages: object.hasattr("handle_messages")?,
             has_report: object.hasattr("report")?,
+            has_set_param: object.hasattr("set_param")?,
             error,
             failed: false,
         };
@@ -231,6 +235,32 @@ impl Block for PyBlock {
                     self.error.borrow_mut().get_or_insert(err);
                     None
                 }
+            }
+        })
+    }
+
+    fn set_param(&mut self, name: &str, value: &Value) -> Result<(), ParamError> {
+        if !self.has_set_param {
+            return Err(ParamError::Unknown);
+        }
+        Python::attach(|py| {
+            let value =
+                value_to_python(py, value).map_err(|e| ParamError::Invalid(e.to_string()))?;
+            match self
+                .object
+                .bind(py)
+                .call_method1("set_param", (name, value))
+            {
+                Ok(_) => Ok(()),
+                // A LookupError (KeyError, IndexError) means "no such
+                // param"; anything else means the value was refused.
+                Err(e) if e.is_instance_of::<PyLookupError>(py) => Err(ParamError::Unknown),
+                Err(e) => Err(ParamError::Invalid(
+                    e.value(py)
+                        .str()
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|_| e.to_string()),
+                )),
             }
         })
     }

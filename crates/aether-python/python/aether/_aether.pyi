@@ -8,6 +8,7 @@ __all__ = [
     "ITEM_TYPES",
     "AetherError",
     "Flowgraph",
+    "Handle",
     "Ports",
     "Report",
     "WorkStatus",
@@ -22,6 +23,9 @@ ITEM_TYPES: Final[list[str]]
 _ItemTypeName = Literal["f32", "i32", "f64", "bool", "string", "str", "bytes", "object"]
 _SpecFormat = Literal["json", "toml", "xml"]
 _ParamValue = str | int | float | bool | PathLike[str] | Sequence[str | int | float]
+_Value = int | float | bool | str
+"""A live param or variable value. Converted to the param's or variable's
+type: an ``int`` works for an ``f32``, and text works for anything."""
 
 class AetherError(Exception):
     """Raised when a spec or block fails to load, or a connection is refused."""
@@ -91,7 +95,8 @@ class _BlockLike(Protocol):
     """What :meth:`Flowgraph.add` accepts as a Python block.
 
     ``inputs``, ``outputs``, ``message_inputs``, ``message_outputs``,
-    ``message_buffer``, ``handle_messages``, and ``report`` are optional.
+    ``message_buffer``, ``handle_messages``, ``report``, and ``set_param``
+    are optional.
     """
 
     name: str
@@ -101,21 +106,49 @@ _BlockRef = str | _BlockLike
 """A block given by name, or the Python block object itself."""
 
 @final
+class Handle:
+    """Changes a running flowgraph, from any thread or from inside a block.
+
+    Changes are queued and applied at the start of the scheduler's next
+    round. Blocks are named as in :attr:`Flowgraph.blocks` (dotted paths
+    for a spec). Get one from :meth:`Flowgraph.handle`."""
+
+    def set_param(self, block: str, param: str, value: _Value) -> None:
+        """Queue a change to a live param. Raises ``KeyError`` for an unknown
+        block, and ``AetherError`` for a param that can't change or a bad value."""
+    def set_variable(self, name: str, value: _Value) -> None:
+        """Set a live variable and queue a change to every param bound to it."""
+    def variable(self, name: str) -> _Value | None:
+        """The current value of a live variable, or ``None``."""
+    def variables(self) -> dict[str, _Value]:
+        """Every live variable and its current value."""
+    def stop(self) -> None:
+        """End the current run before its next round (or the next run at once)."""
+
+@final
 class Flowgraph:
     """A flowgraph: blocks (built-in or written in Python), the connections
     between them, and a scheduler to run them."""
 
     def __init__(self) -> None: ...
     @staticmethod
-    def from_spec(text: str, format: _SpecFormat = "json") -> Flowgraph:
-        """Build a flowgraph from spec text. More blocks can be added after."""
+    def from_spec(
+        text: str, format: _SpecFormat = "json", *, variables: dict[str, _ParamValue] | None = None
+    ) -> Flowgraph:
+        """Build a flowgraph from spec text. More blocks can be added after.
+
+        ``variables`` gives spec variables new values (dotted ids for ones
+        inside scope instances), as if they were written in the spec."""
     @staticmethod
-    def from_spec_file(path: str | PathLike[str]) -> Flowgraph:
+    def from_spec_file(
+        path: str | PathLike[str], *, variables: dict[str, _ParamValue] | None = None
+    ) -> Flowgraph:
         """Build a flowgraph from a ``.json``, ``.toml``, or ``.xml`` spec file."""
     def add(
         self,
         block: str | _BlockLike,
         name: str | None = None,
+        /,
         *,
         message_buffer: int | None = None,
         **params: _ParamValue,
@@ -124,7 +157,8 @@ class Flowgraph:
 
         ``block`` is a catalog kind such as ``"scale"`` configured by keyword
         ``params``, or a Python block object. ``name`` defaults to the kind
-        (made unique) or the object's ``name``.
+        (made unique) or the object's ``name``. Both are positional, so
+        catalog params called ``block`` or ``name`` can be passed by keyword.
         """
     def connect(self, src: _BlockRef, dst: _BlockRef, *, src_port: int = 0, dst_port: int = 0) -> None:
         """Connect data output ``src_port`` of ``src`` to input ``dst_port`` of ``dst``."""
@@ -133,8 +167,25 @@ class Flowgraph:
     ) -> None:
         """Connect message output ``src_port`` of ``src`` to message input ``dst_port`` of ``dst``."""
     def run(self) -> None:
-        """Run until the flowgraph settles. Re-raises the first exception a
-        Python block raised, with a note naming the block."""
+        """Run until the flowgraph settles, or until :meth:`Handle.stop`.
+        Re-raises the first exception a Python block raised, with a note
+        naming the block. Other Python threads keep running meanwhile."""
+    def set_param(self, block: _BlockRef, param: str, value: _Value) -> None:
+        """Change a live param now. Raises ``KeyError`` for an unknown block
+        and ``AetherError`` if the param can't change or the value is refused."""
+    def add_variable(self, name: str, value: _Value) -> None:
+        """Declare a live variable. Its type is the type of ``value``."""
+    def bind_variable(self, variable: str, block: _BlockRef, param: str) -> None:
+        """Make a live param follow a live variable, starting now."""
+    def set_variable(self, name: str, value: _Value) -> None:
+        """Set a live variable, and every param bound to it, now."""
+    def variable(self, name: str) -> _Value | None:
+        """The current value of a variable, or ``None``."""
+    def handle(self) -> Handle:
+        """A :class:`Handle` for changing this flowgraph while it runs."""
+    def take_control_errors(self) -> list[str]:
+        """Messages for queued changes that failed when applied (a Python
+        block refusing a value, or a setter block's failed change)."""
     def report(self, name: _BlockRef) -> Report | None:
         """The report of one block, or ``None`` if it reports nothing."""
     def reports(self) -> list[tuple[str, Report]]:
@@ -146,8 +197,9 @@ class Flowgraph:
     def blocks(self) -> list[str]:
         """Block names, in the order they were added (and run)."""
     @property
-    def variables(self) -> dict[str, int | float | bool | str]:
-        """The resolved variables of a flowgraph loaded from a spec."""
+    def variables(self) -> dict[str, _Value]:
+        """Every variable: a spec's (current values for live ones) and live
+        variables added with :meth:`add_variable`."""
     def __contains__(self, name: str, /) -> bool: ...
     def __len__(self) -> int: ...
 

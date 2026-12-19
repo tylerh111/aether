@@ -39,6 +39,7 @@ On Linux, that's `-lpthread -ldl -lm`.
 - Free strings and buffers the library allocates with `aether_string_free` and `aether_bytes_free`, and reports with `aether_report_free`.
 - A flowgraph belongs to one thread at a time.
   Separate flowgraphs can run on separate threads.
+  An `AetherHandle` is the exception: any thread can use it at any time (see [Changing a running flowgraph](#changing-a-running-flowgraph)).
 - No Rust panic ever unwinds into C: an internal failure becomes an error return.
 
 A small helper keeps error handling short:
@@ -86,7 +87,7 @@ Describe a block with an `AetherBlockDef`:
 
 - its port types;
 - a `user_data` pointer for your state;
-- callbacks: `work` is required, and `handle_messages`, `report`, and `destroy` are optional.
+- callbacks: `work` is required, and `handle_messages`, `report`, `destroy`, and `set_param` are optional.
 
 The library copies the definition, so it can live on the stack.
 
@@ -210,6 +211,64 @@ if (!fg) {
 for (size_t i = 0; i < aether_flowgraph_num_blocks(fg); i++)
     printf("%s\n", aether_flowgraph_block_name(fg, i));
 ```
+
+To choose between variants of a spec without editing it, give its variables new values as a JSON object when loading (see [Choosing at load time](../aether/spec-format.md#choosing-at-load-time)):
+
+```c
+AetherFlowgraph *fg = aether_flowgraph_from_spec_file_with(
+    "pipeline.json", "{\"use_file\": true, \"stage.factor\": 2.5}");
+```
+
+`aether_flowgraph_from_spec_with(text, format, variables_json)` does the same for spec text.
+
+## Changing a running flowgraph
+
+Params marked **Live** in the [Block reference](../aether/blocks.md) can change after the flowgraph is built.
+Every value is passed as text and converted to the param's type.
+
+```c
+check(aether_flowgraph_set_param(fg, "amp", "gain", "0.5"));     /* now */
+
+AetherHandle *h = aether_flowgraph_handle(fg);                  /* while running */
+check(aether_handle_set_param(h, "amp", "gain", "2"));
+check(aether_handle_stop(h));
+aether_handle_free(h);
+```
+
+An `AetherHandle` can be used from any thread, including while `aether_flowgraph_run` is going on another.
+Its changes are applied at the start of the scheduler's next round, and `aether_handle_stop` makes the run return before its next round.
+A C block can keep a handle in its `user_data` and use it from its callbacks.
+
+Live variables are values that any number of params follow:
+
+```c
+check(aether_flowgraph_add_variable(fg, "volume", "f32", "1.0"));
+check(aether_flowgraph_bind_variable(fg, "volume", "left", "gain"));
+check(aether_flowgraph_bind_variable(fg, "volume", "right", "gain"));
+check(aether_handle_set_variable(h, "volume", "0.25"));
+char *now = aether_handle_variable(h, "volume");               /* "0.25" */
+aether_string_free(now);
+```
+
+A spec declares them with `"live": true`.
+
+To let a C block's param change, give it a `set_param` callback.
+It receives the param name and the new value as text, and returns `AETHER_PARAM_OK`, `AETHER_PARAM_UNKNOWN` (no such live param), or `AETHER_PARAM_INVALID` (value refused):
+
+```c
+static int clip_set_param(void *user, const char *name, const char *value) {
+    if (strcmp(name, "limit") != 0) return AETHER_PARAM_UNKNOWN;
+    char *end;
+    float limit = strtof(value, &end);
+    if (*end != '\0' || limit < 0) return AETHER_PARAM_INVALID;
+    ((Clip *)user)->limit = limit;
+    return AETHER_PARAM_OK;
+}
+```
+
+Changes to built-in blocks are checked when they're made.
+A C block's `set_param` only runs when the change is applied, so a refusal of a queued change is kept: `aether_flowgraph_take_control_errors(fg)` returns those errors, one per line.
+See [Changing a running flowgraph](../aether/live-control.md) for the `select`, `route`, and setter blocks.
 
 ## Testing
 

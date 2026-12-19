@@ -2,11 +2,13 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{CString, c_char, c_int, c_void};
 use std::rc::Rc;
 
+use aether::control::ParamError;
 use aether::dynamic::{self, ItemType};
 use aether::message::{MessageInbox, MessageOutbox};
+use aether::variable::Value;
 use aether::{Block, BlockReport, InputPort, OutputPort, WorkStatus};
 
 use crate::report::AetherReport;
@@ -45,6 +47,7 @@ pub struct AetherBlockDef {
     pub handle_messages: Option<unsafe extern "C" fn(*mut c_void, *mut AetherPorts) -> c_int>,
     pub report: Option<unsafe extern "C" fn(*mut c_void, *mut AetherReport) -> c_int>,
     pub destroy: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub set_param: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int>,
 }
 
 /// The ports of one C block. C sees it as the opaque `AetherPorts`.
@@ -68,6 +71,7 @@ pub struct CBlock {
     handle_messages: Option<unsafe extern "C" fn(*mut c_void, *mut AetherPorts) -> c_int>,
     report: Option<unsafe extern "C" fn(*mut c_void, *mut AetherReport) -> c_int>,
     destroy: Option<unsafe extern "C" fn(*mut c_void)>,
+    set_param: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int>,
     error: ErrorSlot,
     failed: bool,
 }
@@ -130,6 +134,7 @@ impl CBlock {
             handle_messages: def.handle_messages,
             report: def.report,
             destroy: def.destroy,
+            set_param: def.set_param,
             error,
             failed: false,
         })
@@ -249,6 +254,26 @@ impl Block for CBlock {
         let mut out = AetherReport::default();
         let filled = unsafe { report(self.user_data, &mut out) };
         (filled == 1).then(|| out.into_report())
+    }
+
+    fn set_param(&mut self, name: &str, value: &Value) -> std::result::Result<(), ParamError> {
+        let Some(set_param) = self.set_param else {
+            return Err(ParamError::Unknown);
+        };
+        let nul = |_| ParamError::Invalid("the name or value contains a NUL byte".into());
+        let name = CString::new(name).map_err(nul)?;
+        let value = CString::new(value.to_string()).map_err(nul)?;
+        match unsafe { set_param(self.user_data, name.as_ptr(), value.as_ptr()) } {
+            0 => Ok(()),
+            1 => Err(ParamError::Unknown),
+            -1 => Err(ParamError::Invalid(format!(
+                "block '{}' refused the value",
+                self.name
+            ))),
+            other => Err(ParamError::Invalid(format!(
+                "set_param returned {other}, which is not an AetherParamResult"
+            ))),
+        }
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -13,14 +13,27 @@ fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// target/<profile>/, where the cdylib was built.
+/// target/<profile>/, where the cdylib is built. The first call builds
+/// it: `cargo test` doesn't rebuild a cdylib for an integration test, so
+/// without this the C programs could link against a stale library.
 fn lib_dir() -> PathBuf {
-    std::env::current_exe()
+    static BUILT: std::sync::Once = std::sync::Once::new();
+    let dir = std::env::current_exe()
         .unwrap()
         .parent()
         .and_then(Path::parent)
         .unwrap()
-        .to_path_buf()
+        .to_path_buf();
+    BUILT.call_once(|| {
+        let mut command = Command::new(option_env!("CARGO").unwrap_or("cargo"));
+        command.args(["build", "-p", "aether-c"]);
+        if dir.file_name().is_some_and(|p| p == "release") {
+            command.arg("--release");
+        }
+        let status = command.status().expect("failed to run cargo build");
+        assert!(status.success(), "cargo build -p aether-c failed");
+    });
+    dir
 }
 
 fn out_dir() -> PathBuf {

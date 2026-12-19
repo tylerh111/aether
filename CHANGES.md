@@ -63,6 +63,9 @@ had a tagged release yet, so everything sits under Unreleased.
 - Blocks `param_setter` and `variable_setter` (`ParamSetter`): each message sets another block's live param or a live variable, to a fixed `value` or the message text.
 - `Flowgraph::add_kind` builds a catalog kind and gives it the flowgraph's handle (`BuildContext::handle`, `block_path`, `live_variable`, `with_handle`). `InputPort::is_connected`. `BlockDescriptor::output_labeled`. `Value` gains `coerce`, `to_f32` / `to_i32` / `to_usize` / `to_bool`, `Display`, and `From` conversions. `ParamKind::coerce`.
 - Guide `docs/aether/live-control.md` (Changing a running flowgraph), with doctested examples.
+- Python: `Flowgraph.from_spec` / `from_spec_file` take `variables={...}` (load-time values). `Flowgraph.set_param`, `add_variable`, `bind_variable`, `set_variable`, `variable`, `handle`, and `take_control_errors`; an `aether.Handle` class (`set_param`, `set_variable`, `variable(s)`, `stop`) usable from any thread; Python blocks may define `set_param(name, value)`. Catalog kinds are added with `add_kind`, so setter blocks work. Stubs updated.
+- C: `AetherHandle` (`aether_flowgraph_handle`, `aether_handle_set_param` / `set_variable` / `variable` / `stop` / `free`, callable from any thread), `aether_flowgraph_set_param` / `add_variable` / `bind_variable` / `set_variable` / `variable` / `take_control_errors`, `aether_flowgraph_from_spec_with` / `from_spec_file_with` (variables as a JSON object), and an optional `set_param` callback (with `AetherParamResult`) at the end of `AetherBlockDef`.
+- Python and C guide sections on load-time variables and changing a running flowgraph.
 
 ### Changed
 
@@ -88,3 +91,5 @@ had a tagged release yet, so everything sits under Unreleased.
 - The README roadmap is triaged into 18 small, concrete tasks grouped under four categories: core engine, blocks and data, specs and extensibility, and tools and distribution.
 - **Breaking:** `LoadedFlowgraph::variable` returns `Option<Value>` (the current value of a live variable) and `variables()` returns a sorted `Vec<(String, Value)>`.
 - `Scale` keeps its gain as a field instead of wrapping `Map`. `Flowgraph::run` applies queued changes and checks for a stop at the start of each round.
+- Python `Flowgraph.run()` releases the GIL while it runs; Python blocks take it back for each call. `Flowgraph.add`'s first two arguments are positional-only, so catalog params named `block` or `name` can be passed by keyword.
+- `cargo test -p aether-python` and `cargo test -p aether-c` build their library first. `cargo test` doesn't rebuild a cdylib for integration tests, so they could test a stale build.

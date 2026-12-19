@@ -127,6 +127,7 @@ assert fg.report("clip").summary == "2 clipped"
 | `work(ports)` | yes | Returns a `WorkStatus`. |
 | `handle_messages(ports)` | no | Called once per round to read message inputs. Without it, incoming messages are discarded. |
 | `report()` | no | Returns `None`, a `Report`, a summary string, or a `(summary, series)` tuple. |
+| `set_param(name, value)` | no | Changes a param while the block runs (see [Changing a running flowgraph](#changing-a-running-flowgraph)). Raise `KeyError` for a name it doesn't support, or any other exception to refuse the value. |
 
 Ports are read once, when the block is added.
 Subclassing `Block` is optional: any object with these attributes works.
@@ -263,10 +264,106 @@ fg.run()
 assert tap.items == [20.0, 40.0, 60.0]
 ```
 
+To choose between variants of a spec without editing it, give its variables new values when loading.
+They work like values written in the spec, so they can pick which blocks exist (`enabled`) and which kind a block is (`"type": "$name"`); see [Choosing at load time](../aether/spec-format.md#choosing-at-load-time).
+
+```python
+import aether
+
+fg = aether.Flowgraph.from_spec_file(
+    "crates/aether/examples/specs/scoped_pipeline.json", variables={"stage2.factor": 3.0}
+)
+fg.run()
+assert fg.report("dst").series == [6.0, 12.0, 18.0]
+```
+
+## Changing a running flowgraph
+
+Params marked **Live** in the [Block reference](../aether/blocks.md) can change after the flowgraph is built.
+`set_param` changes one now:
+
+```python
+import aether
+
+fg = aether.Flowgraph()
+fg.add(aether.IterSource("src", [1.0, 2.0]))
+fg.add("scale", "amp", gain=1.0)
+out = aether.Collect("out")
+fg.add(out)
+fg.connect("src", "amp")
+fg.connect("amp", out)
+
+fg.set_param("amp", "gain", 3)
+fg.run()
+assert out.items == [3.0, 6.0]
+```
+
+While `run()` is going, use a `Handle` from `fg.handle()` instead.
+It works from any Python thread, and from inside a Python block.
+Its changes are applied at the start of the scheduler's next round, and `stop()` ends the run.
+`run()` releases the GIL, so other Python threads keep running while it does:
+
+```python
+import threading
+import time
+
+import aether
+
+fg = aether.Flowgraph()
+fg.add("signal_source", "tone", frequency_hz=5.0, sample_rate_hz=100.0, amplitude=1.0,
+       num_samples=2**62)  # practically endless
+fg.add("scale", "amp", gain=1.0)
+fg.add("vector_sink_f32", "dst")
+fg.connect("tone", "amp")
+fg.connect("amp", "dst")
+handle = fg.handle()
+
+def controller():
+    time.sleep(0.01)
+    handle.set_param("amp", "gain", 0.5)
+    time.sleep(0.01)
+    handle.stop()
+
+thread = threading.Thread(target=controller)
+thread.start()
+fg.run()  # returns once the controller calls stop()
+thread.join()
+```
+
+A **live variable** is a value any number of params follow.
+In a spec, mark a variable `"live": true`; in code, use `add_variable` and `bind_variable`:
+
+```python
+import aether
+
+fg = aether.Flowgraph()
+fg.add(aether.IterSource("src", [1.0]))
+fg.add("scale", "left", gain=1.0)
+fg.add("scale", "right", gain=1.0)
+out = aether.Collect("out")
+fg.add(out)
+fg.connect("src", "left")
+fg.connect("left", "right")
+fg.connect("right", out)
+
+fg.add_variable("volume", 2.0)
+fg.bind_variable("volume", "left", "gain")
+fg.bind_variable("volume", "right", "gain")
+fg.handle().set_variable("volume", 3.0)
+fg.run()
+assert out.items == [9.0]
+```
+
+Values convert to the param's or variable's type: an `int` works for an `f32` param, and text works for anything.
+An unknown block or variable raises `KeyError`, and a param that can't change or a bad value raises `AetherError`.
+A Python block's `set_param` is called when the change is applied, so a refusal from a queued change shows up in `fg.take_control_errors()` after the run.
+
+The `select_f32` / `select_i32`, `route_f32` / `route_i32`, `param_setter`, and `variable_setter` blocks build switching and message-driven changes out of these; see [Changing a running flowgraph](../aether/live-control.md).
+
 ## Notes and limits
 
-- **Threads:** a `Flowgraph` belongs to the thread that created it, and `run()` holds the GIL.
-  Rust blocks such as `tcp_line_source` still run their own threads, and those threads don't need the GIL.
+- **Threads:** a `Flowgraph` belongs to the thread that created it, but a `Handle` can be used from any thread.
+  `run()` releases the GIL, and each Python block takes it back while it runs.
 - **Performance:** each `work()` call crosses into Python.
   Prefer `pop_all` and `push_all` over item-by-item calls, and keep heavy numeric work in built-in blocks.
 - **`f32` precision:** `f32` values become Python floats, so `0.1` comes back as `0.10000000149011612`.
