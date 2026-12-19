@@ -140,11 +140,13 @@ impl<'a> BuildContext<'a> {
         self.resolve(param)
     }
 
-    /// Param `name` as a `T`, whose [`ValueType::DATA_TYPE`] must be the
-    /// param's declared type.
+    /// Param `name` as a `T`, whose [`ValueType::DATA_TYPE`] must be
+    /// held the same way as the param's declared type (see
+    /// [`DataType::representation`](crate::variable::DataType::representation)):
+    /// a `path` param can be read as a `PathBuf` or a `String`.
     pub fn get<T: ValueType>(&self, name: &'static str) -> Result<T, LoadError> {
         let param = self.declared(name)?;
-        if param.data_type() != T::DATA_TYPE {
+        if param.data_type().representation() != T::DATA_TYPE.representation() {
             return Err(self.invalid(
                 name,
                 format!(

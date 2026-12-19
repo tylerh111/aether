@@ -122,7 +122,9 @@ With nothing selected, the inspector shows:
   there, and edit their value and access. Tick **live** to let the
   variable change while the flowgraph runs (see
   [Live control](../aether/live-control.md)): every param bound to it
-  must then be a live param. Renaming a variable updates every
+  must then be a live param. A live variable's **writers** say who may
+  set it while it runs: code and setter blocks (the default), only code
+  (`external`), or only setter blocks (`graph`). Renaming a variable updates every
   `$reference` to it in this scope and the scopes inside it, including
   `$name` types, `enabled` conditions, and setter targets. Renaming a
   block likewise updates the setters that change it.
@@ -171,11 +173,14 @@ blocks get a red (error) or yellow (warning) border. The checks include:
 - `enabled` conditions that aren't `true`, `false`, or a visible
   `bool` variable, and `$name` types that aren't a `string` variable
   naming a known kind;
-- params bound to a live variable that can't change while running, and
-  setter targets that aren't a visible live variable (an error) or a
-  live param of a block in the same scope (a warning, since the loader
-  only finds out when the setter fires);
-- invalid variables and a spec `version` that doesn't match this build.
+- params bound to a live variable that can't change while running (or
+  that their block sets itself), and setter targets that aren't a
+  visible live variable setter blocks may set (an error) or a live param
+  of a block in the same scope that setter blocks may set (a warning,
+  since the loader only finds out when the setter fires);
+- invalid variables (including values outside their `at_least`,
+  `at_most`, or `one_of` limits, and bad `writers`) and a spec `version`
+  that doesn't match this build.
 
 Disabled blocks aren't warned about for unconnected inputs.
 

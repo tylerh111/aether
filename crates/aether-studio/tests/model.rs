@@ -41,8 +41,8 @@ fn doc_with_live_gain() -> Document {
         id: "gain".into(),
         data_type: "f32".into(),
         value: "1.0".into(),
-        access: None,
         live: true,
+        ..Default::default()
     });
     doc
 }
@@ -658,6 +658,18 @@ fn setter_targets_are_checked_and_follow_renames() {
             .any(|m| m.contains("no live variable 'missing'"))
     );
 
+    // A variable only code may set can't be a setter's target.
+    target(&mut doc, "gain");
+    doc.spec.scope.variables[0].writers = Some(vec!["external".into()]);
+    assert!(
+        messages(&doc, Severity::Error)
+            .iter()
+            .any(|m| m.contains("can't be set by blocks in the flowgraph")),
+        "{:?}",
+        errors_and_warnings(&doc)
+    );
+    doc.spec.scope.variables[0].writers = None;
+
     // Renaming the block or the variable updates the target.
     target(&mut doc, "gain:gain");
     doc.rename_block(&[], "gain", "amp").unwrap();
@@ -671,4 +683,42 @@ fn setter_targets_are_checked_and_follow_renames() {
         doc.block(&[], &set).unwrap().params.scalar("target"),
         Some("volume")
     );
+}
+
+#[test]
+fn variable_writers_and_limits_are_checked() {
+    let errors = |doc: &Document| -> Vec<String> {
+        check::check(doc)
+            .into_iter()
+            .filter(|p| p.severity == Severity::Error)
+            .map(|p| p.message)
+            .collect()
+    };
+    let mut doc = doc_with_live_gain();
+    assert!(errors(&doc).is_empty(), "{:?}", errors(&doc));
+
+    doc.spec.scope.variables[0].at_most = Some(0.5);
+    assert!(
+        errors(&doc)
+            .iter()
+            .any(|m| m.contains("more than the maximum")),
+        "{:?}",
+        errors(&doc)
+    );
+    doc.spec.scope.variables[0].at_most = None;
+
+    for (live, writers, message) in [
+        (true, "code", "unknown writer 'code'"),
+        (true, "owner", "'owner' is for block params"),
+        (false, "external", "only a live variable has writers"),
+    ] {
+        let var = &mut doc.spec.scope.variables[0];
+        var.live = live;
+        var.writers = Some(vec![writers.into()]);
+        assert!(
+            errors(&doc).iter().any(|m| m.contains(message)),
+            "{writers}: {:?}",
+            errors(&doc)
+        );
+    }
 }

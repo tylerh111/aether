@@ -54,6 +54,9 @@ pub enum LoadError {
     /// A variable's `access` wasn't one of [`crate::variable::Access`]'s
     /// specifiers.
     InvalidVariableAccess { id: String, message: String },
+    /// A variable's `writers` named an unknown writer, or the variable
+    /// isn't live.
+    InvalidVariableWriters { id: String, message: String },
     /// Two variables at the same nesting level used the same `id`.
     DuplicateVariableId(String),
     /// A block param referenced (`$name`) a variable not visible from
@@ -140,6 +143,9 @@ impl fmt::Display for LoadError {
             }
             LoadError::InvalidVariableAccess { id, message } => {
                 write!(f, "variable '{id}' has invalid access specifier: {message}")
+            }
+            LoadError::InvalidVariableWriters { id, message } => {
+                write!(f, "variable '{id}' has invalid writers: {message}")
             }
             LoadError::DuplicateVariableId(id) => write!(f, "duplicate variable id '{id}'"),
             LoadError::UnknownVariable { id, param, name } => {

@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 use serde::Serialize;
 
 use crate::Block;
-use crate::control::ParamError;
+use crate::control::{ParamError, Writer, Writers};
 use crate::spec::{LoadError, Params};
 use crate::variable::{DataType, Limits, Value, limits};
 
@@ -80,8 +80,9 @@ pub struct ParamDescriptor {
     default: &'static str,
     doc: &'static str,
     live: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    owned: bool,
+    /// Who may set it while running; empty unless live.
+    #[serde(skip_serializing_if = "no_writers")]
+    writers: Writers,
     #[serde(skip_serializing_if = "Option::is_none")]
     min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,7 +107,7 @@ impl ParamDescriptor {
             default: suggested,
             doc,
             live: false,
-            owned: false,
+            writers: Writers::NONE,
             min: None,
             max: None,
             choices: &[],
@@ -147,35 +148,58 @@ impl ParamDescriptor {
         self.doc
     }
 
-    /// Marks the param as changeable while the block runs. The block's
-    /// [`crate::Block::set_param`] must accept it; the
-    /// catalog tests check that it does, and that it refuses every param
-    /// not marked live.
-    pub const fn live(mut self) -> Self {
-        self.live = true;
-        self
+    /// Marks the param as changeable while the block runs, by code and
+    /// by blocks in the flowgraph ([`Writers::LIVE`]). The block's
+    /// [`crate::Block::set_param`] must accept it; the catalog tests
+    /// check that it does, and that it refuses every param not marked
+    /// live.
+    pub const fn live(self) -> Self {
+        self.writers(Writers::LIVE)
     }
 
     /// Whether the param can change while the block runs (see
-    /// [`crate::control`]).
+    /// [`crate::control`]): whether it has any writers.
     pub fn is_live(&self) -> bool {
         self.live
     }
 
     /// Marks a live param as one the block changes itself (an automatic
-    /// gain, say). Its current value can be read while running, but not
-    /// set from outside or bound to a variable. The block publishes each
-    /// new value with [`Handle::publish_param`](crate::control::Handle::publish_param).
-    pub const fn owned(mut self) -> Self {
-        self.live = true;
-        self.owned = true;
-        self
+    /// gain, say): [`Writers::OWNER`]. Its current value can be read
+    /// while running, but not set from outside or bound to a variable.
+    /// The block publishes each new value with
+    /// [`Handle::publish_param`](crate::control::Handle::publish_param).
+    pub const fn owned(self) -> Self {
+        self.writers(Writers::OWNER)
     }
 
     /// Whether the block changes this param itself (see
     /// [`ParamDescriptor::owned`]).
     pub fn is_owned(&self) -> bool {
-        self.owned
+        self.writers.contains(Writer::Owner)
+    }
+
+    /// Marks the param as live, settable by exactly `writers`; for
+    /// example [`Writers::EXTERNAL`] for a param only code may change.
+    /// [`ParamDescriptor::live`] and [`ParamDescriptor::owned`] are
+    /// shorthand for the common sets. A param whose writers include
+    /// [`Writer::External`] or [`Writer::Graph`] must be accepted by the
+    /// block's [`crate::Block::set_param`], and only such a param can
+    /// follow a variable.
+    pub const fn writers(mut self, writers: Writers) -> Self {
+        self.live = !writers.is_empty();
+        self.writers = writers;
+        self
+    }
+
+    /// Who may set the param while running; empty unless it's live.
+    pub fn writable_by(&self) -> Writers {
+        self.writers
+    }
+
+    /// Whether code or blocks in the flowgraph may set it: whether the
+    /// block's [`crate::Block::set_param`] must accept it.
+    pub fn is_settable(&self) -> bool {
+        self.writers.contains(Writer::External) || self.writers.contains(Writer::Graph)
     }
 
     /// Requires a number (or every number in a list) to be at least
@@ -649,4 +673,8 @@ pub fn to_json() -> String {
         variable_types: DataType::ALL.iter().map(DataType::name).collect(),
     })
     .expect("catalog is always serializable")
+}
+
+fn no_writers(writers: &Writers) -> bool {
+    writers.is_empty()
 }

@@ -81,6 +81,10 @@ had a tagged release yet, so everything sits under Unreleased.
 - Python: `Flowgraph.set` / `value` / `param` and `Handle.set` / `value` / `param`. C: `aether_flowgraph_set` / `value` / `param` and `aether_handle_set` / `value`.
 - New optional crate `aether-derive` with `#[derive(BlockParams)]`: declare a block's params on its struct fields (type from the field, docs from `///`, plus `live`, `owned`, `default`, `suggested`, `at_least`, `at_most`, `one_of`, `name`, `doc`, and `on_change`), and get its param descriptors, `read_params`, `param_value`, and checked `apply_param` generated.
 - `variable::Limits`, the limits a param or variable may put on its values, with `check` and a short text form. `ParamDescriptor::limits` returns a param's.
+- Writers: every live param and live variable says who may set it while it runs (`control::Writer`: `external` for code, `graph` for setter blocks, `owner` for the block itself), as a `control::Writers` set. One permission check covers every write; `Handle::writer` says whose a handle's changes are. `ParamDescriptor::writers` names a param's writers (`.live()` and `.owned()` are shorthand), and `writable_by` / `is_settable` read them.
+- Spec variables take `writers` (`["external"]`, `["graph"]`), `doc`, and limits (`at_least`, `at_most`, `one_of`), checked when loading (including values given at load time) and whenever a live variable is set. A setter whose target variable doesn't allow `graph` fails to load. In code, `Flowgraph::declare_variable(LiveVariable::new(..).at_least(..).writers(..))`; in Python, `add_variable(..., writers=, at_least=, at_most=, one_of=)`.
+- The studio's variable table has a writers column, and its checker reports bad writers, values outside a variable's limits, and setters that target something setter blocks may not set.
+- `#[param(type = "path")]` gives a param a type other than its field's (checked when it compiles), and `#[param(writers = ["external"])]` names its writers.
 
 ### Changed
 
@@ -111,3 +115,6 @@ had a tagged release yet, so everything sits under Unreleased.
 - **Breaking:** `catalog::ParamKind` is replaced by `variable::DataType`, and `ParamDescriptor::kind()` by `data_type()` (`"type"` in the catalog JSON). `ParamKind::coerce` and `validate_literal` moved to `ParamDescriptor`, which also checks limits. A `usize` param's `set_param` receives a `Value::Usize`. The list types are named `f32_list` and `i32_list` in docs and messages.
 - **Breaking:** `blocks::SetterTarget` is replaced by `control::Target`; `ParamSetter::new` takes a `Target`.
 - The control registry keeps one record per live param or live variable (its type, limits, value, and what it follows or what follows it), instead of separate tables for each.
+- **Breaking:** `ControlError::Follows` and `ControlError::Owned` are replaced by `ControlError::NotPermitted { target, writer, allowed, follows }`. A param that follows a variable still says "set the variable instead".
+- **Breaking:** `#[derive(BlockParams)]`'s attributes match a spec variable's fields: `name` is now `id`, and `default` is now `value` (which also takes plain literals, as in `value = 1.0` or `value = [1, 2]`). The old spellings are compile errors that say what to write instead.
+- `BuildContext::get` reads a `path` param as a `String` as well as a `PathBuf`.

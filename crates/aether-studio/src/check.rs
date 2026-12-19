@@ -8,7 +8,7 @@
 use std::str::FromStr;
 
 use aether::catalog::ParamDescriptor;
-use aether::control::{BlockRef, Target};
+use aether::control::{BlockRef, Target, Writer, Writers};
 use aether::spec::{self, BlockSpec, Condition, ParamValue, VariableSpec};
 use aether::variable::{Access, DataType, Value};
 
@@ -88,9 +88,27 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
         match DataType::from_str(&var.data_type) {
             Err(e) => push(Error, None, format!("variable '{}': {e}", var.id)),
             Ok(t) => {
-                if let Err(e) = Value::parse(t, &var.value) {
+                let checked =
+                    Value::parse(t, &var.value).and_then(|value| var.limits().check(&value));
+                if let Err(e) = checked {
                     push(Error, None, format!("variable '{}': {e}", var.id));
                 }
+            }
+        }
+        if let Some(names) = &var.writers {
+            match Writers::parse_list(names) {
+                Err(e) => push(Error, None, format!("variable '{}': {e}", var.id)),
+                Ok(_) if !var.live => push(
+                    Error,
+                    None,
+                    format!("variable '{}': only a live variable has writers", var.id),
+                ),
+                Ok(w) if w.contains(Writer::Owner) => push(
+                    Error,
+                    None,
+                    format!("variable '{}': 'owner' is for block params", var.id),
+                ),
+                Ok(_) => {}
             }
         }
         if let Some(access) = &var.access
@@ -235,6 +253,13 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                                 id,
                                 format!(
                                     "'{name}' can't follow live variable '${var_name}': it can't change while the flowgraph runs"
+                                ),
+                            ),
+                            Some(v) if v.live && !param.is_settable() => push(
+                                Error,
+                                id,
+                                format!(
+                                    "'{name}' can't follow live variable '${var_name}': the block sets it itself"
                                 ),
                             ),
                             Some(_) => {}
@@ -404,6 +429,13 @@ fn check_setter_target(
         Err(e) => push(Error, format!("target: {e}")),
         Ok(Target::Variable(name)) => {
             match doc.visible_variables(path).iter().find(|v| v.id == *name) {
+                Some(v) if v.live && !variable_writers(v).contains(Writer::Graph) => push(
+                    Error,
+                    format!(
+                        "variable '{name}' can't be set by blocks in the flowgraph; its writers are: {}",
+                        variable_writers(v)
+                    ),
+                ),
                 Some(v) if v.live => {}
                 Some(_) => push(
                     Error,
@@ -432,9 +464,16 @@ fn check_setter_target(
             };
             if let NodeKind::Catalog(d) = NodeKind::resolve(doc, path, spec) {
                 match d.param_named(param) {
-                    Some(p) if p.is_owned() => push(
+                    Some(p) if p.writable_by() == Writers::OWNER => push(
                         Warning,
                         format!("'{block}' sets '{param}' itself, so it can't be changed"),
+                    ),
+                    Some(p) if p.is_live() && !p.writable_by().contains(Writer::Graph) => push(
+                        Warning,
+                        format!(
+                            "'{block}' lets only {} set '{param}', not blocks in the flowgraph",
+                            p.writable_by()
+                        ),
                     ),
                     Some(p) if p.is_live() => {}
                     _ => push(
@@ -445,6 +484,16 @@ fn check_setter_target(
             }
         }
     }
+}
+
+/// Who may set variable `var` while running: what it lists, or code and
+/// the graph if it lists nothing (or something unreadable, which is
+/// reported with the variable).
+pub fn variable_writers(var: &VariableSpec) -> Writers {
+    var.writers
+        .as_ref()
+        .and_then(|names| Writers::parse_list(names).ok())
+        .unwrap_or(Writers::LIVE)
 }
 
 /// Why variable `var`'s value doesn't suit `param` (out of its limits,

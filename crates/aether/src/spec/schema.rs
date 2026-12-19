@@ -93,24 +93,57 @@ impl<'de> Deserialize<'de> for Condition {
 /// One variable to declare, identified within its scope by `id`. `type`
 /// must be one of [`crate::variable::DataType`]'s primitives; `value` is
 /// parsed according to it.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+///
+/// The fields match `#[param(...)]` in the `aether-derive` crate, which
+/// declares a block's params the same way: `id`, `type`, `value`,
+/// `live`, `writers`, `doc`, `at_least`, `at_most`, and `one_of`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct VariableSpec {
     pub id: String,
     #[serde(rename = "type")]
     pub data_type: String,
     pub value: String,
-    /// `"safe"` (mutual exclusion, the default) or `"unsafe"` (lock-free
-    /// atomic — see [`crate::variable::Access`]). Validated wherever a
-    /// variable is declared, but it only has an effect on a
-    /// [`crate::variable::SharedVar`] wired up in code.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub access: Option<String>,
     /// Makes the variable changeable while the flowgraph runs (see
     /// [`crate::control`]). Every param that references it with `$name`
     /// follows it, so each must be a live param. Without this, a `$name`
     /// reference is resolved once, when the spec loads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub live: bool,
+    /// Who may set a live variable while it runs: `"external"` (code)
+    /// and `"graph"` (setter blocks). Both, if left out (see
+    /// [`crate::control::Writers`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writers: Option<Vec<String>>,
+    /// `"safe"` (mutual exclusion, the default) or `"unsafe"` (lock-free
+    /// atomic — see [`crate::variable::Access`]). Validated wherever a
+    /// variable is declared, but it only has an effect on a
+    /// [`crate::variable::SharedVar`] wired up in code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
+    /// What the variable is for, for people reading the spec and for
+    /// front ends.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub doc: String,
+    /// The smallest allowed number (or every number, in a list).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_least: Option<f64>,
+    /// The largest allowed number (or every number, in a list).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<f64>,
+    /// The allowed strings, or empty for any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub one_of: Vec<String>,
+}
+
+impl VariableSpec {
+    /// The variable's limits.
+    pub fn limits(&self) -> crate::variable::Limits {
+        crate::variable::Limits {
+            min: self.at_least,
+            max: self.at_most,
+            choices: self.one_of.clone(),
+        }
+    }
 }
 
 /// Reserved for future per-scope configuration (e.g. a fuller threading

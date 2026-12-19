@@ -370,13 +370,25 @@ fn setter_value_param() -> ParamDescriptor {
 
 /// The dotted path of live variable `name` as seen from the block being
 /// built, or an error on param `param` if none is visible.
+/// A setter may only target a variable whose writers include `graph`.
 fn live_variable(ctx: &BuildContext, param: &'static str, name: &str) -> Result<String, LoadError> {
-    ctx.live_variable(name)
-        .ok_or_else(|| LoadError::InvalidParamValue {
-            id: ctx.full_id().to_string(),
-            param,
-            message: format!("no live variable '{name}' is visible here"),
-        })
+    let invalid = |message: String| LoadError::InvalidParamValue {
+        id: ctx.full_id().to_string(),
+        param,
+        message,
+    };
+    let path = ctx
+        .live_variable(name)
+        .ok_or_else(|| invalid(format!("no live variable '{name}' is visible here")))?;
+    if let Ok(handle) = ctx.handle()
+        && let Ok(writers) = handle.variable_writers(&path)
+        && !writers.contains(handle.writer())
+    {
+        return Err(invalid(format!(
+            "live variable '{name}' can't be set by blocks in the flowgraph (graph); its writers are: {writers}"
+        )));
+    }
+    Ok(path)
 }
 
 fn build_setter(ctx: &BuildContext, target: Target) -> Result<Box<dyn Block>, LoadError> {

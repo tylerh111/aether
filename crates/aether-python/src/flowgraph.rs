@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use aether::control::{ControlError, Target};
+use aether::control::{ControlError, LiveVariable, Target, Writer, Writers};
 use aether::flowgraph::BlockId;
 use aether::spec::{self, LoadOptions, ParamValue, Params, SpecFormat};
 use aether::variable::Value;
@@ -641,20 +641,45 @@ impl Flowgraph {
 
     /// The variable's type is `type` if given (any spec type name, such
     /// as `"usize"` or `"f32_list"`), otherwise inferred from `value`.
-    #[pyo3(signature = (name, value, *, r#type = None))]
+    /// The other options match a spec variable's fields.
+    #[pyo3(signature = (name, value, *, r#type = None, writers = None, at_least = None, at_most = None, one_of = None))]
+    #[allow(clippy::too_many_arguments)]
     fn add_variable(
         &mut self,
         name: &str,
         value: &Bound<'_, PyAny>,
         r#type: Option<&str>,
+        writers: Option<Vec<String>>,
+        at_least: Option<f64>,
+        at_most: Option<f64>,
+        one_of: Option<Vec<String>>,
     ) -> PyResult<()> {
         let mut value = value_from_python(value)?;
+        let mut data_type = None;
         if let Some(type_name) = r#type {
-            let data_type: aether::variable::DataType =
-                type_name.parse().map_err(PyValueError::new_err)?;
-            value = value.coerce(data_type).map_err(PyValueError::new_err)?;
+            let t: aether::variable::DataType = type_name.parse().map_err(PyValueError::new_err)?;
+            value = value.coerce(t).map_err(PyValueError::new_err)?;
+            data_type = Some(t);
         }
-        self.inner.add_variable(name, value).map_err(control_err)
+        let mut variable = LiveVariable::new(name, value);
+        if let Some(data_type) = data_type {
+            variable = variable.data_type(data_type);
+        }
+        if let Some(names) = writers {
+            let writers = Writers::parse_list(&names).map_err(PyValueError::new_err)?;
+            if writers.contains(Writer::Owner) {
+                return Err(PyValueError::new_err(
+                    "'owner' is for block params; a variable has no owner",
+                ));
+            }
+            variable = variable.writers(writers);
+        }
+        variable = variable.limits(aether::variable::Limits {
+            min: at_least,
+            max: at_most,
+            choices: one_of.unwrap_or_default(),
+        });
+        self.inner.declare_variable(variable).map_err(control_err)
     }
 
     fn bind_variable(

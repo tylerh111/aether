@@ -5,7 +5,7 @@
 use std::any::Any;
 
 use aether::blocks::{Route, Scale, Select, VectorSink, VectorSource};
-use aether::control::{ControlError, Handle};
+use aether::control::{ControlError, Handle, Writer, Writers};
 use aether::spec::{self, LoadError};
 use aether::variable::Value;
 use aether::{Block, Flowgraph, InputPort, OutputPort, WorkStatus};
@@ -494,7 +494,16 @@ fn set_and_value_take_either_kind_of_target() {
     assert_eq!(loaded.value("watch:threshold"), Ok(Some(Value::F32(0.5))));
     // A param that follows a variable is still refused.
     let err = loaded.set("gain:gain", 3).unwrap_err();
-    assert!(matches!(err, ControlError::Follows { .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            ControlError::NotPermitted {
+                follows: Some(_),
+                ..
+            }
+        ),
+        "{err}"
+    );
     // A spec variable that isn't live can be read, but not set.
     assert_eq!(loaded.value("fixed"), Ok(Some(Value::I32(7))));
     assert!(matches!(
@@ -622,4 +631,122 @@ fn select_rejects_a_starting_port_that_does_not_exist() {
         err.to_string().contains("more than the maximum, 1"),
         "{err}"
     );
+}
+
+#[test]
+fn a_variable_only_code_may_set_refuses_setters() {
+    let text = alert_spec(
+        r#"{ "id": "volume", "type": "f32", "value": "1.0", "live": true, "writers": ["external"] }"#,
+        r#"{ "id": "set", "type": "setter", "params": { "target": "volume", "value": "0" } }"#,
+        r#""$volume""#,
+    );
+    let err = spec::from_json(&text).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("can't be set by blocks in the flowgraph (graph); its writers are: external"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_variable_only_the_graph_may_set_refuses_code() {
+    let text = alert_spec(
+        r#"{ "id": "volume", "type": "f32", "value": "1.0", "live": true, "writers": ["graph"] }"#,
+        r#"{ "id": "set", "type": "setter", "params": { "target": "volume", "value": "0" } }"#,
+        r#""$volume""#,
+    );
+    let mut loaded = spec::from_json(&text).unwrap();
+    let err = loaded.set("volume", 2).unwrap_err();
+    assert_eq!(
+        err,
+        ControlError::NotPermitted {
+            target: "volume".into(),
+            writer: Writer::External,
+            allowed: Writers::GRAPH,
+            follows: None,
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        "'volume' can't be set by external; its writers are: graph"
+    );
+    assert!(loaded.handle().set("volume", 2).is_err());
+    loaded.run();
+    assert_muted_after_the_alert(&loaded);
+    assert!(loaded.flowgraph.take_control_errors().is_empty());
+}
+
+/// A spec with just these variables.
+fn variables_spec(variables: &str) -> String {
+    format!(
+        r#"{{ "version": "{}", "name": "t", "scope": {{ "id": "global", "variables": [{variables}] }} }}"#,
+        spec::LIBRARY_VERSION
+    )
+}
+
+#[test]
+fn variable_writers_are_checked_when_loading() {
+    for (variable, message) in [
+        (
+            r#"{ "id": "v", "type": "f32", "value": "1", "writers": ["external"] }"#,
+            "only a live variable has writers",
+        ),
+        (
+            r#"{ "id": "v", "type": "f32", "value": "1", "live": true, "writers": ["owner"] }"#,
+            "a variable has no owner",
+        ),
+        (
+            r#"{ "id": "v", "type": "f32", "value": "1", "live": true, "writers": ["code"] }"#,
+            "unknown writer 'code'",
+        ),
+    ] {
+        let err = spec::from_json(&variables_spec(variable)).unwrap_err();
+        assert!(
+            matches!(err, LoadError::InvalidVariableWriters { .. }),
+            "{err}"
+        );
+        assert!(err.to_string().contains(message), "{err}");
+    }
+}
+
+#[test]
+fn variable_limits_are_checked_when_loading_and_when_set() {
+    let spec_with = variables_spec;
+    let err = spec::from_json(&spec_with(
+        r#"{ "id": "v", "type": "f32", "value": "2", "at_most": 1 }"#,
+    ))
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("2 is more than the maximum, 1"),
+        "{err}"
+    );
+    let err = spec::from_json(&spec_with(
+        r#"{ "id": "mode", "type": "string", "value": "fast", "one_of": ["slow", "steady"] }"#,
+    ))
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("not one of: slow, steady"),
+        "{err}"
+    );
+
+    let mut loaded = spec::from_json(&spec_with(
+        r#"{ "id": "v", "type": "f32", "value": "0.5", "live": true, "doc": "A level.", "at_least": 0, "at_most": 1 }"#,
+    ))
+    .unwrap();
+    let err = loaded.set("v", 1.5_f32).unwrap_err();
+    assert!(
+        matches!(&err, ControlError::VariableType { message, .. } if message.contains("maximum")),
+        "{err}"
+    );
+    loaded.set("v", 1).unwrap();
+    assert_eq!(loaded.value("v"), Ok(Some(Value::F32(1.0))));
+    // A value given when loading is checked too.
+    let options = spec::LoadOptions::new().variable("v", "-1");
+    let parsed = spec::parse(
+        &spec_with(r#"{ "id": "v", "type": "f32", "value": "0.5", "at_least": 0 }"#),
+        spec::SpecFormat::Json,
+    )
+    .unwrap();
+    let err = spec::build_with(parsed, &options).unwrap_err();
+    assert!(err.to_string().contains("less than the minimum"), "{err}");
 }

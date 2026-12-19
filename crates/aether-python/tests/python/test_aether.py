@@ -489,6 +489,29 @@ class LiveControl(unittest.TestCase):
         self.assertEqual(fg.param("amp", "gain"), 1.0)
         fg.add_variable("volume", 1.0)
         fg.add("setter", "set_volume", target="volume")
+        fg.add_variable("ceiling", 1.0, writers=["external"])
+        with self.assertRaisesRegex(aether.AetherError, "its writers are: external"):
+            fg.add("setter", "set_ceiling", target="ceiling")
+
+    def test_variable_writers_and_limits(self):
+        fg = aether.Flowgraph()
+        fg.add_variable("level", 0.5, at_least=0, at_most=1)
+        with self.assertRaisesRegex(aether.AetherError, "more than the maximum, 1"):
+            fg.set("level", 2)
+        with self.assertRaisesRegex(aether.AetherError, "less than the minimum, 0"):
+            fg.add_variable("low", -1.0, at_least=0)
+        fg.add_variable("mode", "slow", one_of=["slow", "fast"])
+        with self.assertRaisesRegex(aether.AetherError, "not one of: slow, fast"):
+            fg.set("mode", "medium")
+        fg.add_variable("graph_only", 1.0, writers=["graph"])
+        with self.assertRaisesRegex(aether.AetherError, "can't be set by external"):
+            fg.set("graph_only", 2.0)
+        with self.assertRaisesRegex(aether.AetherError, "can't be set by external"):
+            fg.handle().set("graph_only", 2.0)
+        with self.assertRaises(ValueError):
+            fg.add_variable("bad", 1.0, writers=["owner"])
+        with self.assertRaises(ValueError):
+            fg.add_variable("bad", 1.0, writers=["code"])
 
     def test_list_and_usize_values(self):
         spec = json.dumps({

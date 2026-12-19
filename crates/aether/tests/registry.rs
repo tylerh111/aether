@@ -6,7 +6,7 @@
 use std::any::Any;
 
 use aether::catalog::{BlockParams, BuildContext, ParamDescriptor};
-use aether::control::{ControlError, ParamError};
+use aether::control::{ControlError, ParamError, Writer, Writers};
 use aether::spec::{self, LoadError, Params};
 use aether::variable::{DataType, Value};
 use aether::{Block, Flowgraph, InputPort, OutputPort, WorkStatus};
@@ -55,10 +55,11 @@ fn a_param_that_follows_a_variable_is_set_through_it() {
     let err = fg.set_param("amp", "gain", 1.0_f32).unwrap_err();
     assert_eq!(
         err,
-        ControlError::Follows {
-            block: "amp".into(),
-            param: "gain".into(),
-            variable: "volume".into(),
+        ControlError::NotPermitted {
+            target: "amp:gain".into(),
+            writer: Writer::External,
+            allowed: Writers::LIVE,
+            follows: Some("volume".into()),
         }
     );
     assert!(
@@ -66,7 +67,16 @@ fn a_param_that_follows_a_variable_is_set_through_it() {
         "{err}"
     );
     let err = fg.handle().set_param("amp", "gain", 1.0_f32).unwrap_err();
-    assert!(matches!(err, ControlError::Follows { .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            ControlError::NotPermitted {
+                follows: Some(_),
+                ..
+            }
+        ),
+        "{err}"
+    );
 
     fg.set_variable("volume", 4.0_f32).unwrap();
     assert_eq!(fg.param("amp", "gain"), Ok(Some(Value::F32(4.0))));
@@ -74,7 +84,16 @@ fn a_param_that_follows_a_variable_is_set_through_it() {
     // One variable per param.
     fg.add_variable("other", 1.0_f32).unwrap();
     let err = fg.bind_variable("other", "amp", "gain").unwrap_err();
-    assert!(matches!(err, ControlError::Follows { .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            ControlError::NotPermitted {
+                follows: Some(_),
+                ..
+            }
+        ),
+        "{err}"
+    );
     // Binding again to the same variable is fine.
     fg.bind_variable("volume", "amp", "gain").unwrap();
 }
@@ -91,7 +110,16 @@ fn spec_params_bound_to_live_variables_follow_them() {
     let mut loaded = spec::from_json(&text).unwrap();
     assert_eq!(loaded.param("amp", "gain"), Ok(Some(Value::F32(2.0))));
     let err = loaded.set_param("amp", "gain", 1.0_f32).unwrap_err();
-    assert!(matches!(err, ControlError::Follows { .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            ControlError::NotPermitted {
+                follows: Some(_),
+                ..
+            }
+        ),
+        "{err}"
+    );
     loaded.set_variable("volume", 5).unwrap();
     assert_eq!(loaded.param("amp", "gain"), Ok(Some(Value::F32(5.0))));
 }
@@ -214,20 +242,46 @@ fn owned_params_can_be_read_and_published_but_not_set() {
     let err = handle.set_param("lev", "level", 2.0_f32).unwrap_err();
     assert_eq!(
         err,
-        ControlError::Owned {
-            block: "lev".into(),
-            param: "level".into(),
+        ControlError::NotPermitted {
+            target: "lev:level".into(),
+            writer: Writer::External,
+            allowed: Writers::OWNER,
+            follows: None,
         }
+    );
+    assert!(
+        err.to_string().contains("can be read, but not set"),
+        "{err}"
     );
     fg.add_variable("level", 1.0_f32).unwrap();
     let err = fg.bind_variable("level", "lev", "level").unwrap_err();
-    assert!(matches!(err, ControlError::Owned { .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            ControlError::NotPermitted {
+                writer: Writer::Follow,
+                ..
+            }
+        ),
+        "{err}"
+    );
 
     // The block publishes its own changes.
     handle.publish_param("lev", "level", 0.25_f32).unwrap();
     assert_eq!(handle.param("lev", "level"), Ok(Some(Value::F32(0.25))));
     // Only owned params can be published.
     let err = handle.publish_param("lev", "target", 1.0_f32).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ControlError::NotPermitted {
+                writer: Writer::Owner,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    let err = handle.publish_param("lev", "nothing", 1.0_f32).unwrap_err();
     assert!(
         err.to_string().contains("only a param the block owns"),
         "{err}"

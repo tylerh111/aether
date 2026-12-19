@@ -39,7 +39,7 @@ impl DataType {
 
     /// The name used for this type in spec files, docs, and error
     /// messages.
-    pub fn name(&self) -> &'static str {
+    pub const fn name(&self) -> &'static str {
         match self {
             DataType::I32 => "i32",
             DataType::F32 => "f32",
@@ -59,7 +59,7 @@ impl DataType {
 
     /// The type a [`Value`](super::Value) of this type is held as: the
     /// same type, except that a `path` is held as a `string`.
-    pub fn representation(&self) -> DataType {
+    pub const fn representation(&self) -> DataType {
         match self {
             DataType::Path => DataType::String,
             t => *t,

@@ -256,8 +256,9 @@ int aether_flowgraph_bind_variable(AetherFlowgraph *fg, const char *variable,
 
 /** Sets a target now. A target is "block:param" for a live param
  *  ("stage.amp:gain" in a scope instance) or a live variable's name.
- *  Fails for a param that follows a live variable: set the variable
- *  instead. */
+ *  Fails for a param that follows a live variable (set the variable
+ *  instead), and for a target whose writers don't include code, such as
+ *  a spec variable with "writers": ["graph"]. */
 int aether_flowgraph_set(AetherFlowgraph *fg, const char *target, const char *value);
 
 /** A target's current value as text: a live param's last accepted value,

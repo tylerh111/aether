@@ -363,6 +363,21 @@ static void test_specs(const char *specs_dir) {
     CHECK(error_contains("failed to parse"));
     CHECK(aether_flowgraph_from_spec_file("/nonexistent.json") == NULL);
     CHECK(aether_last_error() != NULL);
+
+    /* A spec variable may say who sets it, and limit its values. */
+    const char *writers = "{\"version\": \"0.0.0\", \"name\": \"t\", \"scope\": {\"id\": \"global\","
+                          " \"variables\": [{\"id\": \"v\", \"type\": \"f32\", \"value\": \"1\","
+                          " \"live\": true, \"writers\": [\"graph\"]},"
+                          " {\"id\": \"w\", \"type\": \"f32\", \"value\": \"1\","
+                          " \"live\": true, \"at_most\": 2}]}}";
+    fg = aether_flowgraph_from_spec(writers, "json");
+    CHECK(fg != NULL);
+    CHECK(aether_flowgraph_set(fg, "v", "2") == -1);
+    CHECK(error_contains("can't be set by external; its writers are: graph"));
+    CHECK(aether_flowgraph_set(fg, "w", "3") == -1);
+    CHECK(error_contains("more than the maximum, 2"));
+    OK(aether_flowgraph_set(fg, "w", "2"));
+    aether_flowgraph_free(fg);
 }
 
 /* ---- Live changes ------------------------------------------------------ */

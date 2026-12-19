@@ -201,10 +201,23 @@ class Flowgraph:
     def set_param(self, block: _BlockRef, param: str, value: _ValueIn) -> None:
         """Change a live param now. Raises ``KeyError`` for an unknown block
         and ``AetherError`` if the param can't change or the value is refused."""
-    def add_variable(self, name: str, value: _ValueIn, *, type: str | None = None) -> None:
+    def add_variable(
+        self,
+        name: str,
+        value: _ValueIn,
+        *,
+        type: str | None = None,
+        writers: Sequence[str] | None = None,
+        at_least: float | None = None,
+        at_most: float | None = None,
+        one_of: Sequence[str] | None = None,
+    ) -> None:
         """Declare a live variable. Its type is ``type`` (any spec type name,
         such as ``"usize"`` or ``"f32_list"``) if given, otherwise the type of
-        ``value``."""
+        ``value``. The other options match a spec variable's fields:
+        ``writers`` says who may set it (``"external"`` for code,
+        ``"graph"`` for setter blocks; both if left out), and ``at_least``,
+        ``at_most``, and ``one_of`` limit its values."""
     def bind_variable(self, variable: str, block: _BlockRef, param: str) -> None:
         """Make a live param follow a live variable, starting now."""
     def set_variable(self, name: str, value: _ValueIn) -> None:

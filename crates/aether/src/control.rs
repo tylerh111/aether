@@ -89,19 +89,17 @@ pub enum ControlError {
     DuplicateVariable(String),
     /// The value doesn't fit the variable's type.
     VariableType { variable: String, message: String },
-    /// The param follows a live variable, so it changes only through
-    /// that variable.
-    Follows {
-        block: String,
-        param: String,
-        variable: String,
-    },
     /// The text isn't a valid [`Target`].
     InvalidTarget(String),
-    /// The block sets this param itself (see
-    /// [`ParamDescriptor::owned`](crate::catalog::ParamDescriptor::owned)):
-    /// it can be read, but not set or bound from outside.
-    Owned { block: String, param: String },
+    /// `writer` may not change `target`. If the target is a param that
+    /// follows a live variable, `follows` names it: the param changes only
+    /// through that variable.
+    NotPermitted {
+        target: String,
+        writer: Writer,
+        allowed: Writers,
+        follows: Option<String>,
+    },
 }
 
 impl fmt::Display for ControlError {
@@ -124,24 +122,281 @@ impl fmt::Display for ControlError {
             ControlError::VariableType { variable, message } => {
                 write!(f, "variable '{variable}': {message}")
             }
-            ControlError::Follows {
-                block,
-                param,
-                variable,
+            ControlError::InvalidTarget(message) => f.write_str(message),
+            ControlError::NotPermitted {
+                target,
+                follows: Some(variable),
+                ..
             } => write!(
                 f,
-                "block '{block}' param '{param}' follows live variable '{variable}'; set the variable instead"
+                "'{target}' follows live variable '{variable}'; set the variable instead"
             ),
-            ControlError::InvalidTarget(message) => f.write_str(message),
-            ControlError::Owned { block, param } => write!(
+            ControlError::NotPermitted {
+                target, allowed, ..
+            } if *allowed == Writers::OWNER => write!(
                 f,
-                "block '{block}' sets param '{param}' itself; it can be read, but not set"
+                "'{target}' is set by its block; it can be read, but not set"
+            ),
+            ControlError::NotPermitted {
+                target,
+                writer,
+                allowed,
+                ..
+            } if allowed.is_empty() => {
+                write!(f, "'{target}' can't be set by {writer}; nothing may set it")
+            }
+            ControlError::NotPermitted {
+                target,
+                writer,
+                allowed,
+                ..
+            } => write!(
+                f,
+                "'{target}' can't be set by {writer}; its writers are: {allowed}"
             ),
         }
     }
 }
 
 impl std::error::Error for ControlError {}
+
+/// Who changes a live param or live variable. See [`Writers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Writer {
+    /// Code: [`Flowgraph::set`](crate::Flowgraph::set), a [`Handle`] from
+    /// [`Flowgraph::handle`](crate::Flowgraph::handle), and the Python
+    /// and C bindings.
+    External,
+    /// Blocks in the flowgraph, such as a `setter`, through the handle
+    /// from [`BuildContext::handle`](crate::catalog::BuildContext::handle).
+    Graph,
+    /// The block a param belongs to, through
+    /// [`Handle::publish_param`]. Params only.
+    Owner,
+    /// The live variable a param follows. Never declared: it's the only
+    /// writer of a param while the param follows a variable.
+    Follow,
+}
+
+impl Writer {
+    /// The writers a declaration can name, in display order.
+    pub const DECLARABLE: [Writer; 3] = [Writer::External, Writer::Graph, Writer::Owner];
+
+    /// Its name in specs and attributes: `external`, `graph`, `owner`,
+    /// or `follow`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Writer::External => "external",
+            Writer::Graph => "graph",
+            Writer::Owner => "owner",
+            Writer::Follow => "follow",
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+impl fmt::Display for Writer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl std::str::FromStr for Writer {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Writer::DECLARABLE
+            .into_iter()
+            .find(|w| w.name() == s)
+            .ok_or_else(|| {
+                format!("unknown writer '{s}' (expected one of: external, graph, owner)")
+            })
+    }
+}
+
+/// Which [`Writer`]s may change a live param or live variable.
+///
+/// A live param or variable is writable by code and by blocks in the
+/// flowgraph ([`Writers::LIVE`]) unless it says otherwise: a param a
+/// block sets itself is [`Writers::OWNER`], and a spec variable may list
+/// its writers, as in `"writers": ["external"]`. Whatever its writers, a
+/// param that follows a variable changes only through it. Anyone may
+/// read any of them.
+///
+/// ```
+/// use aether::control::{Writer, Writers};
+///
+/// let writers: Writers = "external".parse().unwrap();
+/// assert!(writers.contains(Writer::External));
+/// assert!(!writers.contains(Writer::Graph));
+/// assert_eq!(Writers::LIVE.to_string(), "external, graph");
+/// assert_eq!(Writers::parse_list(["graph", "external"]).unwrap(), Writers::LIVE);
+/// ```
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Writers(u8);
+
+impl Writers {
+    /// No writers: the value is fixed once loaded.
+    pub const NONE: Writers = Writers(0);
+    pub const EXTERNAL: Writers = Writers(Writer::External.bit());
+    pub const GRAPH: Writers = Writers(Writer::Graph.bit());
+    pub const OWNER: Writers = Writers(Writer::Owner.bit());
+    /// Code and blocks in the flowgraph: what `live` means.
+    pub const LIVE: Writers = Writers(Writer::External.bit() | Writer::Graph.bit());
+
+    pub const fn contains(self, writer: Writer) -> bool {
+        self.0 & writer.bit() != 0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn union(self, other: Writers) -> Writers {
+        Writers(self.0 | other.0)
+    }
+
+    pub const fn with(self, writer: Writer) -> Writers {
+        Writers(self.0 | writer.bit())
+    }
+
+    /// The writers, in display order.
+    pub fn iter(self) -> impl Iterator<Item = Writer> {
+        Writer::DECLARABLE
+            .into_iter()
+            .filter(move |w| self.contains(*w))
+    }
+
+    /// Reads a list of writer names, such as a spec's `"writers"`.
+    pub fn parse_list<S: AsRef<str>>(
+        names: impl IntoIterator<Item = S>,
+    ) -> Result<Writers, String> {
+        names.into_iter().try_fold(Writers::NONE, |all, name| {
+            Ok(all.with(name.as_ref().trim().parse()?))
+        })
+    }
+}
+
+impl std::ops::BitOr for Writers {
+    type Output = Writers;
+
+    fn bitor(self, other: Writers) -> Writers {
+        self.union(other)
+    }
+}
+
+impl From<Writer> for Writers {
+    fn from(writer: Writer) -> Self {
+        Writers::NONE.with(writer)
+    }
+}
+
+impl fmt::Debug for Writers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+impl fmt::Display for Writers {
+    /// The names, comma-separated, as in `external, graph`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<_> = self.iter().map(Writer::name).collect();
+        f.write_str(&names.join(", "))
+    }
+}
+
+impl std::str::FromStr for Writers {
+    type Err = String;
+
+    /// Reads comma-separated writer names.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Writers::parse_list(s.split(',').filter(|n| !n.trim().is_empty()))
+    }
+}
+
+impl serde::Serialize for Writers {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.iter().map(Writer::name))
+    }
+}
+
+/// A live variable to declare in code with
+/// [`Flowgraph::declare_variable`](crate::Flowgraph::declare_variable):
+/// the same settings a spec variable with `"live": true` has.
+///
+/// ```
+/// use aether::control::{LiveVariable, Writers};
+/// use aether::Flowgraph;
+///
+/// let mut fg = Flowgraph::new();
+/// fg.declare_variable(
+///     LiveVariable::new("ceiling", 0.7_f32)
+///         .at_least(0.0)
+///         .at_most(1.0)
+///         .writers(Writers::EXTERNAL),
+/// )
+/// .unwrap();
+/// assert!(fg.set("ceiling", 2.0_f32).is_err());
+/// ```
+#[derive(Debug, Clone)]
+pub struct LiveVariable {
+    name: String,
+    value: Value,
+    data_type: Option<DataType>,
+    limits: Limits,
+    writers: Writers,
+}
+
+impl LiveVariable {
+    /// A live variable whose type is `value`'s, writable by code and by
+    /// blocks in the flowgraph.
+    pub fn new(name: impl Into<String>, value: impl Into<Value>) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+            data_type: None,
+            limits: Limits::default(),
+            writers: Writers::LIVE,
+        }
+    }
+
+    /// Gives the variable a type other than its value's, such as `path`
+    /// for a string value. The value is converted to it.
+    pub fn data_type(mut self, data_type: DataType) -> Self {
+        self.data_type = Some(data_type);
+        self
+    }
+
+    pub fn at_least(mut self, min: f64) -> Self {
+        self.limits.min = Some(min);
+        self
+    }
+
+    pub fn at_most(mut self, max: f64) -> Self {
+        self.limits.max = Some(max);
+        self
+    }
+
+    pub fn one_of<S: Into<String>>(mut self, choices: impl IntoIterator<Item = S>) -> Self {
+        self.limits = self.limits.one_of(choices);
+        self
+    }
+
+    pub fn limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Who may set it. [`Writer::Owner`] is for params only, and is
+    /// ignored here.
+    pub fn writers(mut self, writers: Writers) -> Self {
+        self.writers = writers;
+        self
+    }
+}
 
 /// A block, by id or by name.
 ///
@@ -324,8 +579,8 @@ struct Property {
     /// block that declares no params, which checks values itself.
     data_type: Option<DataType>,
     limits: Limits,
-    /// Whether its block sets it itself (params only).
-    owned: bool,
+    /// Who may set it, besides the variable it follows.
+    writers: Writers,
     /// The current value, if known: every declared live param and every
     /// variable starts known; other params once they're set.
     value: Option<Value>,
@@ -337,6 +592,15 @@ struct Property {
 }
 
 impl Property {
+    /// A param of a block that declares none: anyone may set it, and
+    /// the block checks the value.
+    fn undeclared() -> Self {
+        Property {
+            writers: Writers::LIVE.with(Writer::Owner),
+            ..Property::default()
+        }
+    }
+
     /// Converts `value` to the property's type and checks its limits.
     fn coerce(&self, value: Value) -> Result<Value, String> {
         let Some(data_type) = self.data_type else {
@@ -389,7 +653,7 @@ impl State {
                 Property {
                     data_type: Some(p.data_type()),
                     limits: p.limits(),
-                    owned: p.is_owned(),
+                    writers: p.writable_by(),
                     value,
                     ..Property::default()
                 },
@@ -406,7 +670,7 @@ impl State {
     pub(crate) fn commit(&mut self, id: BlockId, param: &str, value: Value) {
         self.properties
             .entry(Key::param(id, param))
-            .or_default()
+            .or_insert_with(Property::undeclared)
             .value = Some(value);
     }
 
@@ -436,9 +700,10 @@ impl State {
         let value = if self.declares[id.index()] {
             let p = self
                 .param_property(id, param)
-                .filter(|p| p.owned)
                 .ok_or_else(|| invalid("only a param the block owns can be published".into()))?;
-            p.coerce(value).map_err(invalid)?
+            let value = p.coerce(value).map_err(invalid)?;
+            self.check_writable(id, param, Writer::Owner)?;
+            value
         } else {
             value
         };
@@ -500,33 +765,21 @@ impl State {
         self.names.get(name).copied()
     }
 
-    /// Refuses a change to a param its block owns, or that follows a
-    /// variable other than `except`.
-    fn check_writable(
-        &self,
-        id: BlockId,
-        param: &str,
-        except: Option<&str>,
-    ) -> Result<(), ControlError> {
+    /// Refuses a change to param `param` of `id` by `writer`, unless
+    /// `writer` is one of its writers and it follows no variable.
+    fn check_writable(&self, id: BlockId, param: &str, writer: Writer) -> Result<(), ControlError> {
         let Some(p) = self.param_property(id, param) else {
             return Ok(());
         };
-        if p.owned {
-            return Err(ControlError::Owned {
-                block: self.label(id).to_string(),
-                param: param.to_string(),
-            });
+        if p.follows.is_none() && p.writers.contains(writer) {
+            return Ok(());
         }
-        if let Some(variable) = p.follows.as_deref()
-            && Some(variable) != except
-        {
-            return Err(ControlError::Follows {
-                block: self.label(id).to_string(),
-                param: param.to_string(),
-                variable: variable.to_string(),
-            });
-        }
-        Ok(())
+        Err(ControlError::NotPermitted {
+            target: format!("{}:{param}", self.label(id)),
+            writer,
+            allowed: p.writers,
+            follows: p.follows.clone(),
+        })
     }
 
     /// Resolves and checks a change made directly to a param (not
@@ -537,27 +790,46 @@ impl State {
         block: &BlockRef,
         param: &str,
         value: Value,
+        writer: Writer,
     ) -> Result<(BlockId, Value), ControlError> {
         let id = self.resolve(block)?;
         let value = self.prepare(id, param, value)?;
-        self.check_writable(id, param, None)?;
+        self.check_writable(id, param, writer)?;
         Ok((id, value))
     }
 
-    pub(crate) fn add_variable(&mut self, name: &str, value: Value) -> Result<(), ControlError> {
-        let key = Key::Variable(name.to_string());
+    pub(crate) fn declare_variable(&mut self, variable: LiveVariable) -> Result<(), ControlError> {
+        let LiveVariable {
+            name,
+            value,
+            data_type,
+            limits,
+            writers,
+        } = variable;
+        let key = Key::Variable(name.clone());
         if self.properties.contains_key(&key) {
-            return Err(ControlError::DuplicateVariable(name.to_string()));
+            return Err(ControlError::DuplicateVariable(name));
         }
-        self.properties.insert(
-            key,
-            Property {
-                data_type: Some(value.data_type()),
-                value: Some(value),
-                ..Property::default()
-            },
-        );
+        let mut property = Property {
+            data_type: Some(data_type.unwrap_or(value.data_type()).representation()),
+            limits,
+            writers: Writers(writers.0 & !Writer::Owner.bit()),
+            ..Property::default()
+        };
+        let value = property
+            .coerce(value)
+            .map_err(|message| ControlError::VariableType {
+                variable: name.clone(),
+                message,
+            })?;
+        property.value = Some(value);
+        self.properties.insert(key, property);
         Ok(())
+    }
+
+    /// Who may set live variable `name`.
+    pub(crate) fn variable_writers(&self, name: &str) -> Result<Writers, ControlError> {
+        Ok(self.variable_property(name)?.writers)
     }
 
     fn variable_property(&self, name: &str) -> Result<&Property, ControlError> {
@@ -587,14 +859,27 @@ impl State {
             .expect("a variable's value is always known");
         let id = self.resolve(block)?;
         let value = self.prepare(id, param, current)?;
-        self.check_writable(id, param, Some(variable))?;
+        if let Some(p) = self.param_property(id, param) {
+            // Following sets the param the way code would, so it must be
+            // one that code or the graph may set.
+            let settable =
+                p.writers.contains(Writer::External) || p.writers.contains(Writer::Graph);
+            if !settable || p.follows.as_deref().is_some_and(|v| v != variable) {
+                return Err(ControlError::NotPermitted {
+                    target: format!("{}:{param}", self.label(id)),
+                    writer: Writer::Follow,
+                    allowed: p.writers,
+                    follows: p.follows.clone(),
+                });
+            }
+        }
         let var = self.variable_property_mut(variable);
         if !var.followers.iter().any(|(b, p)| *b == id && p == param) {
             var.followers.push((id, param.to_string()));
         }
         self.properties
             .entry(Key::param(id, param))
-            .or_default()
+            .or_insert_with(Property::undeclared)
             .follows = Some(variable.to_string());
         Ok((id, value))
     }
@@ -619,8 +904,17 @@ impl State {
         &mut self,
         name: &str,
         value: Value,
+        writer: Writer,
     ) -> Result<Vec<Command>, ControlError> {
         let var = self.variable_property(name)?;
+        if !var.writers.contains(writer) {
+            return Err(ControlError::NotPermitted {
+                target: name.to_string(),
+                writer,
+                allowed: var.writers,
+                follows: None,
+            });
+        }
         let value = var
             .coerce(value)
             .map_err(|message| ControlError::VariableType {
@@ -692,6 +986,7 @@ impl Shared {
 #[derive(Clone)]
 pub struct Handle {
     shared: Arc<Shared>,
+    writer: Writer,
 }
 
 impl fmt::Debug for Handle {
@@ -702,7 +997,31 @@ impl fmt::Debug for Handle {
 
 impl Handle {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
-        Self { shared }
+        Self {
+            shared,
+            writer: Writer::External,
+        }
+    }
+
+    /// The same handle, making its changes as `writer`.
+    pub(crate) fn as_writer(&self, writer: Writer) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            writer,
+        }
+    }
+
+    /// Who this handle's changes come from: [`Writer::External`] for a
+    /// handle from [`Flowgraph::handle`](crate::Flowgraph::handle), and
+    /// [`Writer::Graph`] for one a block got from
+    /// [`BuildContext::handle`](crate::catalog::BuildContext::handle).
+    pub fn writer(&self) -> Writer {
+        self.writer
+    }
+
+    /// Who may set live variable `name`.
+    pub fn variable_writers(&self, name: &str) -> Result<Writers, ControlError> {
+        self.shared.state().variable_writers(name)
     }
 
     /// Queues a change to param `param` of `block`.
@@ -713,7 +1032,7 @@ impl Handle {
         value: impl Into<Value>,
     ) -> Result<(), ControlError> {
         let mut state = self.shared.state();
-        let (id, value) = state.check_param(&block.into(), param, value.into())?;
+        let (id, value) = state.check_param(&block.into(), param, value.into(), self.writer)?;
         state.pending.push(Command {
             block: id,
             param: param.to_string(),
@@ -754,7 +1073,7 @@ impl Handle {
     /// visible to [`Handle::variable`] at once.
     pub fn set_variable(&self, name: &str, value: impl Into<Value>) -> Result<(), ControlError> {
         let mut state = self.shared.state();
-        let commands = state.update_variable(name, value.into())?;
+        let commands = state.update_variable(name, value.into(), self.writer)?;
         state.pending.extend(commands);
         Ok(())
     }

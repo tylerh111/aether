@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use aether::blocks::{VectorSink, VectorSource};
 use aether::catalog::{BlockDescriptor, BlockParams, Category};
-use aether::control::{ControlError, ParamError};
+use aether::control::{ControlError, ParamError, Writers};
 use aether::spec::Params;
 use aether::variable::{DataType, Value};
 use aether::{Block, Flowgraph, InputPort, OutputPort, WorkStatus};
@@ -19,19 +19,25 @@ struct Clip {
     name: String,
     /// The largest magnitude
     /// passed through.
-    #[param(live, default = "1.0", at_least = 0, on_change = limit_changed)]
+    #[param(live, value = 1.0, at_least = 0, on_change = limit_changed)]
     limit: f32,
     /// How the output is labeled.
-    #[param(name = "label", one_of = ["clip", "limit"], suggested = "clip")]
+    #[param(id = "label", one_of = ["clip", "limit"], suggested = "clip")]
     tag: String,
-    #[param(doc = "Where to log, if anywhere.", default = "")]
+    #[param(doc = "Where to log, if anywhere.", value = "")]
     log: PathBuf,
     /// Weights, for nothing in particular.
-    #[param(live, default = "1, 2", at_most = 10)]
+    #[param(live, value = [1, 2], at_most = 10)]
     weights: Vec<f32>,
     /// How many samples it has clipped.
-    #[param(owned, default = "0")]
+    #[param(owned, value = 0)]
     clipped: usize,
+    /// Added to every sample; only code may change it.
+    #[param(writers = ["external"], value = -0.0)]
+    offset: f32,
+    /// Where results would go.
+    #[param(type = "path", value = "out")]
+    out_dir: String,
     changes: usize,
     input: InputPort,
     output: OutputPort,
@@ -46,6 +52,8 @@ impl Clip {
             log: PathBuf::new(),
             weights: Vec::new(),
             clipped: 0,
+            offset: 0.0,
+            out_dir: String::new(),
             changes: 0,
             input: InputPort::new::<f32>(),
             output: OutputPort::new::<f32>(),
@@ -77,7 +85,7 @@ impl Block for Clip {
         let mut any = false;
         while let Some(x) = self.input.pop::<f32>() {
             any = true;
-            let y = x.clamp(-self.limit, self.limit);
+            let y = x.clamp(-self.limit, self.limit) + self.offset;
             if y != x {
                 self.clipped += 1;
             }
@@ -107,7 +115,12 @@ impl Block for Clip {
 fn fields_become_param_descriptors() {
     let params = Clip::param_descriptors();
     let names: Vec<_> = params.iter().map(|p| p.name()).collect();
-    assert_eq!(names, ["limit", "label", "log", "weights", "clipped"]);
+    assert_eq!(
+        names,
+        [
+            "limit", "label", "log", "weights", "clipped", "offset", "out_dir"
+        ]
+    );
 
     let limit = &params[0];
     assert_eq!(limit.data_type(), DataType::F32);
@@ -116,6 +129,7 @@ fn fields_become_param_descriptors() {
     assert_eq!(limit.doc(), "The largest magnitude passed through.");
     assert!(limit.is_live());
     assert_eq!(limit.min(), Some(0.0));
+    assert_eq!(limit.writable_by(), Writers::LIVE);
 
     let label = &params[1];
     assert_eq!(label.data_type(), DataType::String);
@@ -128,8 +142,14 @@ fn fields_become_param_descriptors() {
     assert_eq!(params[2].doc(), "Where to log, if anywhere.");
     assert_eq!(params[3].data_type(), DataType::F32List);
     assert_eq!(params[3].max(), Some(10.0));
+    assert_eq!(params[3].default(), "1, 2");
     assert!(params[4].is_owned());
+    assert_eq!(params[4].writable_by(), Writers::OWNER);
     assert_eq!(params[4].data_type(), DataType::Usize);
+    assert_eq!(params[4].default(), "0");
+    assert_eq!(params[5].writable_by(), Writers::EXTERNAL);
+    assert_eq!(params[5].default(), "-0.0");
+    assert_eq!(params[6].data_type(), DataType::Path);
 
     for p in &params {
         p.validate_literal(p.default())
@@ -199,6 +219,7 @@ fn a_catalog_entry_can_read_every_param() {
     assert_eq!(clip.tag, "limit");
     assert_eq!(clip.log, PathBuf::from("out.txt"));
     assert_eq!(clip.weights, [1.0, 2.0]);
+    assert_eq!(clip.out_dir, "out");
 
     // Limits apply when it's built, too.
     for (param, value) in [("limit", "-1"), ("label", "other")] {
@@ -225,15 +246,16 @@ fn a_tunable_block_is_checked_by_the_flowgraph() {
     let err = handle.set("clip:limit", -2).unwrap_err();
     assert!(matches!(err, ControlError::InvalidValue { .. }), "{err}");
     let err = handle.set("clip:clipped", 3).unwrap_err();
-    assert!(matches!(err, ControlError::Owned { .. }), "{err}");
+    assert!(matches!(err, ControlError::NotPermitted { .. }), "{err}");
     let err = handle.set("clip:label", "limit").unwrap_err();
     assert!(matches!(err, ControlError::NotTunable { .. }), "{err}");
 
     handle.set("clip:limit", 1.5_f32).unwrap();
+    handle.set("clip:offset", 1).unwrap();
     fg.run();
     assert_eq!(
         fg.get::<VectorSink<f32>>(dst).unwrap().data(),
-        &[0.5, 1.5, -1.5]
+        &[1.5, 2.5, -0.5]
     );
     assert_eq!(fg.value("clip:limit"), Ok(Some(Value::F32(1.5))));
 }

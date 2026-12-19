@@ -11,11 +11,19 @@ use aether_derive::BlockParams;
 struct Clip {
     name: String,
     /// The largest magnitude passed through.
-    #[param(live, default = "1.0", at_least = 0.0)]
+    #[param(live, value = 1.0, at_least = 0.0)]
     limit: f32,
     // ports and other state need no attribute
 }
 ```
+
+The attributes are a spec variable's fields (`id`, `type`, `value`, `live`, `writers`, `doc`, `at_least`, `at_most`, `one_of`), so `limit` reads like this variable:
+
+```json
+{ "id": "limit", "type": "f32", "value": "1.0", "live": true, "at_least": 0.0 }
+```
+
+Three more are for params only: `owned` (shorthand for `writers = ["owner"]`), `suggested`, and `on_change`.
 
 The derive implements `aether::catalog::BlockParams`, which gives the block:
 

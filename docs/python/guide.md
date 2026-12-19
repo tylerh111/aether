@@ -358,6 +358,9 @@ Values convert to the param's or variable's type: an `int` works for an `f32` pa
 An unknown block or variable raises `KeyError`, and a param that can't change or a bad value raises `AetherError`.
 A param that follows a live variable can only change through it: setting it directly raises `AetherError` ("set the variable instead").
 
+`add_variable` takes the same options as a spec variable: `type=`, `writers=` (`["external"]` for a variable only code may set, `["graph"]` for one only setter blocks may set), and the limits `at_least=`, `at_most=`, and `one_of=`.
+A write that a variable's writers don't allow, or a value outside its limits, raises `AetherError`.
+
 `set(target, value)` and `value(target)` take either kind of target, on the flowgraph or a handle: `"block:param"` for a param (`"stage.amp:gain"` in a scope instance), or a variable's name.
 `value` reports what the block last accepted, not a change still queued:
 

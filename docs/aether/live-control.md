@@ -229,12 +229,47 @@ In code, declare one with `fg.add_variable(name, value)` and bind params
 to it with `fg.bind_variable(name, block, param)`.
 Binding sets the param to the variable's current value.
 The variable's type is the type of its starting value.
+For limits or writers (below), declare it with
+`fg.declare_variable(LiveVariable::new(name, value).at_least(0.0).writers(Writers::EXTERNAL))`.
 
 A param that follows a live variable changes only through it.
-Setting the param directly is refused with `ControlError::Follows`
-("…follows live variable 'volume'; set the variable instead"), so the
-variable and the params that follow it can't drift apart.
+Setting the param directly is refused with `ControlError::NotPermitted`
+("'amp:gain' follows live variable 'volume'; set the variable instead"),
+so the variable and the params that follow it can't drift apart.
 A param follows at most one variable.
+
+## Who may set a value
+
+Every live param and live variable has a set of **writers**: who may
+change it while the flowgraph runs.
+
+| Writer | Means |
+|--------|-------|
+| `external` | Code: `Flowgraph::set`, a `Handle` from `fg.handle()`, and the Python and C bindings. |
+| `graph` | Blocks in the flowgraph, such as a `setter`, through the handle from `ctx.handle()`. |
+| `owner` | The block a param belongs to, through `Handle::publish_param` (params only). |
+
+A live param or variable may be set by `external` and `graph` unless it
+says otherwise.
+A spec variable can narrow that with `"writers"`:
+
+```json
+{ "id": "ceiling", "type": "f32", "value": "0.7", "live": true, "writers": ["external"] }
+```
+
+Code may now set `ceiling`, but a `setter` block that targets it fails
+to load.
+With `"writers": ["graph"]`, it's the other way around: only setter
+blocks may set it, and `fg.set("ceiling", …)` is refused.
+
+A param declares its writers on its `ParamDescriptor`: `.live()` is
+`external` and `graph`, `.owned()` is `owner`, and
+`.writers(Writers::EXTERNAL)` names them exactly.
+
+Every refused write is a `ControlError::NotPermitted { target, writer,
+allowed, follows }`: who tried (`writer`), who may (`allowed`), and, for
+a param that follows a variable, which one.
+Anyone may read any live value.
 
 ## Switching with `select` and `route`
 
@@ -368,10 +403,10 @@ use aether_derive::BlockParams;
 struct Clip {
     name: String,
     /// The largest magnitude passed through.
-    #[param(live, default = "1.0", at_least = 0.0, on_change = limit_changed)]
+    #[param(live, value = 1.0, at_least = 0.0, on_change = limit_changed)]
     limit: f32,
     /// How many samples it has clipped.
-    #[param(owned, default = "0")]
+    #[param(owned, value = 0)]
     clipped: usize,
     input: InputPort,
     output: OutputPort,
@@ -385,17 +420,31 @@ impl Block for Clip {
 }
 ```
 
-| Attribute | Means |
-|-----------|-------|
-| `live` | The param can change while the block runs. |
-| `owned` | The block changes it itself: readable, but not settable from outside (implies `live`). |
-| `default = "text"` | The param is optional, with this default. Without it, the param is required. |
-| `suggested = "text"` | For a required param, the value a front end pre-fills. Defaults to a zero value of the type. |
-| `at_least = n`, `at_most = n` | Limits on a number, or on every number in a list. |
-| `one_of = ["a", "b"]` | The allowed strings. |
-| `name = "text"` | The param's name, if not the field's. |
-| `doc = "text"` | The param's docs, if not the field's `///` comments. |
-| `on_change = method` | Calls `self.method()` after a live change is applied. |
+The attributes are the fields of a spec variable, so `limit` above
+reads like the variable it could have been:
+
+```json
+{ "id": "limit", "type": "f32", "value": "1.0", "live": true, "at_least": 0.0 }
+```
+
+| Attribute | Spec variable field | Means |
+|-----------|---------------------|-------|
+| `id = "text"` | `"id"` | The param's name, if not the field's. |
+| `type = "path"` | `"type"` | The param's type, if not the field's own (a `String` field can be a `path`). Checked against the field's type when it compiles. |
+| `value = 1.0` | `"value"` | The param is optional, with this default. Without it, the param is required. |
+| `live` | `"live": true` | The param can change while the block runs, by code and by blocks in the flowgraph. |
+| `writers = ["external"]` | `"writers"` | Exactly who may change it while it runs (see [Who may set a value](#who-may-set-a-value)). Implies `live`. |
+| `doc = "text"` | `"doc"` | The param's docs, if not the field's `///` comments. |
+| `at_least = n`, `at_most = n` | `"at_least"`, `"at_most"` | Limits on a number, or on every number in a list. |
+| `one_of = ["a", "b"]` | `"one_of"` | The allowed strings. |
+| `owned` | — | The block changes it itself: shorthand for `writers = ["owner"]`. |
+| `suggested = 0.5` | — | For a required param, the value a front end pre-fills. Defaults to a zero value of the type. |
+| `on_change = method` | — | Calls `self.method()` after a live change is applied. |
+
+Values may be Rust literals (`1.0`, `-3`, `true`, `"text"`, `[1, 2]`)
+or the text a spec would hold (`"1.0"`).
+A spec variable's `access` has no counterpart: a param's value is always
+the block's own field.
 
 The derive implements `BlockParams`: `param_descriptors()` lists the
 params, `read_params(ctx)` sets every field from a `BuildContext`,
@@ -435,9 +484,9 @@ The same declarations can fill a catalog entry with
 
 Some params are changed by the block itself: an automatic gain control
 adjusting its gain, say.
-Declare such a param with `.owned()`.
+Declare such a param with `.owned()` (its only writer is `owner`).
 It can be read while running, but setting it or binding it to a
-variable is refused with `ControlError::Owned`.
+variable is refused with `ControlError::NotPermitted`.
 The block reports each new value with
 `handle.publish_param(name, param, value)`, on the handle it got from
 `ctx.handle()` (or `fg.handle()`), so `param` stays current.

@@ -23,23 +23,45 @@
 //! struct Clip {
 //!     name: String,
 //!     /// The largest magnitude passed through.
-//!     #[param(live, default = "1.0", at_least = 0.0)]
+//!     #[param(live, value = 1.0, at_least = 0.0)]
 //!     limit: f32,
 //!     // ports and other state need no attribute
 //! }
 //! ```
 //!
+//! The attributes match the fields of a spec variable, so a param reads
+//! like the variable it could have been:
+//!
+//! ```json
+//! { "id": "limit", "type": "f32", "value": "1.0", "live": true, "at_least": 0.0 }
+//! ```
+//!
+//! | Attribute | Spec variable field | Means |
+//! |-----------|---------------------|-------|
+//! | `id = "text"` | `"id"` | The param's name, if not the field's. |
+//! | `type = "path"` | `"type"` | The param's type, if not the field's own (a `String` field can be a `path`). |
+//! | `value = 1.0` | `"value"` | The param is optional, with this default. Without it the param is required. |
+//! | `live` | `"live": true` | The param can change while the block runs, by code and by blocks in the flowgraph. |
+//! | `writers = ["external"]` | `"writers"` | Exactly who may change it while it runs: `external` (code), `graph` (setter blocks), `owner` (the block itself). Implies `live`. |
+//! | `doc = "text"` | `"doc"` | The param's docs, if not the field's `///` comments. |
+//! | `at_least = n`, `at_most = n` | `"at_least"`, `"at_most"` | Limits on a number, or on every number in a list. |
+//! | `one_of = ["a", "b"]` | `"one_of"` | The allowed strings. |
+//!
+//! Three more have no spec counterpart, because they only make sense for
+//! a block's param:
+//!
 //! | Attribute | Means |
 //! |-----------|-------|
-//! | `live` | The param can change while the block runs. |
-//! | `owned` | The block changes it itself: readable, not settable from outside (implies `live`). |
-//! | `default = "text"` | The param is optional, with this default. Without it the param is required. |
-//! | `suggested = "text"` | For a required param, the value a front end pre-fills. Defaults to a zero value of the type. |
-//! | `at_least = n`, `at_most = n` | Limits on a number, or on every number in a list. |
-//! | `one_of = ["a", "b"]` | The allowed strings. |
-//! | `name = "text"` | The param's name, if not the field's. |
-//! | `doc = "text"` | The param's docs, if not the field's `///` comments. |
+//! | `owned` | The block changes it itself: shorthand for `writers = ["owner"]`. |
+//! | `suggested = 0.5` | For a required param, the value a front end pre-fills. Defaults to a zero value of the type. |
 //! | `on_change = method` | Calls `self.method()` after a live change is applied. |
+//!
+//! A spec variable's `access` has no counterpart either: a param's value
+//! is always the block's own field.
+//!
+//! Values (`value`, `suggested`) may be written as Rust literals
+//! (`1.0`, `-3`, `true`, `"text"`, `[1, 2]`) or as the text a spec would
+//! hold (`"1.0"`).
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
@@ -61,11 +83,13 @@ pub fn derive_block_params(input: TokenStream) -> TokenStream {
 struct Param {
     field: Ident,
     ty: Type,
-    name: LitStr,
+    id: LitStr,
+    /// `type = "..."`, as the `DataType` variant it names.
+    data_type: Option<Ident>,
     doc: LitStr,
-    live: bool,
-    owned: bool,
-    default: Option<LitStr>,
+    /// The writers' `Writer` variants; empty unless live.
+    writers: Vec<Ident>,
+    value: Option<LitStr>,
     suggested: Option<LitStr>,
     at_least: Option<Expr>,
     at_most: Option<Expr>,
@@ -73,21 +97,57 @@ struct Param {
     on_change: Option<Ident>,
 }
 
+/// The `DataType` variant for each type name, as in a spec.
+const TYPES: [(&str, &str); 8] = [
+    ("i32", "I32"),
+    ("f32", "F32"),
+    ("usize", "Usize"),
+    ("bool", "Bool"),
+    ("string", "String"),
+    ("path", "Path"),
+    ("f32_list", "F32List"),
+    ("i32_list", "I32List"),
+];
+
+/// The `Writer` variant for each writer name, as in a spec.
+const WRITERS: [(&str, &str); 3] = [
+    ("external", "External"),
+    ("graph", "Graph"),
+    ("owner", "Owner"),
+];
+
 impl Param {
+    /// Whether code or setter blocks may change it, so `apply_param`
+    /// must accept it.
+    fn settable(&self) -> bool {
+        self.writers.iter().any(|w| w != "Owner")
+    }
+
+    /// The expression for the param's `DataType`.
+    fn data_type(&self) -> TokenStream2 {
+        match &self.data_type {
+            Some(variant) => quote!(::aether::variable::DataType::#variant),
+            None => {
+                let ty = &self.ty;
+                quote!(<#ty as ::aether::variable::ValueType>::DATA_TYPE)
+            }
+        }
+    }
+
     /// The expression building this param's `ParamDescriptor`.
     fn descriptor(&self) -> TokenStream2 {
-        let Param { name, ty, doc, .. } = self;
-        let data_type = quote!(<#ty as ::aether::variable::ValueType>::DATA_TYPE);
-        let mut out = match (&self.default, &self.suggested) {
-            (Some(default), _) => quote! {
-                ::aether::catalog::ParamDescriptor::optional(#name, #data_type, #default, #doc)
+        let Param { id, doc, .. } = self;
+        let data_type = self.data_type();
+        let mut out = match (&self.value, &self.suggested) {
+            (Some(value), _) => quote! {
+                ::aether::catalog::ParamDescriptor::optional(#id, #data_type, #value, #doc)
             },
             (None, Some(suggested)) => quote! {
-                ::aether::catalog::ParamDescriptor::required(#name, #data_type, #suggested, #doc)
+                ::aether::catalog::ParamDescriptor::required(#id, #data_type, #suggested, #doc)
             },
             (None, None) => quote! {
                 ::aether::catalog::ParamDescriptor::required(
-                    #name,
+                    #id,
                     #data_type,
                     match #data_type {
                         ::aether::variable::DataType::F32 => "0.0",
@@ -108,12 +168,44 @@ impl Param {
         if let Some(choices) = &self.one_of {
             out = quote!(#out.one_of(&#choices));
         }
-        if self.owned {
-            out = quote!(#out.owned());
-        } else if self.live {
-            out = quote!(#out.live());
+        if !self.writers.is_empty() {
+            let writers = &self.writers;
+            out = quote! {
+                #out.writers(
+                    ::aether::control::Writers::NONE
+                        #(.with(::aether::control::Writer::#writers))*
+                )
+            };
         }
         out
+    }
+
+    /// A compile-time check that `type = "..."` fits the field.
+    fn type_check(&self) -> Option<TokenStream2> {
+        let variant = self.data_type.as_ref()?;
+        let ty = &self.ty;
+        let message = format!(
+            "#[param(type = \"{}\")] doesn't fit field `{}`'s type",
+            self.data_type_name(),
+            self.field
+        );
+        Some(quote! {
+            const {
+                assert!(
+                    <#ty as ::aether::variable::ValueType>::DATA_TYPE.representation() as u8
+                        == ::aether::variable::DataType::#variant.representation() as u8,
+                    #message,
+                );
+            }
+        })
+    }
+
+    fn data_type_name(&self) -> &'static str {
+        let variant = self.data_type.as_ref().map(Ident::to_string);
+        TYPES
+            .iter()
+            .find(|(_, v)| Some(*v) == variant.as_deref())
+            .map_or("", |(name, _)| name)
     }
 }
 
@@ -136,11 +228,11 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         if let Some(param) = parse_field(field)? {
             if params
                 .iter()
-                .any(|p: &Param| p.name.value() == param.name.value())
+                .any(|p: &Param| p.id.value() == param.id.value())
             {
                 return Err(syn::Error::new(
-                    param.name.span(),
-                    format!("two params are named '{}'", param.name.value()),
+                    param.id.span(),
+                    format!("two params have the id '{}'", param.id.value()),
                 ));
             }
             params.push(param);
@@ -148,16 +240,17 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     }
 
     let descriptors = params.iter().map(Param::descriptor);
+    let type_checks = params.iter().filter_map(Param::type_check);
     let values = params.iter().map(|p| {
-        let (name, field, ty) = (&p.name, &p.field, &p.ty);
+        let (name, field, ty) = (&p.id, &p.field, &p.ty);
         quote! {
             #name => ::core::option::Option::Some(
                 <#ty as ::aether::variable::ValueType>::to_value(&self.#field),
             ),
         }
     });
-    let applies = params.iter().filter(|p| p.live && !p.owned).map(|p| {
-        let (name, field, ty) = (&p.name, &p.field, &p.ty);
+    let applies = params.iter().filter(|p| p.settable()).map(|p| {
+        let (name, field, ty) = (&p.id, &p.field, &p.ty);
         let descriptor = p.descriptor();
         let on_change = p.on_change.as_ref().map(|method| quote!(self.#method();));
         quote! {
@@ -170,7 +263,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         }
     });
     let reads = params.iter().map(|p| {
-        let (name, field, ty) = (&p.name, &p.field, &p.ty);
+        let (name, field, ty) = (&p.id, &p.field, &p.ty);
         quote!(self.#field = ctx.get::<#ty>(#name)?;)
     });
 
@@ -179,6 +272,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     Ok(quote! {
         impl #impl_generics ::aether::catalog::BlockParams for #ident #ty_generics #where_clause {
             fn param_descriptors() -> ::std::vec::Vec<::aether::catalog::ParamDescriptor> {
+                #(#type_checks)*
                 ::std::vec![#(#descriptors),*]
             }
 
@@ -220,13 +314,13 @@ fn parse_field(field: &syn::Field) -> syn::Result<Option<Param>> {
     };
     let ident = field.ident.clone().expect("named fields have names");
     let mut param = Param {
-        name: LitStr::new(&ident.to_string(), ident.span()),
+        id: LitStr::new(&ident.to_string(), ident.span()),
         field: ident,
         ty: field.ty.clone(),
+        data_type: None,
         doc: LitStr::new(&doc_comment(&field.attrs), Span::call_site()),
-        live: false,
-        owned: false,
-        default: None,
+        writers: Vec::new(),
+        value: None,
         suggested: None,
         at_least: None,
         at_most: None,
@@ -237,6 +331,7 @@ fn parse_field(field: &syn::Field) -> syn::Result<Option<Param>> {
     if matches!(attr.meta, Meta::Path(_)) {
         return Ok(Some(param));
     }
+    let (mut live, mut owned, mut writers) = (false, false, None::<Vec<Ident>>);
     attr.parse_nested_meta(|meta| {
         let key = meta
             .path
@@ -244,40 +339,154 @@ fn parse_field(field: &syn::Field) -> syn::Result<Option<Param>> {
             .map(Ident::to_string)
             .unwrap_or_default();
         match key.as_str() {
-            "live" => param.live = true,
-            "owned" => {
-                param.owned = true;
-                param.live = true;
+            "id" => param.id = meta.value()?.parse()?,
+            "type" => {
+                let name: LitStr = meta.value()?.parse()?;
+                let variant = TYPES
+                    .iter()
+                    .find(|(n, _)| *n == name.value())
+                    .ok_or_else(|| {
+                        let names: Vec<_> = TYPES.iter().map(|(n, _)| *n).collect();
+                        syn::Error::new(
+                            name.span(),
+                            format!("unknown type (expected one of: {})", names.join(", ")),
+                        )
+                    })?;
+                param.data_type = Some(Ident::new(variant.1, name.span()));
             }
-            "default" => param.default = Some(meta.value()?.parse()?),
-            "suggested" => param.suggested = Some(meta.value()?.parse()?),
-            "name" => param.name = meta.value()?.parse()?,
+            "value" => param.value = Some(value_text(&meta.value()?.parse()?)?),
+            "live" => {
+                live = if meta.input.peek(syn::Token![=]) {
+                    meta.value()?.parse::<syn::LitBool>()?.value
+                } else {
+                    true
+                };
+            }
+            "writers" => {
+                let list: ExprArray = meta.value()?.parse()?;
+                let mut variants = Vec::new();
+                for item in &list.elems {
+                    let name = string_literal(item)?;
+                    let variant = WRITERS
+                        .iter()
+                        .find(|(n, _)| *n == name.value())
+                        .ok_or_else(|| {
+                            syn::Error::new(
+                                name.span(),
+                                "unknown writer (expected one of: external, graph, owner)",
+                            )
+                        })?;
+                    variants.push(Ident::new(variant.1, name.span()));
+                }
+                if variants.is_empty() {
+                    return Err(syn::Error::new(
+                        list.span(),
+                        "an empty writers list would mean the param isn't live; leave writers out instead",
+                    ));
+                }
+                writers = Some(variants);
+            }
+            "owned" => owned = true,
+            "suggested" => param.suggested = Some(value_text(&meta.value()?.parse()?)?),
             "doc" => param.doc = meta.value()?.parse()?,
             "at_least" => param.at_least = Some(meta.value()?.parse()?),
             "at_most" => param.at_most = Some(meta.value()?.parse()?),
             "one_of" => param.one_of = Some(meta.value()?.parse()?),
             "on_change" => param.on_change = Some(meta.value()?.parse()?),
+            "name" => return Err(meta.error("`name` is now `id`, as in a spec variable")),
+            "default" => {
+                return Err(meta.error(
+                    "`default` is now `value`, as in a spec variable (a param with a value is optional)",
+                ));
+            }
+            "access" => {
+                return Err(meta.error(
+                    "`access` is for spec variables; a param's value is always its block's field",
+                ));
+            }
             _ => {
                 return Err(meta.error(
-                    "unknown param attribute (expected live, owned, default, suggested, name, doc, at_least, at_most, one_of, or on_change)",
+                    "unknown param attribute (expected id, type, value, live, writers, doc, at_least, at_most, one_of, owned, suggested, or on_change)",
                 ));
             }
         }
         Ok(())
     })?;
-    if param.default.is_some() && param.suggested.is_some() {
+    param.writers = match (writers, owned) {
+        (Some(_), true) => {
+            return Err(syn::Error::new(
+                attr.span(),
+                "`owned` is shorthand for writers = [\"owner\"]; give one or the other",
+            ));
+        }
+        (Some(writers), false) => writers,
+        (None, true) => vec![Ident::new("Owner", Span::call_site())],
+        (None, false) if live => vec![
+            Ident::new("External", Span::call_site()),
+            Ident::new("Graph", Span::call_site()),
+        ],
+        (None, false) => Vec::new(),
+    };
+    if param.value.is_some() && param.suggested.is_some() {
         return Err(syn::Error::new(
             attr.span(),
-            "a param has either a default (optional) or a suggested value (required), not both",
+            "a param has either a value (optional) or a suggested value (required), not both",
         ));
     }
-    if param.on_change.is_some() && (param.owned || !param.live) {
+    if param.on_change.is_some() && !param.settable() {
         return Err(syn::Error::new(
             attr.span(),
-            "on_change only applies to a live param that isn't owned",
+            "on_change only applies to a live param that code or the graph may set",
         ));
     }
     Ok(Some(param))
+}
+
+/// A value as the text a spec holds: a string literal as it is, and a
+/// number, bool, or list of them as written.
+fn value_text(expr: &Expr) -> syn::Result<LitStr> {
+    fn text(expr: &Expr) -> syn::Result<String> {
+        match expr {
+            Expr::Lit(syn::ExprLit { lit, .. }) => match lit {
+                syn::Lit::Str(s) => Ok(s.value()),
+                syn::Lit::Int(i) => Ok(i.base10_digits().to_string()),
+                syn::Lit::Float(f) => Ok(f.base10_digits().to_string()),
+                syn::Lit::Bool(b) => Ok(b.value.to_string()),
+                _ => Err(syn::Error::new(
+                    lit.span(),
+                    "expected a number, bool, or string",
+                )),
+            },
+            Expr::Unary(syn::ExprUnary {
+                op: syn::UnOp::Neg(_),
+                expr,
+                ..
+            }) => Ok(format!("-{}", text(expr)?)),
+            Expr::Array(list) => {
+                let items: syn::Result<Vec<_>> = list.elems.iter().map(text).collect();
+                Ok(items?.join(", "))
+            }
+            Expr::Group(group) => text(&group.expr),
+            _ => Err(syn::Error::new(
+                expr.span(),
+                "expected a literal value, such as 1.0, -3, true, \"text\", or [1, 2]",
+            )),
+        }
+    }
+    Ok(LitStr::new(&text(expr)?, expr.span()))
+}
+
+fn string_literal(expr: &Expr) -> syn::Result<LitStr> {
+    match expr {
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(s),
+            ..
+        }) => Ok(s.clone()),
+        _ => Err(syn::Error::new(
+            expr.span(),
+            "expected a string, such as \"external\"",
+        )),
+    }
 }
 
 /// The field's `///` comments, joined into one line.

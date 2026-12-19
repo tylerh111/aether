@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use crate::block::{Block, WorkStatus};
 use crate::catalog::{self, BlockParams, Built, Control};
-use crate::control::{BlockRef, ControlError, Handle, IntoTarget, ParamError, Shared, Target};
+use crate::control::{
+    BlockRef, ControlError, Handle, IntoTarget, LiveVariable, ParamError, Shared, Target, Writer,
+};
 use crate::spec::{LoadError, Params};
 use crate::variable::Value;
 
@@ -125,7 +127,7 @@ impl Flowgraph {
             kind: kind.to_string(),
         })?;
         let control = Control {
-            handle: self.handle(),
+            handle: self.handle().as_writer(Writer::Graph),
             namespace: "",
             live_variable: None,
         };
@@ -159,10 +161,12 @@ impl Flowgraph {
         param: &str,
         value: impl Into<Value>,
     ) -> Result<(), ControlError> {
-        let (id, value) = self
-            .control
-            .state()
-            .check_param(&block.into(), param, value.into())?;
+        let (id, value) = self.control.state().check_param(
+            &block.into(),
+            param,
+            value.into(),
+            Writer::External,
+        )?;
         self.apply(id, param, &value)
     }
 
@@ -193,7 +197,13 @@ impl Flowgraph {
         name: &str,
         value: impl Into<Value>,
     ) -> Result<(), ControlError> {
-        self.control.state().add_variable(name, value.into())
+        self.declare_variable(LiveVariable::new(name, value))
+    }
+
+    /// Declares a live variable with limits or writers of its own (see
+    /// [`LiveVariable`]).
+    pub fn declare_variable(&mut self, variable: LiveVariable) -> Result<(), ControlError> {
+        self.control.state().declare_variable(variable)
     }
 
     /// Binds param `param` of `block` to live variable `variable`, and
@@ -217,7 +227,10 @@ impl Flowgraph {
         name: &str,
         value: impl Into<Value>,
     ) -> Result<(), ControlError> {
-        let commands = self.control.state().update_variable(name, value.into())?;
+        let commands =
+            self.control
+                .state()
+                .update_variable(name, value.into(), Writer::External)?;
         for command in commands {
             self.apply(command.block, &command.param, &command.value)?;
         }

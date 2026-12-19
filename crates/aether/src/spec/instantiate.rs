@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use crate::Flowgraph;
+use crate::control::{LiveVariable, Writer, Writers};
 use crate::flowgraph::BlockId;
 use crate::variable::{Access, DataType, Value, Variable};
 
@@ -180,11 +181,34 @@ fn build_frame<'a>(
                     id: namespaced(namespace, &var_spec.id),
                     message,
                 })?;
-        let value =
-            Value::parse(data_type, text).map_err(|message| LoadError::InvalidVariableValue {
+        let limits = var_spec.limits();
+        let value = Value::parse(data_type, text)
+            .and_then(|value| limits.check(&value).map(|()| value))
+            .map_err(|message| LoadError::InvalidVariableValue {
                 id: namespaced(namespace, &var_spec.id),
                 message,
             })?;
+        let writers = match &var_spec.writers {
+            None => Writers::LIVE,
+            Some(_) if !var_spec.live => {
+                return Err(LoadError::InvalidVariableWriters {
+                    id: full_id.clone(),
+                    message: "only a live variable has writers".to_string(),
+                });
+            }
+            Some(names) => Writers::parse_list(names)
+                .and_then(|writers| {
+                    if writers.contains(Writer::Owner) {
+                        Err("'owner' is for block params; a variable has no owner".to_string())
+                    } else {
+                        Ok(writers)
+                    }
+                })
+                .map_err(|message| LoadError::InvalidVariableWriters {
+                    id: full_id.clone(),
+                    message,
+                })?,
+        };
         // Validated for schema completeness even though nothing in the
         // snapshot-resolution path below reads it yet -- see
         // `VariableSpec::access`'s doc comment.
@@ -195,8 +219,12 @@ fn build_frame<'a>(
             })?;
         }
         if var_spec.live {
+            let variable = LiveVariable::new(&full_id, value.clone())
+                .data_type(data_type)
+                .limits(limits)
+                .writers(writers);
             out.fg
-                .add_variable(&full_id, value.clone())
+                .declare_variable(variable)
                 .map_err(|_| LoadError::DuplicateVariableId(full_id.clone()))?;
             live.insert(var_spec.id.clone(), full_id.clone());
         }
@@ -386,7 +414,7 @@ fn instantiate_body<'a>(
                     &full_id,
                     namespace,
                     env,
-                    out.fg.handle(),
+                    out.fg.handle().as_writer(Writer::Graph),
                     message_capacity,
                 )?;
                 let handle = out.fg.add_built(built, full_id.clone());

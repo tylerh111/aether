@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use aether::BlockReport;
 use aether::catalog::ParamDescriptor;
-use aether::spec::{self, Condition, ParamValue, VariableOverrideSpec};
+use aether::spec::{self, Condition, ParamValue, VariableOverrideSpec, VariableSpec};
 use aether::variable::{Access, DataType, Value};
 use eframe::egui::{self, Color32, Id, RichText, TextEdit, Ui, vec2};
 
@@ -589,11 +589,11 @@ fn scope_inspector(
     let count = doc.scope(path).variables.len();
     let mut remove = None;
     egui::Grid::new(("vars", path.clone()))
-        .num_columns(6)
+        .num_columns(7)
         .striped(true)
         .show(ui, |ui| {
             if count > 0 {
-                for h in ["id", "type", "value", "access", "live", ""] {
+                for h in ["id", "type", "value", "access", "live", "writers", ""] {
                     ui.label(RichText::new(h).small().weak());
                 }
                 ui.end_row();
@@ -660,6 +660,12 @@ fn scope_inspector(
                     doc.checkpoint();
                     doc.scope_mut(path).variables[i].live = live;
                 }
+                if var.live {
+                    writers_combo(ui, doc, path, i, &var);
+                } else {
+                    ui.label(RichText::new("-").weak())
+                        .on_hover_text("Only a live variable has writers");
+                }
                 if ui
                     .small_button("x")
                     .on_hover_text("Remove variable")
@@ -673,6 +679,41 @@ fn scope_inspector(
     if let Some(i) = remove {
         doc.remove_variable(path, i);
     }
+}
+
+/// Who may set live variable `i` while it runs: code and setter blocks
+/// (the default), or only one of them.
+fn writers_combo(ui: &mut Ui, doc: &mut Document, path: &[usize], i: usize, var: &VariableSpec) {
+    let label = |w: &Option<Vec<String>>| match w {
+        None => "default".to_string(),
+        Some(names) => names.join(", "),
+    };
+    egui::ComboBox::from_id_salt(("var_writers", path, i))
+        .selected_text(label(&var.writers))
+        .width(70.0)
+        .show_ui(ui, |ui| {
+            let options = [
+                (None, "Code and setter blocks (external, graph)"),
+                (Some(vec!["external".to_string()]), "Only code (external)"),
+                (
+                    Some(vec!["graph".to_string()]),
+                    "Only setter blocks (graph)",
+                ),
+            ];
+            for (option, hover) in options {
+                if ui
+                    .selectable_label(var.writers == option, label(&option))
+                    .on_hover_text(hover)
+                    .clicked()
+                    && var.writers != option
+                {
+                    doc.checkpoint();
+                    doc.scope_mut(path).variables[i].writers = option;
+                }
+            }
+        })
+        .response
+        .on_hover_text("Who may set it while the flowgraph runs");
 }
 
 fn header_fields(ui: &mut Ui, doc: &mut Document) {
