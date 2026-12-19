@@ -1,6 +1,6 @@
 use std::any::Any;
 
-use crate::block::{Block, WorkStatus};
+use crate::block::{Block, BlockReport, WorkStatus};
 use crate::port::{InputPort, OutputPort};
 
 /// Collects every item it receives into an in-memory `Vec`.
@@ -66,6 +66,24 @@ impl<T: 'static> Block for VectorSink<T> {
         } else {
             WorkStatus::Idle
         }
+    }
+
+    fn report(&self) -> Option<BlockReport> {
+        let data: &dyn Any = &self.data;
+        let series = if let Some(v) = data.downcast_ref::<Vec<f32>>() {
+            v.iter().map(|&x| f64::from(x)).collect()
+        } else if let Some(v) = data.downcast_ref::<Vec<i32>>() {
+            v.iter().map(|&x| f64::from(x)).collect()
+        } else if let Some(v) = data.downcast_ref::<Vec<f64>>() {
+            v.clone()
+        } else {
+            Vec::new()
+        };
+        let n = self.data.len();
+        Some(BlockReport {
+            summary: format!("{n} item{}", if n == 1 { "" } else { "s" }),
+            series,
+        })
     }
 
     fn as_any(&self) -> &dyn Any {

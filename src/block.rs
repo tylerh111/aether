@@ -23,6 +23,17 @@ pub enum WorkStatus {
     Done,
 }
 
+/// What a block says about its own state, for tools such as `aether-gui`
+/// to show after a run. See [`Block::report`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlockReport {
+    /// A short, human-readable summary, e.g. `"20 items"`.
+    pub summary: String,
+    /// Numeric values worth plotting (e.g. the samples a sink
+    /// collected), oldest first. Empty if there is nothing to plot.
+    pub series: Vec<f64>,
+}
+
 /// A single node in a flowgraph.
 ///
 /// Blocks fall into three informal categories, matching GNU Radio's:
@@ -106,6 +117,13 @@ pub trait Block: Any {
     /// declares message inputs but doesn't override this silently
     /// leaves them unread.
     fn handle_messages(&mut self) {}
+
+    /// Describes the block's current state for display, typically after
+    /// [`crate::Flowgraph::run`]. The default reports nothing; blocks
+    /// that collect or count things override it.
+    fn report(&self) -> Option<BlockReport> {
+        None
+    }
 
     /// Type-erased view of this block, used by [`crate::Flowgraph::get`]
     /// to recover a concrete block type after it has been added to a

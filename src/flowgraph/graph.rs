@@ -165,6 +165,11 @@ impl Flowgraph {
         }
     }
 
+    /// The block behind a [`BlockId`], as a trait object.
+    pub fn block(&self, id: BlockId) -> &dyn Block {
+        self.blocks[id.0].as_ref()
+    }
+
     /// Recovers a shared reference to the concrete block behind a
     /// [`BlockId`], if `T` matches the type it was added with.
     pub fn get<T: Block>(&self, id: BlockId) -> Option<&T> {

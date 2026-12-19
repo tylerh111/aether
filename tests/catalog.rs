@@ -273,3 +273,20 @@ fn scope_ref_overrides_round_trip_through_xml() {
         );
     }
 }
+
+#[test]
+fn loaded_flowgraphs_report_block_state() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/specs/message_pipeline.json"
+    );
+    let mut loaded = spec::from_file(path).unwrap();
+    loaded.run();
+    let reports = loaded.reports();
+    let ids: Vec<&str> = reports.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["capture", "log"]);
+    let capture = &reports[0].1;
+    assert_eq!(capture.summary, "20 items");
+    assert_eq!(capture.series.len(), 20);
+    assert!(reports[1].1.summary.ends_with("messages") || reports[1].1.summary.contains("last:"));
+}

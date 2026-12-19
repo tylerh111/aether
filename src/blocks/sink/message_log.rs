@@ -1,6 +1,6 @@
 use std::any::Any;
 
-use crate::block::{Block, WorkStatus};
+use crate::block::{Block, BlockReport, WorkStatus};
 use crate::message::MessageInbox;
 use crate::port::{InputPort, OutputPort};
 
@@ -17,6 +17,8 @@ use crate::port::{InputPort, OutputPort};
 pub struct MessageLog {
     name: String,
     inbox: MessageInbox,
+    received: usize,
+    last: Option<String>,
 }
 
 impl MessageLog {
@@ -26,6 +28,8 @@ impl MessageLog {
         Self {
             name,
             inbox: MessageInbox::new::<String>(),
+            received: 0,
+            last: None,
         }
     }
 
@@ -80,7 +84,21 @@ impl Block for MessageLog {
     fn handle_messages(&mut self) {
         while let Some(message) = self.inbox.try_recv::<String>() {
             println!("[{}] {message}", self.name);
+            self.received += 1;
+            self.last = Some(message);
         }
+    }
+
+    fn report(&self) -> Option<BlockReport> {
+        let n = self.received;
+        let mut summary = format!("{n} message{}", if n == 1 { "" } else { "s" });
+        if let Some(last) = &self.last {
+            summary.push_str(&format!(", last: {last}"));
+        }
+        Some(BlockReport {
+            summary,
+            series: Vec::new(),
+        })
     }
 
     fn as_any(&self) -> &dyn Any {

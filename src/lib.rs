@@ -62,6 +62,6 @@ pub mod port;
 pub mod spec;
 pub mod variable;
 
-pub use block::{Block, WorkStatus};
+pub use block::{Block, BlockReport, WorkStatus};
 pub use flowgraph::{BlockId, ConnectError, Flowgraph};
 pub use port::{InputPort, OutputPort};

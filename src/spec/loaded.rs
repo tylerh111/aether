@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::flowgraph::BlockId;
 use crate::variable::Value;
-use crate::{Block, Flowgraph};
+use crate::{Block, BlockReport, Flowgraph};
 
 /// A [`Flowgraph`] built from a spec file, its header metadata, and the
 /// mapping from each block's (possibly dotted, for scope-nested blocks)
@@ -40,6 +40,18 @@ impl LoadedFlowgraph {
     /// instance, `id` is the dotted path, e.g. `"stage.factor"`.
     pub fn variable(&self, id: &str) -> Option<&Value> {
         self.variables.get(id)
+    }
+
+    /// Every block's [`Block::report`], keyed by its (dotted) spec-file
+    /// id and sorted by id. Blocks that report nothing are left out.
+    pub fn reports(&self) -> Vec<(String, BlockReport)> {
+        let mut reports: Vec<_> = self
+            .block_ids
+            .iter()
+            .filter_map(|(id, &block)| Some((id.clone(), self.flowgraph.block(block).report()?)))
+            .collect();
+        reports.sort_by(|a, b| a.0.cmp(&b.0));
+        reports
     }
 
     /// Recovers a shared reference to the concrete block declared with

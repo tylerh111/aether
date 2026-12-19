@@ -42,6 +42,7 @@ had a tagged release yet, so everything sits under Unreleased.
 - `spec::parse` / `parse_file` (read a spec without building it), `spec::serialize` / `write_file` (write one in any format, round-tripping exactly), `spec::build`, and `SpecFormat`. Every schema type is now `Serialize + Clone + PartialEq`.
 - `LoadError::UnknownParam`: a param the block kind does not declare is now an error instead of being silently ignored.
 - `DataType::ALL`, `Access::ALL`, and the `spec::ENTRY_KIND` / `EXIT_KIND` / `SCOPE_REF_KIND` / `SCOPE_PARAM` constants.
+- `Block::report` (default: none) and `BlockReport { summary, series }`: a block can describe its state after a run. `VectorSink` reports its item count and, for `f32`/`i32`/`f64`, the values. `MessageLog` reports how many messages it received and the last one. Read them with `LoadedFlowgraph::reports` or `Flowgraph::block`.
 
 ### Changed
 
