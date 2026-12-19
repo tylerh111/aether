@@ -408,6 +408,62 @@ See [Reacting to changes](../aether/live-control.md#reacting-to-changes) for the
 
 The `select_f32` / `select_i32`, `route_f32` / `route_i32`, `param_setter`, and `variable_setter` blocks build switching and message-driven changes out of these; see [Changing a running flowgraph](../aether/live-control.md).
 
+### Changing the graph
+
+Blocks and connections can change too.
+`fg.edit()` returns an `aether.Edit`; fill it and `fg.apply(edit)` makes every change, or, raising `AetherError`, none:
+
+```python
+import aether
+
+fg = aether.Flowgraph()
+fg.add(aether.IterSource("src", [1.0, 2.0]))
+out = fg.add(aether.Collect("out"))
+fg.connect("src", out)
+
+edit = fg.edit()
+edit.add("scale", "amp", gain=10)
+edit.disconnect("src", out)
+edit.connect("src", "amp")
+edit.connect("amp", out)
+fg.apply(edit)
+assert fg.connections == [("src", 0, "amp", 0), ("amp", 0, "out", 0)]
+
+fg.run()
+assert fg.report(out).series == [10.0, 20.0]
+```
+
+`fg.replace(block, new, **params)` swaps a block for a catalog kind or a Python block, keeping its name and connections; `fg.remove(block)`, `fg.disconnect`, and `fg.disconnect_message` take blocks away.
+Removing a block never ends the stream downstream of it: those inputs wait for a new upstream.
+
+While a flowgraph runs, use the `Handle`: `handle.edit()` and `handle.apply(edit)`, or one change at a time with `handle.add(kind, name, **params)`, `replace`, `remove`, `connect`, and `disconnect`.
+A handle only takes catalog kinds; add Python blocks on the `Flowgraph` between runs.
+`fg.run_until_stopped()` keeps running, sleeping while nothing has work, until `handle.stop()`.
+`handle.on_finished(block, callback)` calls `callback(block)` each time a block finishes, so a callback can replace a source that ran out:
+
+```python
+import aether
+
+fg = aether.Flowgraph()
+fg.add("vector_source_f32", "src", items_f32=[1.0])
+out = aether.Collect("out")
+fg.add(out)
+fg.connect("src", "out")
+
+handle = fg.handle()
+def refill(block):
+    if len(out.items) < 3:
+        handle.replace(block, "vector_source_f32", items_f32=[len(out.items) + 1.0])
+    else:
+        handle.stop()
+
+handle.on_finished("src", refill)
+fg.run_until_stopped()
+assert out.items == [1.0, 2.0, 3.0]
+```
+
+See [Changing the graph while it runs](../aether/live-control.md#changing-the-graph-while-it-runs) for what happens to items in flight and to blocks that had finished.
+
 ## Notes and limits
 
 - **Threads:** a `Flowgraph` belongs to the thread that created it, but a `Handle` can be used from any thread.

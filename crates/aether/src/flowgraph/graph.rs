@@ -513,6 +513,12 @@ impl Flowgraph {
         self.slots.get(id.0).is_some_and(Option::is_some)
     }
 
+    /// The name block `id` was added with (its dotted path, for a
+    /// block loaded from a spec), if it's in the flowgraph.
+    pub fn name(&self, id: BlockId) -> Option<String> {
+        self.contains(id).then(|| self.label(id))
+    }
+
     /// Every block's name and id, in id order. A block whose name an
     /// earlier block took is left out.
     pub fn named_blocks(&self) -> Vec<(String, BlockId)> {

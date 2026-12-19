@@ -14,6 +14,7 @@
 
 mod block;
 mod control;
+mod edit;
 mod flowgraph;
 mod ports;
 mod report;

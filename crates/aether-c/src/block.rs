@@ -74,6 +74,9 @@ pub struct CBlock {
     set_param: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int>,
     error: ErrorSlot,
     failed: bool,
+    /// Whether dropping the block calls `destroy`: not until it's in a
+    /// flowgraph (see [`CBlock::armed`]).
+    armed: Rc<std::cell::Cell<bool>>,
 }
 
 unsafe fn types(ptr: *const CType, len: usize, what: &str) -> Result<Vec<ItemType>> {
@@ -137,7 +140,15 @@ impl CBlock {
             set_param: def.set_param,
             error,
             failed: false,
+            armed: Rc::new(std::cell::Cell::new(true)),
         })
+    }
+
+    /// A switch for whether dropping the block calls `destroy`, for a
+    /// block that may be refused after it's handed over: turn it off
+    /// first, and on once the block is in.
+    pub fn armed(&self) -> Rc<std::cell::Cell<bool>> {
+        self.armed.clone()
     }
 
     pub fn name(&self) -> &str {
@@ -169,7 +180,9 @@ impl CBlock {
 
 impl Drop for CBlock {
     fn drop(&mut self) {
-        if let Some(destroy) = self.destroy {
+        if let Some(destroy) = self.destroy
+            && self.armed.get()
+        {
             unsafe { destroy(self.user_data) };
         }
     }

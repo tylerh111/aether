@@ -7,6 +7,7 @@ from typing import Any, ClassVar, Final, Literal, Protocol, Sequence, final
 __all__ = [
     "ITEM_TYPES",
     "AetherError",
+    "Edit",
     "Flowgraph",
     "Handle",
     "Ports",
@@ -155,6 +156,60 @@ class Handle:
     def unsubscribe(self, id: int) -> bool:
         """Stop a callback from :meth:`subscribe`. Returns whether it was
         still subscribed."""
+    def on_finished(self, block: str, callback: Callable[[str], object]) -> int:
+        """Call ``callback(block)`` each time a block finishes, between
+        rounds, like :meth:`subscribe`'s callbacks. Changes it queues are
+        applied before the next round, so it can replace a source that ran
+        out. Returns an id for :meth:`unsubscribe`."""
+    def edit(self) -> Edit:
+        """An empty :class:`Edit`, to queue with :meth:`apply`."""
+    def apply(self, edit: Edit) -> None:
+        """Queue an edit, applied between rounds: all of it, or, if any
+        change fails, none (the error goes to
+        :meth:`Flowgraph.take_control_errors`)."""
+    def add(self, kind: str, name: str, /, **params: _ParamValue) -> None:
+        """Queue adding a block of catalog kind ``kind`` called ``name``.
+        Raises ``AetherError`` at once for an unknown kind or a taken name."""
+    def replace(self, block: str, kind: str, /, **params: _ParamValue) -> None:
+        """Queue replacing a block with a new block of catalog kind ``kind``,
+        which keeps its name and connections."""
+    def remove(self, block: str) -> None:
+        """Queue removing a block and its connections."""
+    def connect(self, src: str, dst: str, *, src_port: int = 0, dst_port: int = 0) -> None:
+        """Queue connecting a data output to an input."""
+    def disconnect(self, src: str, dst: str, *, src_port: int = 0, dst_port: int = 0) -> None:
+        """Queue disconnecting a data output from an input."""
+    def connect_message(
+        self, src: str, dst: str, *, src_port: int = 0, dst_port: int = 0
+    ) -> None:
+        """Queue connecting a message output to a message input."""
+    def disconnect_message(
+        self, src: str, dst: str, *, src_port: int = 0, dst_port: int = 0
+    ) -> None:
+        """Queue disconnecting a message output from a message input."""
+
+@final
+class Edit:
+    """Changes to a flowgraph's shape, applied together or not at all, with
+    :meth:`Flowgraph.apply` (now) or :meth:`Handle.apply` (while it runs).
+    Blocks are named by name; a block the edit adds by the name it's added
+    with. An edit can be applied once."""
+
+    def add(self, kind: str, name: str, /, **params: _ParamValue) -> None:
+        """Add a block of catalog kind ``kind`` called ``name``."""
+    def replace(self, block: str, kind: str, /, **params: _ParamValue) -> None:
+        """Replace a block with a new block of catalog kind ``kind``."""
+    def remove(self, block: str) -> None:
+        """Remove a block and its connections."""
+    def connect(self, src: str, dst: str, *, src_port: int = 0, dst_port: int = 0) -> None: ...
+    def disconnect(self, src: str, dst: str, *, src_port: int = 0, dst_port: int = 0) -> None: ...
+    def connect_message(
+        self, src: str, dst: str, *, src_port: int = 0, dst_port: int = 0
+    ) -> None: ...
+    def disconnect_message(
+        self, src: str, dst: str, *, src_port: int = 0, dst_port: int = 0
+    ) -> None: ...
+    def __len__(self) -> int: ...
 
 @final
 class Flowgraph:
@@ -197,10 +252,48 @@ class Flowgraph:
         self, src: _BlockRef, dst: _BlockRef, *, src_port: int = 0, dst_port: int = 0
     ) -> None:
         """Connect message output ``src_port`` of ``src`` to message input ``dst_port`` of ``dst``."""
+    def replace(
+        self,
+        block: _BlockRef,
+        new: str | _BlockLike,
+        /,
+        *,
+        message_buffer: int | None = None,
+        **params: _ParamValue,
+    ) -> None:
+        """Replace a block with a catalog kind configured by keyword
+        ``params``, or a Python block object. The new block keeps the old
+        one's name and connections, so it needs the ports they use; items
+        waiting on the old block's inputs move to it."""
+    def remove(self, block: _BlockRef) -> None:
+        """Remove a block and its connections. Blocks downstream of it don't
+        finish: their inputs wait for a new upstream."""
+    def disconnect(self, src: _BlockRef, dst: _BlockRef, *, src_port: int = 0, dst_port: int = 0) -> None:
+        """Disconnect data output ``src_port`` of ``src`` from input ``dst_port`` of ``dst``."""
+    def disconnect_message(
+        self, src: _BlockRef, dst: _BlockRef, *, src_port: int = 0, dst_port: int = 0
+    ) -> None:
+        """Disconnect a message output from a message input."""
+    @property
+    def connections(self) -> list[tuple[str, int, str, int]]:
+        """Every data connection, as ``(src, src_port, dst, dst_port)``."""
+    @property
+    def message_connections(self) -> list[tuple[str, int, str, int]]:
+        """Every message connection, as ``(src, src_port, dst, dst_port)``."""
+    def edit(self) -> Edit:
+        """An empty :class:`Edit`, for :meth:`apply` or :meth:`Handle.apply`."""
+    def apply(self, edit: Edit) -> None:
+        """Apply an edit now: all of it, or, raising ``AetherError``, none."""
+    def is_done(self, name: _BlockRef) -> bool:
+        """Whether a block has finished."""
     def run(self) -> None:
         """Run until the flowgraph settles, or until :meth:`Handle.stop`.
         Re-raises the first exception a Python block raised, with a note
         naming the block. Other Python threads keep running meanwhile."""
+    def run_until_stopped(self) -> None:
+        """Run until :meth:`Handle.stop` is called, sleeping while nothing
+        has work, for a flowgraph changed through a :class:`Handle` while it
+        runs."""
     def set(self, target: str, value: _ValueIn) -> None:
         """Set a target now: ``"block:param"`` for a live param, or a live
         variable's name. Raises ``AetherError`` for a param that follows a
@@ -250,7 +343,8 @@ class Flowgraph:
         ``message_inputs``, and ``message_outputs``."""
     @property
     def blocks(self) -> list[str]:
-        """Block names, in the order they were added (and run)."""
+        """Block names, in the order they were added (and run). Removed
+        blocks are left out."""
     @property
     def variables(self) -> dict[str, _Value]:
         """Every variable: a spec's (current values for live ones) and live

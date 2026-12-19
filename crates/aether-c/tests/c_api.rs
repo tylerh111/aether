@@ -158,6 +158,11 @@ fn header_matches_exported_functions() {
                 "aether_",
             ));
         }
+        // edit.rs's `edit_link!` and `handle_link!` take the name first.
+        for (i, _) in source.match_indices("_link!(aether_") {
+            let rest = &source[i + "_link!(".len()..];
+            exported.insert(rest[..rest.find(',').unwrap()].to_string());
+        }
         for (i, _) in source.match_indices("scalar_fns!(") {
             let line = &source[i..source[i..].find(')').map_or(source.len(), |e| i + e)];
             for name in line

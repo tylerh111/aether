@@ -702,6 +702,86 @@ class LiveControl(unittest.TestCase):
         fg.run()
         self.assertEqual(fg.report(out).series, [2.0])
 
+    def test_edit_the_graph(self):
+        fg = aether.Flowgraph()
+        fg.add(IterSource("src", [1.0, 2.0]))
+        out = Collect("out")
+        fg.add(out)
+        fg.connect("src", "out")
+        self.assertEqual(fg.connections, [("src", 0, "out", 0)])
+
+        edit = fg.edit()
+        edit.add("scale", "amp", gain=10)
+        edit.disconnect("src", "out")
+        edit.connect("src", "amp")
+        edit.connect("amp", "out")
+        self.assertEqual(len(edit), 4)
+        fg.apply(edit)
+        with self.assertRaisesRegex(ValueError, "already applied"):
+            fg.apply(edit)
+        self.assertEqual(fg.connections, [("src", 0, "amp", 0), ("amp", 0, "out", 0)])
+        fg.run()
+        self.assertEqual(out.items, [10.0, 20.0])
+
+        # A failed edit changes nothing.
+        edit = fg.edit()
+        edit.add("scale", "extra", gain=2)
+        edit.connect("extra", "nope")
+        with self.assertRaisesRegex(aether.AetherError, "no block named 'nope'"):
+            fg.apply(edit)
+        self.assertNotIn("extra", fg)
+
+        # A replacement keeps the name and connections.
+        fg.replace("amp", "scale", gain=100)
+        self.assertEqual(fg.param("amp", "gain"), 100.0)
+        fg.replace("amp", Map("amp", lambda x: x + 1))
+        with self.assertRaisesRegex(aether.AetherError, "can't replace block 'amp'"):
+            fg.replace("amp", "vector_sink_f32")
+
+        # Removing the source leaves the rest waiting for a new one.
+        fg.remove("src")
+        self.assertEqual(fg.blocks, ["out", "amp"])
+        fg.add(IterSource("more", [5.0]))
+        fg.connect("more", "amp")
+        fg.run()
+        self.assertEqual(out.items, [10.0, 20.0, 6.0])
+        self.assertTrue(fg.is_done("out"))
+
+    def test_handle_edits_while_running(self):
+        import threading
+
+        fg = aether.Flowgraph()
+        out = Collect("out")
+        fg.add(out)
+        handle = fg.handle()
+        swaps = []
+
+        def refill(block):
+            swaps.append(block)
+            if len(swaps) < 3:
+                handle.replace(block, "vector_source_f32", items_f32=[float(len(swaps) + 1)])
+            else:
+                handle.stop()
+
+        def build():
+            edit = handle.edit()
+            edit.add("vector_source_f32", "src", items_f32=[1.0])
+            edit.connect("src", "out")
+            handle.apply(edit)
+            handle.on_finished("src", refill)
+
+        # The edit names "src" as soon as it's added, so on_finished can
+        # find it before the edit is applied.
+        build_thread = threading.Thread(target=build)
+        build_thread.start()
+        build_thread.join()
+        fg.run_until_stopped()
+        self.assertEqual(out.items, [1.0, 2.0, 3.0])
+        self.assertEqual(swaps, ["src"] * 3)
+        handle.connect("src", "nope")
+        fg.run()
+        self.assertEqual(len(fg.take_control_errors()), 1)
+
 
 class GuideExamples(unittest.TestCase):
     """Every ```python block in docs/python/guide.md and the README runs."""

@@ -27,6 +27,7 @@ from typing import Any
 from ._aether import (
     ITEM_TYPES,
     AetherError,
+    Edit,
     Flowgraph,
     Handle,
     Ports,
@@ -42,6 +43,7 @@ __all__ = [
     "AetherError",
     "Block",
     "Collect",
+    "Edit",
     "Flowgraph",
     "Handle",
     "IterSource",

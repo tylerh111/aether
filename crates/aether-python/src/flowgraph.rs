@@ -1,13 +1,12 @@
 //! The Python `Flowgraph`, `Report`, and `WorkStatus` classes.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use aether::control::{
-    Change, ControlError, LiveVariable, SubscriptionId, Target, Writer, Writers,
+    Change, ControlError, Finished, LiveVariable, SubscriptionId, Target, Writer, Writers,
 };
-use aether::flowgraph::BlockId;
+use aether::flowgraph::{BlockId, Connection, ConnectionKind, Edit};
 use aether::spec::{self, LoadOptions, ParamValue, Params, SpecFormat};
 use aether::variable::Value;
 use aether::{BlockReport, WorkStatus};
@@ -327,8 +326,199 @@ impl PyHandle {
         self.inner.unsubscribe(SubscriptionId::from_u64(id))
     }
 
+    /// Calls `callback(block)` each time block `block` finishes.
+    fn on_finished(&self, block: &str, callback: Py<PyAny>) -> PyResult<u64> {
+        let hook = move |finished: &Finished, _: &aether::control::Handle| {
+            Python::attach(|py| {
+                callback.call1(py, (finished.block.clone(),))?;
+                Ok::<_, PyErr>(())
+            })
+            .map_err(|e| ControlError::HookFailed {
+                target: finished.block.clone(),
+                message: e.to_string(),
+            })
+        };
+        self.inner
+            .on_finished(block, hook)
+            .map(|id| id.as_u64())
+            .map_err(control_err)
+    }
+
+    /// An empty `Edit`, to queue with `apply()`.
+    fn edit(&self) -> PyEdit {
+        PyEdit::new(self.inner.edit())
+    }
+
+    /// Queues `edit` for the flowgraph to apply between rounds, all of it
+    /// or none. A failure is reported by `take_control_errors()`.
+    fn apply(&self, edit: &PyEdit) -> PyResult<()> {
+        self.inner.apply(edit.take()?);
+        Ok(())
+    }
+
+    /// Queues adding a block of catalog kind `kind` called `name`.
+    #[pyo3(signature = (kind, name, /, **params))]
+    fn add(&self, kind: &str, name: &str, params: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        self.inner
+            .add_kind(kind, name, &params_from(params)?)
+            .map(drop)
+            .map_err(control_err)
+    }
+
+    /// Queues replacing block `block` with a new block of catalog kind
+    /// `kind`.
+    #[pyo3(signature = (block, kind, /, **params))]
+    fn replace(&self, block: &str, kind: &str, params: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        self.inner
+            .replace_kind(block, kind, &params_from(params)?)
+            .map_err(control_err)
+    }
+
+    /// Queues removing block `block`.
+    fn remove(&self, block: &str) {
+        self.inner.remove(block);
+    }
+
+    /// Queues connecting data output `src_port` of `src` to input
+    /// `dst_port` of `dst`.
+    #[pyo3(signature = (src, dst, *, src_port = 0, dst_port = 0))]
+    fn connect(&self, src: &str, dst: &str, src_port: usize, dst_port: usize) {
+        self.inner.connect(src, src_port, dst, dst_port);
+    }
+
+    /// Queues disconnecting data output `src_port` of `src` from input
+    /// `dst_port` of `dst`.
+    #[pyo3(signature = (src, dst, *, src_port = 0, dst_port = 0))]
+    fn disconnect(&self, src: &str, dst: &str, src_port: usize, dst_port: usize) {
+        self.inner.disconnect(src, src_port, dst, dst_port);
+    }
+
+    /// Queues connecting message output `src_port` of `src` to message
+    /// input `dst_port` of `dst`.
+    #[pyo3(signature = (src, dst, *, src_port = 0, dst_port = 0))]
+    fn connect_message(&self, src: &str, dst: &str, src_port: usize, dst_port: usize) {
+        self.inner.connect_message(src, src_port, dst, dst_port);
+    }
+
+    /// Queues disconnecting message output `src_port` of `src` from
+    /// message input `dst_port` of `dst`.
+    #[pyo3(signature = (src, dst, *, src_port = 0, dst_port = 0))]
+    fn disconnect_message(&self, src: &str, dst: &str, src_port: usize, dst_port: usize) {
+        self.inner.disconnect_message(src, src_port, dst, dst_port);
+    }
+
     fn __repr__(&self) -> String {
         "<aether.Handle>".to_string()
+    }
+}
+
+/// Changes to a flowgraph's shape, applied together or not at all:
+/// `aether.Edit`, from `Flowgraph.edit()` or `Handle.edit()`. Blocks are
+/// named by name, and a block the edit adds by the name it's added
+/// with. An edit can be applied once.
+#[pyclass(name = "Edit", module = "aether", frozen)]
+pub struct PyEdit {
+    inner: std::sync::Mutex<Option<Edit>>,
+}
+
+impl PyEdit {
+    fn new(edit: Edit) -> Self {
+        Self {
+            inner: std::sync::Mutex::new(Some(edit)),
+        }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut Edit) -> R) -> PyResult<R> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_mut() {
+            Some(edit) => Ok(f(edit)),
+            None => Err(PyValueError::new_err("this edit was already applied")),
+        }
+    }
+
+    fn take(&self) -> PyResult<Edit> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or_else(|| PyValueError::new_err("this edit was already applied"))
+    }
+}
+
+#[pymethods]
+impl PyEdit {
+    /// Adds a block of catalog kind `kind` called `name`.
+    #[pyo3(signature = (kind, name, /, **params))]
+    fn add(&self, kind: &str, name: &str, params: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let params = params_from(params)?;
+        self.with(|e| e.add_kind(kind, name, &params).map(drop))?
+            .map_err(aether_err)
+    }
+
+    /// Replaces block `block` with a new block of catalog kind `kind`.
+    #[pyo3(signature = (block, kind, /, **params))]
+    fn replace(&self, block: &str, kind: &str, params: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let params = params_from(params)?;
+        self.with(|e| e.replace_kind(block, kind, &params).map(drop))?
+            .map_err(aether_err)
+    }
+
+    /// Removes block `block`.
+    fn remove(&self, block: &str) -> PyResult<()> {
+        self.with(|e| {
+            e.remove(block);
+        })
+    }
+
+    #[pyo3(signature = (src, dst, *, src_port = 0, dst_port = 0))]
+    fn connect(&self, src: &str, dst: &str, src_port: usize, dst_port: usize) -> PyResult<()> {
+        self.with(|e| {
+            e.connect(src, src_port, dst, dst_port);
+        })
+    }
+
+    #[pyo3(signature = (src, dst, *, src_port = 0, dst_port = 0))]
+    fn disconnect(&self, src: &str, dst: &str, src_port: usize, dst_port: usize) -> PyResult<()> {
+        self.with(|e| {
+            e.disconnect(src, src_port, dst, dst_port);
+        })
+    }
+
+    #[pyo3(signature = (src, dst, *, src_port = 0, dst_port = 0))]
+    fn connect_message(
+        &self,
+        src: &str,
+        dst: &str,
+        src_port: usize,
+        dst_port: usize,
+    ) -> PyResult<()> {
+        self.with(|e| {
+            e.connect_message(src, src_port, dst, dst_port);
+        })
+    }
+
+    #[pyo3(signature = (src, dst, *, src_port = 0, dst_port = 0))]
+    fn disconnect_message(
+        &self,
+        src: &str,
+        dst: &str,
+        src_port: usize,
+        dst_port: usize,
+    ) -> PyResult<()> {
+        self.with(|e| {
+            e.disconnect_message(src, src_port, dst, dst_port);
+        })
+    }
+
+    fn __len__(&self) -> PyResult<usize> {
+        self.with(|e| e.len())
+    }
+
+    fn __repr__(&self) -> String {
+        match self.with(|e| e.len()) {
+            Ok(n) => format!("<aether.Edit with {n} changes>"),
+            Err(_) => "<aether.Edit (applied)>".to_string(),
+        }
     }
 }
 
@@ -357,8 +547,6 @@ pub(crate) fn value_to_python(py: Python<'_>, value: &Value) -> PyResult<Py<PyAn
 #[pyclass(unsendable, module = "aether")]
 pub struct Flowgraph {
     inner: aether::Flowgraph,
-    ids: HashMap<String, BlockId>,
-    order: Vec<String>,
     variables: Vec<(String, Value)>,
     errors: Vec<ErrorSlot>,
 }
@@ -367,20 +555,14 @@ impl Flowgraph {
     fn empty() -> Self {
         Self {
             inner: aether::Flowgraph::new(),
-            ids: HashMap::new(),
-            order: Vec::new(),
             variables: Vec::new(),
             errors: Vec::new(),
         }
     }
 
     fn from_loaded(loaded: spec::LoadedFlowgraph) -> Self {
-        let mut blocks = loaded.blocks();
-        blocks.sort_by_key(|(_, id)| id.index());
         let variables = loaded.variables();
         Self {
-            order: blocks.iter().map(|(n, _)| n.clone()).collect(),
-            ids: blocks.into_iter().collect(),
             variables,
             inner: loaded.flowgraph,
             errors: Vec::new(),
@@ -400,30 +582,70 @@ impl Flowgraph {
 
     fn id_of(&self, block: &Bound<'_, PyAny>) -> PyResult<(String, BlockId)> {
         let name = Self::name_of(block)?;
-        match self.ids.get(&name) {
-            Some(&id) => Ok((name, id)),
+        match self.find(&name) {
+            Some(id) => Ok((name, id)),
             None => Err(PyKeyError::new_err(format!("no block named '{name}'"))),
         }
     }
 
-    fn insert(&mut self, name: String, block: Box<dyn aether::Block>) {
-        let id = self.inner.add_boxed(block);
-        self.record(name, id);
-    }
-
-    fn record(&mut self, name: String, id: BlockId) {
-        self.ids.insert(name.clone(), id);
-        self.order.push(name);
+    fn find(&self, name: &str) -> Option<BlockId> {
+        self.inner.find(name).filter(|&id| self.inner.contains(id))
     }
 
     fn unique_name(&self, base: &str) -> String {
-        if !self.ids.contains_key(base) {
+        if self.find(base).is_none() {
             return base.to_string();
         }
         (2..)
             .map(|n| format!("{base}_{n}"))
-            .find(|n| !self.ids.contains_key(n))
+            .find(|n| self.find(n).is_none())
             .expect("some suffix is free")
+    }
+
+    fn refuse_taken(&self, name: &str) -> PyResult<()> {
+        match self.find(name) {
+            Some(_) => Err(PyValueError::new_err(format!(
+                "a block named '{name}' already exists"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Wraps a Python block object for the core.
+    fn adapt(
+        &mut self,
+        name: &str,
+        block: &Bound<'_, PyAny>,
+        message_buffer: Option<usize>,
+    ) -> PyResult<PyBlock> {
+        let capacity = match message_buffer {
+            Some(c) => Some(c),
+            None => block
+                .getattr_opt("message_buffer")?
+                .filter(|v| !v.is_none())
+                .map(|v| v.extract())
+                .transpose()?,
+        };
+        let slot: ErrorSlot = Rc::new(RefCell::new(None));
+        let adapter = PyBlock::new(name.to_string(), block, capacity, slot.clone())?;
+        self.errors.push(slot);
+        Ok(adapter)
+    }
+
+    fn connection_list(&self, kind: ConnectionKind) -> Vec<(String, usize, String, usize)> {
+        self.inner
+            .connections()
+            .iter()
+            .filter(|c| c.kind == kind)
+            .map(|c: &Connection| {
+                (
+                    self.inner.name(c.src).unwrap_or_default(),
+                    c.src_port,
+                    self.inner.name(c.dst).unwrap_or_default(),
+                    c.dst_port,
+                )
+            })
+            .collect()
     }
 
     /// Checks port indices before calling into the core, which panics on
@@ -514,16 +736,10 @@ impl Flowgraph {
         if let Ok(kind) = block.cast::<PyString>() {
             let kind = kind.to_str()?;
             let name = name.unwrap_or_else(|| self.unique_name(kind));
-            if self.ids.contains_key(&name) {
-                return Err(PyValueError::new_err(format!(
-                    "a block named '{name}' already exists"
-                )));
-            }
-            let id = self
-                .inner
+            self.refuse_taken(&name)?;
+            self.inner
                 .add_kind(kind, &name, &params_from(params)?, message_buffer)
                 .map_err(aether_err)?;
-            self.record(name.clone(), id);
             return Ok(name);
         }
 
@@ -536,24 +752,110 @@ impl Flowgraph {
             Some(n) => n,
             None => Self::name_of(block)?,
         };
-        if self.ids.contains_key(&name) {
-            return Err(PyValueError::new_err(format!(
-                "a block named '{name}' already exists"
-            )));
-        }
-        let capacity = match message_buffer {
-            Some(c) => Some(c),
-            None => block
-                .getattr_opt("message_buffer")?
-                .filter(|v| !v.is_none())
-                .map(|v| v.extract())
-                .transpose()?,
-        };
-        let slot: ErrorSlot = Rc::new(RefCell::new(None));
-        let adapter = PyBlock::new(name.clone(), block, capacity, slot.clone())?;
-        self.errors.push(slot);
-        self.insert(name.clone(), Box::new(adapter));
+        self.refuse_taken(&name)?;
+        let adapter = self.adapt(&name, block, message_buffer)?;
+        self.inner.add_boxed(Box::new(adapter));
         Ok(name)
+    }
+
+    /// Replaces block `block` with a new one: a catalog kind configured
+    /// by keyword params, or a Python block object. The new block keeps
+    /// the old one's name and connections, so it needs the ports they
+    /// use; waiting items move to it.
+    #[pyo3(signature = (block_, new, /, *, message_buffer = None, **params))]
+    fn replace(
+        &mut self,
+        block_: &Bound<'_, PyAny>,
+        new: &Bound<'_, PyAny>,
+        message_buffer: Option<usize>,
+        params: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let (name, id) = self.id_of(block_)?;
+        if let Ok(kind) = new.cast::<PyString>() {
+            self.inner
+                .replace_kind(id, kind.to_str()?, &params_from(params)?)
+                .map_err(aether_err)?;
+            return Ok(());
+        }
+        if params.is_some_and(|p| !p.is_empty()) {
+            return Err(PyTypeError::new_err(
+                "keyword params only apply to catalog kinds; configure a Python block in its constructor",
+            ));
+        }
+        let adapter = self.adapt(&name, new, message_buffer)?;
+        self.inner.replace(id, adapter).map_err(aether_err)?;
+        Ok(())
+    }
+
+    /// Removes block `block` and its connections. Nothing downstream of
+    /// it closes: their inputs wait for a new upstream.
+    fn remove(&mut self, block: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (_, id) = self.id_of(block)?;
+        self.inner.remove(id).map_err(aether_err)?;
+        Ok(())
+    }
+
+    /// Disconnects data output `src_port` of `src` from input `dst_port`
+    /// of `dst`.
+    #[pyo3(signature = (src, dst, *, src_port = 0, dst_port = 0))]
+    fn disconnect(
+        &mut self,
+        src: &Bound<'_, PyAny>,
+        dst: &Bound<'_, PyAny>,
+        src_port: usize,
+        dst_port: usize,
+    ) -> PyResult<()> {
+        let (_, s) = self.id_of(src)?;
+        let (_, d) = self.id_of(dst)?;
+        self.inner
+            .disconnect(s, src_port, d, dst_port)
+            .map_err(aether_err)
+    }
+
+    /// Disconnects message output `src_port` of `src` from message input
+    /// `dst_port` of `dst`.
+    #[pyo3(signature = (src, dst, *, src_port = 0, dst_port = 0))]
+    fn disconnect_message(
+        &mut self,
+        src: &Bound<'_, PyAny>,
+        dst: &Bound<'_, PyAny>,
+        src_port: usize,
+        dst_port: usize,
+    ) -> PyResult<()> {
+        let (_, s) = self.id_of(src)?;
+        let (_, d) = self.id_of(dst)?;
+        self.inner
+            .disconnect_message(s, src_port, d, dst_port)
+            .map_err(aether_err)
+    }
+
+    /// Every data connection, as `(src, src_port, dst, dst_port)`.
+    #[getter]
+    fn connections(&self) -> Vec<(String, usize, String, usize)> {
+        self.connection_list(ConnectionKind::Data)
+    }
+
+    /// Every message connection, as `(src, src_port, dst, dst_port)`.
+    #[getter]
+    fn message_connections(&self) -> Vec<(String, usize, String, usize)> {
+        self.connection_list(ConnectionKind::Message)
+    }
+
+    /// An empty `Edit`, applied with `apply()` now or `Handle.apply()`
+    /// while the flowgraph runs.
+    fn edit(&self) -> PyEdit {
+        PyEdit::new(self.inner.edit())
+    }
+
+    /// Applies `edit` now: all of its changes, or none of them.
+    fn apply(&mut self, edit: &PyEdit) -> PyResult<()> {
+        self.inner.apply(edit.take()?).map_err(aether_err)
+    }
+
+    /// Whether block `name` has finished.
+    fn is_done(&self, name: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let (_, id) = self.id_of(name)?;
+        Ok(self.inner.is_done(id))
     }
 
     /// Connects data output `src_port` of `src` to input `dst_port` of
@@ -604,6 +906,18 @@ impl Flowgraph {
         }
     }
 
+    /// Runs until `Handle.stop()` is called, from another thread or a
+    /// callback, sleeping while nothing has work. Use it for a flowgraph
+    /// changed through a `Handle` while it runs.
+    fn run_until_stopped(&mut self, py: Python<'_>) -> PyResult<()> {
+        let fg = OnThisThread(&mut self.inner);
+        py.detach(move || fg.into_inner().run_until_stopped());
+        match self.take_error() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
     /// The report of block `name`, or `None` if it reports nothing.
     fn report(&self, name: &Bound<'_, PyAny>) -> PyResult<Option<Report>> {
         let (_, id) = self.id_of(name)?;
@@ -618,9 +932,9 @@ impl Flowgraph {
     /// left out.
     fn reports(&self) -> PyResult<Vec<(String, Report)>> {
         let mut out = Vec::new();
-        for name in &self.order {
-            if let Some(r) = self.inner.block(self.ids[name]).report() {
-                out.push((name.clone(), r.into()));
+        for (name, id) in self.inner.named_blocks() {
+            if let Some(r) = self.inner.block(id).report() {
+                out.push((name, r.into()));
             }
         }
         match self.take_error() {
@@ -632,7 +946,11 @@ impl Flowgraph {
     /// Block names, in the order they were added (and run).
     #[getter]
     fn blocks(&self) -> Vec<String> {
-        self.order.clone()
+        self.inner
+            .named_blocks()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
     }
 
     /// The resolved variables of a flowgraph loaded from a spec, by
@@ -819,14 +1137,14 @@ impl Flowgraph {
     }
 
     fn __contains__(&self, name: &str) -> bool {
-        self.ids.contains_key(name)
+        self.find(name).is_some()
     }
 
     fn __len__(&self) -> usize {
-        self.order.len()
+        self.inner.block_ids().count()
     }
 
     fn __repr__(&self) -> String {
-        format!("<aether.Flowgraph with {} blocks>", self.order.len())
+        format!("<aether.Flowgraph with {} blocks>", self.__len__())
     }
 }

@@ -11,7 +11,7 @@ use crate::{Error, Result, guard, obj, obj_mut, owned_string, str_arg};
 
 /// A thread-safe [`Handle`] for C.
 pub struct AetherHandle {
-    inner: Handle,
+    pub(crate) inner: Handle,
 }
 
 /// A text value from C. It is converted to the param's or variable's
@@ -299,14 +299,14 @@ pub type AetherHook = Option<
 
 /// The `user` pointer of a subscription. The caller promises it may be
 /// used from the thread that runs the flowgraph.
-struct UserData(*mut c_void);
+pub(crate) struct UserData(pub(crate) *mut c_void);
 
 // SAFETY: `aether_handle_subscribe` documents that the hook and its user
 // data are used from the thread that runs the flowgraph.
 unsafe impl Send for UserData {}
 
 impl UserData {
-    fn get(&self) -> *mut c_void {
+    pub(crate) fn get(&self) -> *mut c_void {
         self.0
     }
 }

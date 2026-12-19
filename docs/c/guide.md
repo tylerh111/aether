@@ -299,6 +299,41 @@ Hooks run on the thread that runs the flowgraph, between rounds (or before `aeth
 See [Reacting to changes](../aether/live-control.md#reacting-to-changes) for the rules.
 See [Changing a running flowgraph](../aether/live-control.md) for the `select`, `route`, and setter blocks.
 
+### Changing the graph
+
+An `AetherEdit` collects changes to the graph's shape and applies them all, or, if any fails, none:
+
+```c
+AetherEdit *edit = aether_flowgraph_edit(fg);
+aether_edit_add(edit, "scale", "amp", "{\"gain\": 10}");
+aether_edit_disconnect(edit, "src", 0, "dst", 0);
+aether_edit_connect(edit, "src", 0, "amp", 0);
+aether_edit_connect(edit, "amp", 0, "dst", 0);
+if (aether_flowgraph_apply(fg, edit) != 0)   /* frees the edit either way */
+    fprintf(stderr, "%s\n", aether_last_error());
+```
+
+`aether_flowgraph_remove`, `aether_flowgraph_replace` (a catalog kind), `aether_flowgraph_replace_block` (a C block), and `aether_flowgraph_disconnect` make one change now.
+A replacement keeps the block's name and connections; a removed or replaced C block's `destroy` is called at once, and a refused replacement's isn't called at all.
+Removing a block never ends the stream downstream of it: those inputs wait for a new upstream.
+`aether_flowgraph_connections_json` lists the connections.
+
+While the flowgraph runs, use a handle: `aether_handle_edit` and `aether_handle_apply`, or `aether_handle_add`, `_replace`, `_remove`, `_connect`, and `_disconnect`.
+They're queued for between rounds; one that fails shows up in `aether_flowgraph_take_control_errors`.
+A handle only adds catalog kinds.
+`aether_flowgraph_run_until_stopped` keeps running, sleeping while nothing has work, until `aether_handle_stop`.
+`aether_handle_on_finished(h, "src", hook, user)` calls `hook(user, "src")` each time the block finishes, so a hook can replace a source that ran out:
+
+```c
+static int refill(void *user, const char *block) {
+    return aether_handle_replace(user, block, "vector_source_f32", "{\"items_f32\": [1, 2]}");
+}
+
+aether_handle_on_finished(h, "src", refill, h);
+```
+
+See [Changing the graph while it runs](../aether/live-control.md#changing-the-graph-while-it-runs) for what happens to items in flight.
+
 ## Testing
 
 `cargo test -p aether-c` checks the bindings in three ways:

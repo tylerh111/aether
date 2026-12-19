@@ -51,6 +51,10 @@ typedef struct AetherReport AetherReport;
 /** Changes a running flowgraph from any thread: see aether_flowgraph_handle. */
 typedef struct AetherHandle AetherHandle;
 
+/** Changes to a flowgraph's shape, applied together or not at all: see
+ *  aether_flowgraph_edit. */
+typedef struct AetherEdit AetherEdit;
+
 /** Item types a port can carry. They match the Rust types f32, i32, f64,
  *  bool, String, and Vec<u8>, so C ports connect to built-in blocks. */
 typedef enum AetherType {
@@ -210,15 +214,56 @@ int aether_flowgraph_connect(AetherFlowgraph *fg, const char *src, size_t src_po
 int aether_flowgraph_connect_message(AetherFlowgraph *fg, const char *src, size_t src_port,
                                      const char *dst, size_t dst_port);
 
+/** Disconnects data output src_port of src from input dst_port of dst. The
+ *  input doesn't close: with no upstream left, it waits for a new one. */
+int aether_flowgraph_disconnect(AetherFlowgraph *fg, const char *src, size_t src_port,
+                                const char *dst, size_t dst_port);
+
+/** Disconnects a message output from a message input. */
+int aether_flowgraph_disconnect_message(AetherFlowgraph *fg, const char *src, size_t src_port,
+                                        const char *dst, size_t dst_port);
+
+/** Removes block `name` and its connections. Blocks downstream of it don't
+ *  finish: their inputs wait for a new upstream. A C block's destroy is
+ *  called now. */
+int aether_flowgraph_remove(AetherFlowgraph *fg, const char *name);
+
+/** Replaces block `name` with a new block of catalog kind `kind` (params as
+ *  in aether_flowgraph_add). The new block keeps the name and connections,
+ *  so it needs the ports they use, with the same types; items waiting on
+ *  the old block's inputs move to it. */
+int aether_flowgraph_replace(AetherFlowgraph *fg, const char *name, const char *kind,
+                             const char *params_json);
+
+/** Replaces block `name` with a C block, as aether_flowgraph_replace does.
+ *  If it fails, def's destroy is not called; if it succeeds, the old
+ *  block's destroy is called now. */
+int aether_flowgraph_replace_block(AetherFlowgraph *fg, const char *name,
+                                   const AetherBlockDef *def);
+
+/** Every connection as a JSON array of objects with "kind" ("data" or
+ *  "message"), "src", "src_port", "dst", and "dst_port". Free with
+ *  aether_string_free. */
+char *aether_flowgraph_connections_json(const AetherFlowgraph *fg);
+
 /** Runs every block until the flowgraph settles. Returns -1 if a C block
  *  failed (the rest of the graph still finishes). */
 int aether_flowgraph_run(AetherFlowgraph *fg);
+
+/** Runs until aether_handle_stop is called (from another thread or a
+ *  hook), sleeping while nothing has work, for a flowgraph changed through
+ *  a handle while it runs. Returns -1 if a C block failed. */
+int aether_flowgraph_run_until_stopped(AetherFlowgraph *fg);
+
+/** Whether block `name` has finished: 1 or 0, or -1 on error. */
+int aether_flowgraph_is_done(const AetherFlowgraph *fg, const char *name);
 
 /** How many blocks the flowgraph has. */
 size_t aether_flowgraph_num_blocks(const AetherFlowgraph *fg);
 
 /** The name of block `index`, in the order blocks were added (and run).
- *  Valid while the flowgraph lives. NULL if index is out of range. */
+ *  Valid until blocks are added or removed, or the flowgraph is freed. NULL
+ *  if index is out of range. */
 const char *aether_flowgraph_block_name(const AetherFlowgraph *fg, size_t index);
 
 /** Whether the flowgraph has a block called name: 1 or 0. */
@@ -337,6 +382,90 @@ int64_t aether_handle_subscribe(const AetherHandle *handle, const char *target,
 
 /** Stops a hook. Returns 1 if it was subscribed, 0 if not, -1 on error. */
 int aether_handle_unsubscribe(const AetherHandle *handle, int64_t id);
+
+/** Called each time a block finishes, with the user pointer given to
+ *  aether_handle_on_finished and the block's name, which lives until it
+ *  returns. Return 0, or anything else to report a failure. */
+typedef int (*AetherFinishedHook)(void *user, const char *block);
+
+/** Calls `hook` each time block `block` finishes, between rounds, like a
+ *  subscribed hook. Changes it queues through a handle are applied before
+ *  the next round, so it can replace a source that ran out. Returns an id
+ *  for aether_handle_unsubscribe, or -1. */
+int64_t aether_handle_on_finished(const AetherHandle *handle, const char *block,
+                                  AetherFinishedHook hook, void *user);
+
+/* The handle's changes to the graph are queued and applied between
+ * rounds. A queued change that fails is reported by
+ * aether_flowgraph_take_control_errors. Only catalog kinds can be added
+ * through a handle; add C blocks on the flowgraph between runs. */
+
+/** Queues adding a block of catalog kind `kind` called `name`. Fails at
+ *  once for an unknown kind or a name that's taken. */
+int aether_handle_add(const AetherHandle *handle, const char *kind, const char *name,
+                      const char *params_json);
+
+/** Queues replacing block `name` with a block of catalog kind `kind`. */
+int aether_handle_replace(const AetherHandle *handle, const char *name, const char *kind,
+                          const char *params_json);
+
+/** Queues removing block `name`. */
+int aether_handle_remove(const AetherHandle *handle, const char *name);
+
+/** Queue connecting or disconnecting data or message ports. */
+int aether_handle_connect(const AetherHandle *handle, const char *src, size_t src_port,
+                          const char *dst, size_t dst_port);
+int aether_handle_disconnect(const AetherHandle *handle, const char *src, size_t src_port,
+                             const char *dst, size_t dst_port);
+int aether_handle_connect_message(const AetherHandle *handle, const char *src, size_t src_port,
+                                  const char *dst, size_t dst_port);
+int aether_handle_disconnect_message(const AetherHandle *handle, const char *src,
+                                     size_t src_port, const char *dst, size_t dst_port);
+
+/* ------------------------------------------------------------------------ */
+/* Edits                                                                    */
+/* ------------------------------------------------------------------------ */
+
+/* An edit collects changes to a flowgraph's shape and applies them all, or,
+ * if any fails, none. Blocks are named by name; a block the edit adds by
+ * the name it's added with. */
+
+/** An empty edit, to apply with aether_flowgraph_apply. Free an edit you
+ *  don't apply with aether_edit_free. */
+AetherEdit *aether_flowgraph_edit(const AetherFlowgraph *fg);
+
+/** An empty edit, to queue with aether_handle_apply. */
+AetherEdit *aether_handle_edit(const AetherHandle *handle);
+
+/** Frees an edit that wasn't applied. NULL is ignored. */
+void aether_edit_free(AetherEdit *edit);
+
+/** Applies `edit` now, and frees it (also on failure). */
+int aether_flowgraph_apply(AetherFlowgraph *fg, AetherEdit *edit);
+
+/** Queues `edit` for between rounds, and frees it. */
+int aether_handle_apply(const AetherHandle *handle, AetherEdit *edit);
+
+/** Adds a block of catalog kind `kind` called `name` to the edit. */
+int aether_edit_add(AetherEdit *edit, const char *kind, const char *name,
+                    const char *params_json);
+
+/** Replaces block `name` with a block of catalog kind `kind`. */
+int aether_edit_replace(AetherEdit *edit, const char *name, const char *kind,
+                        const char *params_json);
+
+/** Removes block `name`. */
+int aether_edit_remove(AetherEdit *edit, const char *name);
+
+/** Connect or disconnect data or message ports. */
+int aether_edit_connect(AetherEdit *edit, const char *src, size_t src_port, const char *dst,
+                        size_t dst_port);
+int aether_edit_disconnect(AetherEdit *edit, const char *src, size_t src_port, const char *dst,
+                           size_t dst_port);
+int aether_edit_connect_message(AetherEdit *edit, const char *src, size_t src_port,
+                                const char *dst, size_t dst_port);
+int aether_edit_disconnect_message(AetherEdit *edit, const char *src, size_t src_port,
+                                   const char *dst, size_t dst_port);
 
 /* ------------------------------------------------------------------------ */
 /* Reports                                                                  */

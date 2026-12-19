@@ -93,6 +93,9 @@ had a tagged release yet, so everything sits under Unreleased.
 - `Handle::on_finished(block, hook)` runs a hook each time a block finishes, so it can, for example, replace a source that ran out.
 - `OutputPort::is_closed`.
 - Guide section "Changing the graph while it runs" in `docs/aether/live-control.md`.
+- Python: `aether.Edit` (`Flowgraph.edit` / `apply`, `Handle.edit` / `apply`), `Flowgraph.replace` (a catalog kind or a Python block), `remove`, `disconnect`, `disconnect_message`, `connections`, `message_connections`, `is_done`, and `run_until_stopped`, and `Handle.add` / `replace` / `remove` / `connect` / `disconnect` / `connect_message` / `disconnect_message` / `on_finished`.
+- C: `AetherEdit` (`aether_flowgraph_edit` / `aether_handle_edit`, `aether_edit_add` / `replace` / `remove` / `connect` / `disconnect` / `connect_message` / `disconnect_message` / `free`, `aether_flowgraph_apply`, `aether_handle_apply`), `aether_flowgraph_remove` / `replace` / `replace_block` / `disconnect` / `disconnect_message` / `connections_json` / `is_done` / `run_until_stopped`, and `aether_handle_add` / `replace` / `remove` / `connect` / `disconnect` / `connect_message` / `disconnect_message` / `on_finished`.
+- Python and C guide sections on changing the graph.
 
 ### Changed
 
@@ -131,3 +134,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - End of stream: an input closes once it has at least one upstream and every one of them has closed. Before, an input fed by two outputs closed as soon as the first did. An input whose upstreams are all disconnected or removed waits instead of closing, and a block that finished because its inputs closed starts again (reopening its outputs) when an input opens.
 - `Flowgraph::connect` and `connect_message` take blocks by `BlockId` or name, and refuse to connect the same two ports twice.
 - **Breaking:** `LoadedFlowgraph::blocks` returns a `Vec<(String, BlockId)>` in id order, and it and `block_id` see blocks added or removed after loading.
+- The Python and C bindings look blocks up in the flowgraph instead of keeping their own name tables, so they see blocks that edits add and remove. `aether_flowgraph_block_name`'s pointers stay valid until blocks are added or removed. C connections are checked by the core, with its messages (such as "block 'amp' has no output 3").

@@ -603,6 +603,140 @@ static void test_load_time_variables(const char *specs_dir) {
     aether_flowgraph_free(fg);
 }
 
+/* ---- Changing the graph ---------------------------------------------- */
+
+static void count_destroy(void *user) { (*(int *)user)++; }
+
+typedef struct Refill {
+    AetherHandle *handle;
+    int finished;
+} Refill;
+
+static int refill_hook(void *user, const char *block) {
+    Refill *r = user;
+    r->finished++;
+    if (r->finished < 3) {
+        char params[64];
+        snprintf(params, sizeof params, "{\"items_f32\": [%d]}", r->finished + 1);
+        return aether_handle_replace(r->handle, block, "vector_source_f32", params);
+    }
+    return aether_handle_stop(r->handle);
+}
+
+static void test_edits(void) {
+    AetherFlowgraph *fg = aether_flowgraph_new();
+    OK(aether_flowgraph_add(fg, "vector_source_f32", "src", "{\"items_f32\": [1, 2]}", 0));
+    OK(aether_flowgraph_add(fg, "vector_sink_f32", "dst", NULL, 0));
+    OK(aether_flowgraph_connect(fg, "src", 0, "dst", 0));
+
+    /* Put a gain between the two, all at once. */
+    AetherEdit *edit = aether_flowgraph_edit(fg);
+    CHECK(edit != NULL);
+    OK(aether_edit_add(edit, "scale", "amp", "{\"gain\": 10}"));
+    OK(aether_edit_disconnect(edit, "src", 0, "dst", 0));
+    OK(aether_edit_connect(edit, "src", 0, "amp", 0));
+    OK(aether_edit_connect(edit, "amp", 0, "dst", 0));
+    OK(aether_flowgraph_apply(fg, edit));
+    char *json = aether_flowgraph_connections_json(fg);
+    CHECK(json && strstr(json, "\"src\":\"amp\""));
+    aether_string_free(json);
+    CHECK(aether_flowgraph_num_blocks(fg) == 3);
+    CHECK(strcmp(aether_flowgraph_block_name(fg, 2), "amp") == 0);
+
+    /* A failed edit changes nothing, and is freed. */
+    edit = aether_flowgraph_edit(fg);
+    OK(aether_edit_add(edit, "scale", "extra", "{\"gain\": 1}"));
+    OK(aether_edit_connect(edit, "extra", 0, "ghost", 0));
+    CHECK(aether_flowgraph_apply(fg, edit) == -1);
+    CHECK(error_contains("no block named 'ghost'"));
+    CHECK(aether_flowgraph_has_block(fg, "extra") == 0);
+    edit = aether_flowgraph_edit(fg);
+    CHECK(aether_edit_add(edit, "nope", "x", NULL) == -1);
+    CHECK(aether_edit_add(edit, "scale", "amp", NULL) == -1);
+    CHECK(error_contains("already exists"));
+    OK(aether_edit_remove(edit, "amp"));
+    OK(aether_edit_replace(edit, "src", "vector_source_f32", NULL));
+    OK(aether_edit_connect_message(edit, "a", 0, "b", 0));
+    OK(aether_edit_disconnect_message(edit, "a", 0, "b", 0));
+    aether_edit_free(edit);
+    aether_edit_free(NULL);
+
+    OK(aether_flowgraph_run(fg));
+    CHECK(aether_flowgraph_is_done(fg, "dst") == 1);
+
+    /* Replacing: a C block that doesn't fit isn't destroyed; one that
+     * fits is, when it's removed. */
+    int destroyed = 0;
+    AetherBlockDef sink = {.name = "amp", .inputs = F32, .num_inputs = 1,
+                           .user_data = &destroyed, .work = double_work,
+                           .destroy = count_destroy};
+    CHECK(aether_flowgraph_replace_block(fg, "amp", &sink) == -1);
+    CHECK(error_contains("can't replace block 'amp'"));
+    CHECK(destroyed == 0);
+    AetherBlockDef dbl = {.name = "amp", .inputs = F32, .num_inputs = 1,
+                          .outputs = F32, .num_outputs = 1, .user_data = &destroyed,
+                          .work = double_work, .destroy = count_destroy};
+    OK(aether_flowgraph_replace_block(fg, "amp", &dbl));
+    OK(aether_flowgraph_replace(fg, "amp", "scale", "{\"gain\": 3}"));
+    CHECK(destroyed == 1);
+
+    /* Removing the finished source starts amp and dst again; they wait. */
+    OK(aether_flowgraph_remove(fg, "src"));
+    CHECK(aether_flowgraph_is_done(fg, "dst") == 0);
+    CHECK(aether_flowgraph_remove(fg, "src") == -1);
+    OK(aether_flowgraph_add(fg, "vector_source_f32", "more", "{\"items_f32\": [5]}", 0));
+    OK(aether_flowgraph_connect(fg, "more", 0, "amp", 0));
+    CHECK(aether_flowgraph_disconnect(fg, "more", 0, "dst", 0) == -1);
+    CHECK(error_contains("isn't connected"));
+    CHECK(aether_flowgraph_disconnect_message(fg, "more", 0, "dst", 0) == -1);
+    OK(aether_flowgraph_run(fg));
+    AetherReport *r = aether_flowgraph_report(fg, "dst");
+    size_t n = 0;
+    const double *s = aether_report_series(r, &n);
+    CHECK(n == 3 && s[0] == 10.0 && s[1] == 20.0 && s[2] == 15.0);
+    aether_report_free(r);
+    aether_flowgraph_free(fg);
+
+    /* Through a handle, while it runs: refill a source each time it runs
+     * out, then stop. */
+    fg = aether_flowgraph_new();
+    AetherHandle *h = aether_flowgraph_handle(fg);
+    Refill refill = {h, 0};
+    OK(aether_flowgraph_add(fg, "vector_sink_f32", "dst", NULL, 0));
+    edit = aether_handle_edit(h);
+    OK(aether_edit_add(edit, "vector_source_f32", "src", "{\"items_f32\": [1]}"));
+    OK(aether_edit_connect(edit, "src", 0, "dst", 0));
+    OK(aether_handle_apply(h, edit));
+    CHECK(aether_handle_on_finished(h, "src", refill_hook, &refill) > 0);
+    CHECK(aether_handle_on_finished(h, "src", NULL, NULL) == -1);
+    OK(aether_flowgraph_run_until_stopped(fg));
+    r = aether_flowgraph_report(fg, "dst");
+    s = aether_report_series(r, &n);
+    CHECK(n == 3 && s[0] == 1.0 && s[2] == 3.0);
+    aether_report_free(r);
+
+    /* The single queued changes. */
+    OK(aether_handle_add(h, "scale", "amp", "{\"gain\": 2}"));
+    CHECK(aether_handle_add(h, "scale", "amp", NULL) == -1);
+    OK(aether_handle_disconnect(h, "src", 0, "dst", 0));
+    OK(aether_handle_connect(h, "src", 0, "amp", 0));
+    OK(aether_handle_connect(h, "amp", 0, "dst", 0));
+    OK(aether_handle_replace(h, "src", "vector_source_f32", "{\"items_f32\": [4]}"));
+    OK(aether_handle_connect_message(h, "src", 0, "dst", 0));
+    OK(aether_handle_disconnect_message(h, "src", 0, "dst", 0));
+    OK(aether_handle_remove(h, "ghost"));
+    OK(aether_flowgraph_run(fg));
+    char *errors = aether_flowgraph_take_control_errors(fg);
+    CHECK(errors && strstr(errors, "no message output 0") && strstr(errors, "no block named 'ghost'"));
+    aether_string_free(errors);
+    r = aether_flowgraph_report(fg, "dst");
+    s = aether_report_series(r, &n);
+    CHECK(n == 4 && s[3] == 8.0);
+    aether_report_free(r);
+    aether_handle_free(h);
+    aether_flowgraph_free(fg);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s SPECS_DIR\n", argv[0]);
@@ -617,6 +751,7 @@ int main(int argc, char **argv) {
     test_specs(argv[1]);
     test_live_changes();
     test_load_time_variables(argv[1]);
+    test_edits();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
