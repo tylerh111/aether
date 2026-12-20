@@ -9,13 +9,13 @@ use crate::port::{InputPort, OutputPort};
 ///
 /// Mirrors GNU Radio's `blocks.message_debug` used as a quick probe on a
 /// flowgraph branch.
-pub struct PrintSink<T: Debug + 'static> {
+pub struct PrintSink<T: Debug + Send + 'static> {
     name: String,
     input: InputPort,
     _marker: PhantomData<T>,
 }
 
-impl<T: Debug + 'static> PrintSink<T> {
+impl<T: Debug + Send + 'static> PrintSink<T> {
     /// Creates a sink that prints each item prefixed with its name.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -26,7 +26,7 @@ impl<T: Debug + 'static> PrintSink<T> {
     }
 }
 
-impl<T: Debug + 'static> Block for PrintSink<T> {
+impl<T: Debug + Send + 'static> Block for PrintSink<T> {
     fn name(&self) -> &str {
         &self.name
     }

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::block::{Block, ChannelCx, Handler, WorkStatus};
@@ -10,6 +10,7 @@ use crate::control::{
     BlockRef, ControlError, HOOK_DEPTH, Handle, IntoTarget, LiveVariable, ParamError, Pending,
     Shared, Target, Writer,
 };
+use crate::plane;
 use crate::spec::{LoadError, Params};
 use crate::variable::{SharedReader, Value, ValueType};
 
@@ -30,6 +31,10 @@ const FLOWGRAPH: &str = "flowgraph";
 /// are looked at again after this long.
 pub const IDLE_WAIT: Duration = Duration::from_millis(5);
 
+/// How long the data plane waits for the other planes before looking
+/// again whether the flowgraph needs to settle.
+const PLANE_WAIT: Duration = Duration::from_millis(1);
+
 /// A block in the flowgraph, and its functions.
 struct Slot {
     block: Box<dyn Block>,
@@ -48,6 +53,18 @@ impl Slot {
         direct.peek().is_some() && direct.all(|h| h.done)
     }
 
+    /// The planes the block has functions to run on, each once.
+    fn planes(&self) -> Vec<String> {
+        let mut planes: Vec<String> = Vec::new();
+        for h in self.handlers.iter().filter(|h| h.active) {
+            let plane = h.channel.plane_name();
+            if !planes.iter().any(|p| p == plane) {
+                planes.push(plane.to_string());
+            }
+        }
+        planes
+    }
+
     /// Starts every direct-channel function again.
     fn restart(&mut self) {
         for h in &mut self.handlers {
@@ -59,6 +76,9 @@ impl Slot {
 /// One of a block's functions, with the channel it's for.
 struct Bound {
     channel: Channel,
+    /// Whether it's ever called: a direct channel's function always is;
+    /// an indirect channel's only if the block has a listener on it.
+    active: bool,
     done: bool,
     /// The arrivals at the block's ports on the channel when the
     /// function was last called.
@@ -137,9 +157,10 @@ struct Shadow {
 /// Because each round visits blocks in insertion order, blocks should be
 /// added in topological order (upstream before downstream) so that data
 /// a source produces in a round is visible to its consumers in that same
-/// round. This is a simple, single-threaded, cooperative scheduler —
-/// deliberately much simpler than GNU Radio's, but built on the same
-/// block/port/flowgraph vocabulary.
+/// round. This is a simple, cooperative scheduler — deliberately much
+/// simpler than GNU Radio's, but built on the same block/port/flowgraph
+/// vocabulary. Messages are delivered on a second thread, the control
+/// plane's; see [`crate::plane`].
 ///
 /// The graph's shape can change too, between runs and while it runs:
 /// see [`Edit`] and [`Flowgraph::apply`].
@@ -276,12 +297,20 @@ impl Flowgraph {
             let listener = block.listener(i);
             listener.apply(&self.channels.get(listener.channel())?);
         }
+        for i in 0..block.num_listeners() {
+            block.listener(i).wake(&self.control.signal);
+        }
         block
             .handlers()
             .into_iter()
             .map(|h| {
+                let channel = self.channels.get(h.channel)?;
+                let active = channel.flow() == Flow::Direct
+                    || (0..block.num_listeners())
+                        .any(|i| block.listener(i).channel() == channel.name());
                 Ok(Bound {
-                    channel: self.channels.get(h.channel)?,
+                    channel,
+                    active,
                     done: false,
                     seen: 0,
                 })
@@ -1652,7 +1681,7 @@ impl Flowgraph {
                 break;
             }
             let mut progressed = self.settle();
-            progressed |= self.round();
+            progressed |= self.segment();
             if !progressed {
                 if !wait {
                     break;
@@ -1665,59 +1694,86 @@ impl Flowgraph {
         self.settle();
     }
 
-    /// One round: every block's functions for direct channels, then for
-    /// indirect ones, each called as its channel's execution policy
-    /// says. Returns whether anything happened.
-    fn round(&mut self) -> bool {
-        let mut progressed = false;
-        for flow in [Flow::Direct, Flow::Indirect] {
-            for i in 0..self.slots.len() {
-                progressed |= self.run_block(BlockId(i), flow);
+    /// Runs every plane until the flowgraph needs to settle (see
+    /// [`Shared::needs_settle`]) or nothing has work. The data plane runs
+    /// on this thread; every other plane with functions to run gets a
+    /// thread of its own, joined before this returns. Returns whether
+    /// anything happened.
+    fn segment(&mut self) -> bool {
+        let control = &self.control;
+        let signal = &control.signal;
+        // Lend each block to the planes it has functions on: one plane
+        // takes it as it is, several share it behind a lock.
+        let mut own: Vec<(String, BlockId, &mut Slot)> = Vec::new();
+        let mut several: Vec<(Vec<String>, BlockId, Mutex<&mut Slot>)> = Vec::new();
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            let Some(slot) = slot.as_mut() else { continue };
+            let mut planes = slot.planes();
+            match planes.len() {
+                0 => {}
+                1 => own.push((planes.remove(0), BlockId(i), slot)),
+                _ => several.push((planes, BlockId(i), Mutex::new(slot))),
             }
         }
-        progressed
-    }
-
-    /// Calls block `id`'s functions for channels of `flow` that are due.
-    /// Returns whether anything happened.
-    fn run_block(&mut self, id: BlockId, flow: Flow) -> bool {
-        let Some(slot) = self.slots.get_mut(id.0).and_then(Option::as_mut) else {
-            return false;
-        };
-        let was_done = slot.is_done();
-        let mut progressed = false;
-        for (h, bound) in slot.handlers.iter_mut().enumerate() {
-            if bound.channel.flow() != flow {
-                continue;
-            }
-            let (arrivals, waiting) = receiving(slot.block.as_ref(), &bound.channel);
-            let call = Call {
-                done: bound.done,
-                arrived: arrivals != bound.seen,
-                waiting: !waiting.is_empty(),
-            };
-            if !bound.channel.execution_policy().should_call(&call) {
-                continue;
-            }
-            bound.seen = arrivals;
-            let mut cx = ChannelCx {
-                channel: &bound.channel,
-                waiting: &waiting,
-            };
-            match slot.block.handle(h, &mut cx) {
-                WorkStatus::Ok => progressed = true,
-                WorkStatus::Idle => progressed |= call.arrived,
-                WorkStatus::Done if flow == Flow::Direct => {
-                    bound.done = true;
-                    progressed = true;
+        let mut planes: Vec<(String, Vec<Member>)> = vec![(plane::DATA.to_string(), Vec::new())];
+        let mut members = |plane: &str| -> usize {
+            match planes.iter().position(|(p, _)| p == plane) {
+                Some(at) => at,
+                None => {
+                    planes.push((plane.to_string(), Vec::new()));
+                    planes.len() - 1
                 }
-                WorkStatus::Done => progressed |= call.arrived,
+            }
+        };
+        let mut placed: Vec<(usize, BlockId, Lent)> = Vec::new();
+        for (plane, id, slot) in own {
+            placed.push((members(&plane), id, Lent::Own(slot)));
+        }
+        for (names, id, slot) in &several {
+            for plane in names {
+                placed.push((members(plane), *id, Lent::Shared(slot)));
             }
         }
-        if !was_done && slot.is_done() {
-            self.control.state().finished(id);
+        for (at, id, lent) in placed {
+            planes[at].1.push(Member { id, lent });
         }
-        progressed
+        // Blocks in the order they were added, within each plane.
+        for (_, list) in &mut planes {
+            list.sort_by_key(|m| m.id.0);
+        }
+        let (main, others) = planes.split_first_mut().expect("the data plane is first");
+        if others.is_empty() {
+            return main_plane(&mut main.1, control, 0);
+        }
+        {
+            let mut activity = signal.lock();
+            activity.stop = false;
+            activity.failed = false;
+            activity.idle = 0;
+        }
+        let threads = others.len();
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = others
+                .iter_mut()
+                .map(|(name, list)| {
+                    let name = name.clone();
+                    std::thread::Builder::new()
+                        .name(format!("aether-{name}"))
+                        .spawn_scoped(scope, move || threaded_plane(&name, list, control))
+                        .expect("aether: can't start a plane's thread")
+                })
+                .collect();
+            let stop = plane::StopOnDrop(signal);
+            let mut progressed = main_plane(&mut main.1, control, threads);
+            drop(stop);
+            for handle in handles {
+                match handle.join() {
+                    Ok(p) => progressed |= p,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
+            }
+            progressed
+        })
     }
 
     /// Applies every queued change and runs the hooks subscribed to what
@@ -1782,6 +1838,163 @@ impl Flowgraph {
 
 /// The arrivals so far at `block`'s receiving ports on `channel`, and
 /// which of those ports have items waiting.
+/// A block lent to a plane for one [`Flowgraph::segment`].
+enum Lent<'a, 's> {
+    /// Only this plane calls it.
+    Own(&'a mut Slot),
+    /// Several planes do, one call at a time.
+    Shared(&'s Mutex<&'a mut Slot>),
+}
+
+struct Member<'a, 's> {
+    id: BlockId,
+    lent: Lent<'a, 's>,
+}
+
+impl Member<'_, '_> {
+    fn run(&mut self, flow: Flow, plane: &str, control: &Shared) -> bool {
+        match &mut self.lent {
+            Lent::Own(slot) => run_slot(self.id, slot, flow, plane, control),
+            Lent::Shared(slot) => {
+                let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+                run_slot(self.id, &mut slot, flow, plane, control)
+            }
+        }
+    }
+}
+
+/// One round of a plane: every block's functions for its direct
+/// channels on it, then for its indirect ones, each called as its
+/// channel's execution policy says. Returns whether anything happened.
+fn plane_round(members: &mut [Member], plane: &str, control: &Shared) -> bool {
+    let mut progressed = false;
+    for flow in [Flow::Direct, Flow::Indirect] {
+        for member in members.iter_mut() {
+            progressed |= member.run(flow, plane, control);
+        }
+    }
+    progressed
+}
+
+/// The data plane, on the run's thread: rounds until the flowgraph needs
+/// to settle, or until a round does nothing while the `threads` other
+/// planes are asleep with nothing new. Returns whether anything
+/// happened.
+fn main_plane(members: &mut [Member], control: &Shared, threads: usize) -> bool {
+    let signal = &control.signal;
+    let mut any = false;
+    loop {
+        if control.needs_settle() {
+            return any;
+        }
+        let (sends, progress) = {
+            let a = signal.lock();
+            (a.sends, a.progress)
+        };
+        if plane_round(members, plane::DATA, control) {
+            any = true;
+            continue;
+        }
+        if threads == 0 {
+            if signal.lock().sends == sends {
+                return any;
+            }
+            continue;
+        }
+        // Wait for the other planes to go to sleep, looking up now and
+        // then in case the flowgraph needs to settle.
+        loop {
+            let activity = signal.lock();
+            if activity.failed {
+                return any;
+            }
+            if activity.idle == threads {
+                if activity.sends == sends && activity.progress == progress {
+                    return any;
+                }
+                any |= activity.progress != progress;
+                break;
+            }
+            drop(signal.wait_timeout(activity, PLANE_WAIT));
+            if control.needs_settle() {
+                return any;
+            }
+        }
+    }
+}
+
+/// A plane on a thread of its own: rounds while there's work, then sleeps
+/// until something is sent, until the run tells it to stop. Returns
+/// whether anything happened.
+fn threaded_plane(plane: &str, members: &mut [Member], control: &Shared) -> bool {
+    let signal = &control.signal;
+    let _fail = plane::FailOnPanic(signal);
+    let mut any = false;
+    loop {
+        let sends = signal.lock().sends;
+        if plane_round(members, plane, control) {
+            any = true;
+            signal.lock().progress += 1;
+            continue;
+        }
+        let mut activity = signal.lock();
+        if activity.stop {
+            return any;
+        }
+        if activity.sends != sends {
+            continue;
+        }
+        activity.idle += 1;
+        signal.notify();
+        while activity.sends == sends && !activity.stop {
+            activity = signal.wait(activity);
+        }
+        activity.idle -= 1;
+        if activity.stop {
+            return any;
+        }
+    }
+}
+
+/// Calls block `id`'s functions for channels of `flow` on `plane` that
+/// are due. Returns whether anything happened.
+fn run_slot(id: BlockId, slot: &mut Slot, flow: Flow, plane: &str, control: &Shared) -> bool {
+    let was_done = slot.is_done();
+    let mut progressed = false;
+    for (h, bound) in slot.handlers.iter_mut().enumerate() {
+        if !bound.active || bound.channel.flow() != flow || bound.channel.plane_name() != plane {
+            continue;
+        }
+        let (arrivals, waiting) = receiving(slot.block.as_ref(), &bound.channel);
+        let call = Call {
+            done: bound.done,
+            arrived: arrivals != bound.seen,
+            waiting: !waiting.is_empty(),
+        };
+        if !bound.channel.execution_policy().should_call(&call) {
+            continue;
+        }
+        bound.seen = arrivals;
+        let mut cx = ChannelCx {
+            channel: &bound.channel,
+            waiting: &waiting,
+        };
+        match slot.block.handle(h, &mut cx) {
+            WorkStatus::Ok => progressed = true,
+            WorkStatus::Idle => progressed |= call.arrived,
+            WorkStatus::Done if flow == Flow::Direct => {
+                bound.done = true;
+                progressed = true;
+            }
+            WorkStatus::Done => progressed |= call.arrived,
+        }
+    }
+    if !was_done && slot.is_done() {
+        control.state().finished(id);
+    }
+    progressed
+}
+
 fn receiving(block: &dyn Block, channel: &Channel) -> (u64, Vec<usize>) {
     let name = channel.name();
     let mut arrivals = 0u64;

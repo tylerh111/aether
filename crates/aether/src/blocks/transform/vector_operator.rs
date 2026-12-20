@@ -24,7 +24,7 @@ use crate::port::{InputPort, OutputPort};
 /// The vectorized counterpart to [`BinaryOp`](super::operator::BinaryOp).
 /// [`VecAdd`], [`VecSubtract`], [`VecMultiply`], [`VecDivide`],
 /// [`VecMax`], and [`VecMin`] are thin wrappers around it.
-pub struct VecBinaryOp<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> {
+pub struct VecBinaryOp<T: Clone + Send + 'static, F: FnMut(T, T) -> T + Send + 'static> {
     name: String,
     f: F,
     a: InputPort,
@@ -33,7 +33,7 @@ pub struct VecBinaryOp<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> {
     _marker: PhantomData<fn(T, T) -> T>,
 }
 
-impl<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> VecBinaryOp<T, F> {
+impl<T: Clone + Send + 'static, F: FnMut(T, T) -> T + Send + 'static> VecBinaryOp<T, F> {
     /// Creates a transform that combines paired `Vec<T>` frames
     /// element-wise with `f`.
     pub fn new(name: impl Into<String>, f: F) -> Self {
@@ -48,7 +48,7 @@ impl<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> VecBinaryOp<T, F> {
     }
 }
 
-impl<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> Block for VecBinaryOp<T, F> {
+impl<T: Clone + Send + 'static, F: FnMut(T, T) -> T + Send + 'static> Block for VecBinaryOp<T, F> {
     fn name(&self) -> &str {
         &self.name
     }
@@ -115,7 +115,7 @@ impl<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> Block for VecBinaryOp<T,
 /// Element-wise sums two `Vec<f32>` frame streams. The vectorized
 /// counterpart to [`Add`](super::operator::Add).
 pub struct VecAdd {
-    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl VecAdd {
@@ -164,7 +164,7 @@ impl Block for VecAdd {
 /// Element-wise subtracts the second `Vec<f32>` frame stream from the
 /// first. The vectorized counterpart to [`Subtract`](super::operator::Subtract).
 pub struct VecSubtract {
-    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl VecSubtract {
@@ -214,7 +214,7 @@ impl Block for VecSubtract {
 /// Element-wise multiplies two `Vec<f32>` frame streams. The vectorized
 /// counterpart to [`Multiply`](super::operator::Multiply).
 pub struct VecMultiply {
-    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl VecMultiply {
@@ -264,7 +264,7 @@ impl Block for VecMultiply {
 /// Element-wise divides the first `Vec<f32>` frame stream by the
 /// second. The vectorized counterpart to [`Divide`](super::operator::Divide).
 pub struct VecDivide {
-    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl VecDivide {
@@ -314,7 +314,7 @@ impl Block for VecDivide {
 /// Element-wise takes the larger of two `Vec<f32>` frame streams. The
 /// vectorized counterpart to [`Max`](super::operator::Max).
 pub struct VecMax {
-    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl VecMax {
@@ -364,7 +364,7 @@ impl Block for VecMax {
 /// Element-wise takes the smaller of two `Vec<f32>` frame streams. The
 /// vectorized counterpart to [`Min`](super::operator::Min).
 pub struct VecMin {
-    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: VecBinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl VecMin {

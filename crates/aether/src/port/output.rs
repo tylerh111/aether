@@ -1,13 +1,13 @@
 use std::any::TypeId;
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::input::InputPort;
+use super::input::{InputPort, lock};
 use super::queue::AnyQueue;
 use super::queue::Queue;
 use crate::channel;
 
-type SubscriberQueue = Rc<RefCell<dyn AnyQueue>>;
+type SubscriberQueue = Arc<Mutex<dyn AnyQueue>>;
 
 /// One output socket on a block: pushing an item broadcasts a clone of
 /// it to every currently-connected [`InputPort`].
@@ -17,8 +17,8 @@ type SubscriberQueue = Rc<RefCell<dyn AnyQueue>>;
 /// output with no connections silently discards whatever is pushed to it.
 #[derive(Clone)]
 pub struct OutputPort {
-    subscribers: Rc<RefCell<Vec<SubscriberQueue>>>,
-    closed: Rc<Cell<bool>>,
+    subscribers: Arc<Mutex<Vec<SubscriberQueue>>>,
+    closed: Arc<AtomicBool>,
     type_id: TypeId,
     type_name: &'static str,
     channel: &'static str,
@@ -28,10 +28,10 @@ pub struct OutputPort {
 impl OutputPort {
     /// Creates a new, disconnected output port carrying items of type
     /// `T`.
-    pub fn new<T: 'static>() -> Self {
+    pub fn new<T: Send + 'static>() -> Self {
         OutputPort {
-            subscribers: Rc::new(RefCell::new(Vec::new())),
-            closed: Rc::new(Cell::new(false)),
+            subscribers: Arc::new(Mutex::new(Vec::new())),
+            closed: Arc::new(AtomicBool::new(false)),
             type_id: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
             channel: channel::DATA,
@@ -74,16 +74,20 @@ impl OutputPort {
         self.type_name
     }
 
+    fn subscribers(&self) -> MutexGuard<'_, Vec<SubscriberQueue>> {
+        self.subscribers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// How many inputs this output currently fans out to.
     pub fn fan_out(&self) -> usize {
-        self.subscribers.borrow().len()
+        self.subscribers().len()
     }
 
     /// Pushes a clone of `item` onto every connected input. `T` must
     /// match the type the port was created with, or this panics.
-    pub fn push<T: Clone + 'static>(&self, item: T) {
-        for subscriber in self.subscribers.borrow().iter() {
-            let mut guard = subscriber.borrow_mut();
+    pub fn push<T: Clone + Send + 'static>(&self, item: T) {
+        for subscriber in self.subscribers().iter() {
+            let mut guard = lock(subscriber);
             let queue = guard.as_any_mut().downcast_mut::<Queue<T>>().expect(
                 "aether: port item type mismatch (should have been caught at connect time)",
             );
@@ -98,29 +102,29 @@ impl OutputPort {
     /// An input connected to several outputs closes once all of them
     /// have.
     pub fn close(&self) {
-        if self.closed.replace(true) {
+        if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        for subscriber in self.subscribers.borrow().iter() {
-            subscriber.borrow_mut().upstream_closed(true);
+        for subscriber in self.subscribers().iter() {
+            lock(subscriber).upstream_closed(true);
         }
     }
 
     /// Whether [`OutputPort::close`] has been called (and the flowgraph
     /// hasn't reopened the output since).
     pub fn is_closed(&self) -> bool {
-        self.closed.get()
+        self.closed.load(Ordering::Acquire)
     }
 
     /// Undoes [`OutputPort::close`]: the flowgraph reopens a finished
     /// block's outputs when it starts the block again (see
     /// [`crate::Flowgraph::remove`]).
     pub(crate) fn reopen(&self) {
-        if !self.closed.replace(false) {
+        if !self.closed.swap(false, Ordering::AcqRel) {
             return;
         }
-        for subscriber in self.subscribers.borrow().iter() {
-            subscriber.borrow_mut().upstream_closed(false);
+        for subscriber in self.subscribers().iter() {
+            lock(subscriber).upstream_closed(false);
         }
     }
 
@@ -130,25 +134,27 @@ impl OutputPort {
     pub(crate) fn connect(&self, input: &InputPort) {
         input
             .queue
-            .borrow_mut()
-            .upstream_connected(true, self.closed.get());
-        self.subscribers.borrow_mut().push(input.queue.clone());
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upstream_connected(true, self.closed.load(Ordering::Acquire));
+        self.subscribers().push(input.queue.clone());
     }
 
     /// Stops delivering to `input`. Returns whether it was connected.
     pub(crate) fn disconnect(&self, input: &InputPort) -> bool {
-        let mut subscribers = self.subscribers.borrow_mut();
+        let mut subscribers = self.subscribers();
         let Some(at) = subscribers
             .iter()
-            .position(|s| std::ptr::addr_eq(Rc::as_ptr(s), Rc::as_ptr(&input.queue)))
+            .position(|s| std::ptr::addr_eq(Arc::as_ptr(s), Arc::as_ptr(&input.queue)))
         else {
             return false;
         };
         subscribers.remove(at);
         input
             .queue
-            .borrow_mut()
-            .upstream_connected(false, self.closed.get());
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upstream_connected(false, self.closed.load(Ordering::Acquire));
         true
     }
 }

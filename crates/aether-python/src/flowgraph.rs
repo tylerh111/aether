@@ -1,7 +1,6 @@
 //! The Python `Flowgraph`, `Report`, and `WorkStatus` classes.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use aether::control::{
     Change, ControlError, Finished, LiveVariable, SubscriptionId, Target, Writer, Writers,
@@ -626,7 +625,7 @@ impl Flowgraph {
                 .map(|v| v.extract())
                 .transpose()?,
         };
-        let slot: ErrorSlot = Rc::new(RefCell::new(None));
+        let slot: ErrorSlot = Arc::new(Mutex::new(None));
         let adapter = PyBlock::new(name.to_string(), block, capacity, slot.clone())?;
         self.errors.push(slot);
         Ok(adapter)
@@ -678,7 +677,9 @@ impl Flowgraph {
     }
 
     fn take_error(&self) -> Option<PyErr> {
-        self.errors.iter().find_map(|slot| slot.borrow_mut().take())
+        self.errors
+            .iter()
+            .find_map(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).take())
     }
 }
 

@@ -81,18 +81,25 @@ one closes.
 
 ## The scheduler
 
-`Flowgraph::run` works in **rounds**. In each round it:
+`Flowgraph::run` runs two **planes** side by side:
 
-1. Applies the changes queued through a `Handle`, or returns if a stop
-   was requested (see [Changing a running flowgraph](live-control.md)).
-2. Calls `work()` on every block that isn't done yet, **in the order the
-   blocks were added**.
-3. Calls `handle_messages()` on every block that has received a message
-   since it was last called, done or not (see [Messages](#messages)).
+- The **data plane**, on the thread that called `run`, works in
+  **rounds**. Each round calls `work()` on every block that isn't done
+  yet, **in the order the blocks were added**.
+- The **control plane**, on a thread of its own, calls
+  `handle_messages()` on every block that has received a message since
+  it was last called, done or not (see [Messages](#messages)). It sleeps
+  until a message is sent.
+
+Between rounds, the flowgraph applies the changes queued through a
+`Handle`, or returns if a stop was requested (see
+[Changing a running flowgraph](live-control.md)). Both planes are paused
+while it does.
 
 Those are the defaults for the `data` and `messages` channels. A block
 can have a function per channel, called as the channel's execution
-policy says; see [Flows and channels](flows.md).
+policy says, on the channel's plane; see [Flows and channels](flows.md).
+A block with functions on both planes is never called by both at once.
 
 `work()` returns a `WorkStatus`:
 
@@ -103,8 +110,8 @@ policy says; see [Flows and channels](flows.md).
 | `Done` | Finished for good. `work()` is never called again. |
 
 `run` returns after a round in which no block made progress (every
-block was `Idle` or already `Done`), no messages arrived, and no
-changes were applied.
+block was `Idle` or already `Done`), once the control plane has
+delivered every message and no changes are waiting.
 Because blocks run in insertion order, **add blocks upstream first**.
 Then data a source produces in a round reaches its consumers in the same
 round. Out-of-order graphs still finish correctly, they just take more
@@ -171,8 +178,12 @@ parameter changes, and status.
   emitter its filters admit (from these blocks, of this type, upstream,
   and so on), as blocks come and go. See
   [Flows, channels and policies](flows.md#routing-indirect-flow-spec-authors).
-- Messages are delivered in their own pass (`handle_messages`), never in
-  the middle of `work()`.
+- Messages are delivered by the control plane (`handle_messages`), never
+  in the middle of the same block's `work()`. Since the control plane
+  runs on its own thread, when a message arrives relative to the data is
+  up to the threads. To deliver messages in the same rounds as data, one
+  deterministic sequence, move them to the data plane:
+  `fg.override_channel("messages", Override::new().plane("data"))`.
 - A listener is unbounded by default. `Listener::with_capacity(Some(n))`,
   or `settings.message_buffer` in a spec, caps it. Once full, the oldest
   message is dropped. This is unlike direct ports, which never drop.
@@ -200,8 +211,11 @@ assert_eq!(fg.get::<VectorSink<f32>>(capture).unwrap().data().len(), 20);
 
 ## Threads
 
-The scheduler runs on a single thread, and blocks don't need to be
-`Send`. Two pieces let you bring other threads in safely.
+A block's `work` runs on the thread that calls `run`, and its
+`handle_messages` on the control plane's thread (see
+[Planes](flows.md#planes)), never both at once. Blocks must be `Send`,
+but never need to be `Sync`. Two pieces let you bring other threads in
+safely.
 
 **`ThreadedSource`** runs a blocking generator closure on its own
 thread. Each item crosses over an `mpsc` channel, and `work()` on the

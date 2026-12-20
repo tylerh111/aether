@@ -164,6 +164,11 @@ fn functions_come_from_on_attributes() {
     assert_eq!(control.handlers(), vec![Handler::direct(channel::DATA)]);
 
     let mut fg = Flowgraph::new();
+    // Both indirect channels on the data plane: delivered in rounds.
+    for name in ["test_gain", channel::MESSAGES] {
+        fg.override_channel(name, channel::Override::new().plane(aether::plane::DATA))
+            .unwrap();
+    }
     let control = fg.add(control);
     let gain = fg.add(gain);
     let src = fg.add(VectorSource::new("src", vec![1.0_f32, 2.0]));

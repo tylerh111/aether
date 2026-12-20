@@ -2,7 +2,7 @@
 /// stdin/stdout blocks (see [`crate::io`]) know how to serialize: to a
 /// fixed number of bytes (always little-endian), and to/from a single
 /// CSV field.
-pub trait WireFormat: Sized + Clone + 'static {
+pub trait WireFormat: Sized + Clone + Send + 'static {
     /// Encoded size in bytes.
     const SIZE: usize;
     /// A one-byte tag identifying this type in the aether-native file

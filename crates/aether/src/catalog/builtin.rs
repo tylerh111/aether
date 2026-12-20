@@ -344,7 +344,7 @@ fn active_param(doc: &'static str) -> ParamDescriptor {
         .live()
 }
 
-fn select<T: Clone + 'static>(kind: &'static str) -> BlockDescriptor {
+fn select<T: Clone + Send + 'static>(kind: &'static str) -> BlockDescriptor {
     BlockDescriptor::new(
         kind,
         Transform,
@@ -363,7 +363,7 @@ fn select<T: Clone + 'static>(kind: &'static str) -> BlockDescriptor {
     })
 }
 
-fn route<T: Clone + 'static>(kind: &'static str) -> BlockDescriptor {
+fn route<T: Clone + Send + 'static>(kind: &'static str) -> BlockDescriptor {
     BlockDescriptor::new(kind, Transform, "Sends its input to one of two outputs.")
         .param(active_param("The output to send to: 0 for a, 1 for b."))
         .input::<T>()
@@ -420,7 +420,7 @@ fn build_setter(ctx: &BuildContext, target: Target) -> Result<Box<dyn Block>, Lo
     Ok(Box::new(setter))
 }
 
-fn print_sink<T: Debug + 'static>(kind: &'static str) -> BlockDescriptor {
+fn print_sink<T: Debug + Send + 'static>(kind: &'static str) -> BlockDescriptor {
     BlockDescriptor::new(kind, Sink, "Prints every item it receives.")
         .input::<T>()
         .build_with(|ctx| Ok(Box::new(PrintSink::<T>::new(ctx.name()))))

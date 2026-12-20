@@ -432,8 +432,14 @@ fn a_listener_capacity_wins_over_its_channel() {
     });
     fg.connect_message(src, 0, bounded, 0).unwrap();
     fg.connect_message(src, 0, follows, 0).unwrap();
-    fg.override_channel("messages", Override::new().loss(DropOldest { capacity: 2 }))
-        .unwrap();
+    // On the data plane, all four arrive before either listener reads.
+    fg.override_channel(
+        "messages",
+        Override::new()
+            .loss(DropOldest { capacity: 2 })
+            .plane(aether::plane::DATA),
+    )
+    .unwrap();
     fg.run();
     assert_eq!(fg.get::<Hear>(bounded).unwrap().got, vec![4]);
     assert_eq!(fg.get::<Hear>(follows).unwrap().got, vec![3, 4]);

@@ -6,13 +6,13 @@ use crate::port::{InputPort, OutputPort};
 /// Collects every item it receives into an in-memory `Vec`.
 ///
 /// Mirrors GNU Radio's `blocks.vector_sink_f`.
-pub struct VectorSink<T: 'static> {
+pub struct VectorSink<T: Send + 'static> {
     name: String,
     input: InputPort,
     data: Vec<T>,
 }
 
-impl<T: 'static> VectorSink<T> {
+impl<T: Send + 'static> VectorSink<T> {
     /// Creates an empty sink.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -28,7 +28,7 @@ impl<T: 'static> VectorSink<T> {
     }
 }
 
-impl<T: 'static> Block for VectorSink<T> {
+impl<T: Send + 'static> Block for VectorSink<T> {
     fn name(&self) -> &str {
         &self.name
     }

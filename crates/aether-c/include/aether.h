@@ -19,6 +19,11 @@
  *   Different flowgraphs may be used on different threads. The exception is
  *   an AetherHandle, which any thread may use at any time, including while
  *   aether_flowgraph_run is going.
+ * - While a flowgraph runs, a block's callbacks may be called from a thread
+ *   other than the one that called aether_flowgraph_run: work on the
+ *   calling thread, handle_messages on the control plane's own thread.
+ *   A block is never called from two threads at once, but user_data must
+ *   not rely on staying on one thread.
  * - Port indices start at 0.
  *
  * See docs/c/guide.md in the repository for a walkthrough.
@@ -119,9 +124,9 @@ typedef struct AetherBlockDef {
      *  work: pop what is waiting, push results, and return. Never block. */
     AetherWorkStatus (*work)(void *user_data, AetherPorts *ports);
 
-    /** Optional. Called once per scheduler round to read message inputs.
-     *  Return 0, or -1 to fail the block (see AETHER_WORK_ERROR). If NULL,
-     *  incoming messages are discarded. */
+    /** Optional. Called when messages arrive, on the control plane's
+     *  thread, to read message inputs. Return 0, or -1 to fail the block
+     *  (see AETHER_WORK_ERROR). If NULL, incoming messages are discarded. */
     int (*handle_messages)(void *user_data, AetherPorts *ports);
 
     /** Optional. Fill in report (aether_report_set_summary,

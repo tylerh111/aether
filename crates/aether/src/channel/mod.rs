@@ -52,11 +52,12 @@ pub const MESSAGES: &str = "messages";
 /// An error no listener hears is written to standard error.
 pub const ERRORS: &str = "errors";
 
-/// The plane that runs [`DATA`].
-pub const DATA_PLANE: &str = "data";
+/// The plane that runs [`DATA`]: [`crate::plane::DATA`].
+pub const DATA_PLANE: &str = crate::plane::DATA;
 
-/// The plane that runs [`MESSAGES`].
-pub const CONTROL_PLANE: &str = "control";
+/// The plane that runs [`MESSAGES`] and [`ERRORS`]:
+/// [`crate::plane::CONTROL`].
+pub const CONTROL_PLANE: &str = crate::plane::CONTROL;
 
 /// How a sender reaches a receiver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -204,6 +205,12 @@ impl Channel {
     }
 
     fn check(&self) -> Result<(), ChannelError> {
+        if !crate::plane::exists(&self.plane) {
+            return Err(ChannelError::Invalid(format!(
+                "channel '{}' is on plane '{}', which isn't defined",
+                self.name, self.plane
+            )));
+        }
         if self.flow == Flow::Indirect && self.lifecycle.name() != NeverCloses.name() {
             return Err(ChannelError::Invalid(format!(
                 "channel '{}' is indirect, and listeners never close: its lifecycle must be 'none', not '{}'",

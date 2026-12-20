@@ -3,7 +3,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int};
-use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use aether::flowgraph::{BlockId, ConnectionKind};
 use aether::spec::{self, LoadOptions, Params, SpecFormat};
@@ -124,7 +125,7 @@ impl AetherFlowgraph {
         let failures: Vec<String> = self
             .errors
             .iter()
-            .filter_map(|slot| slot.borrow_mut().take())
+            .filter_map(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).take())
             .collect();
         if failures.is_empty() {
             Ok(0)
@@ -272,7 +273,7 @@ pub unsafe extern "C" fn aether_flowgraph_add_block(
     guard(-1, || {
         let fg = unsafe { obj_mut(fg, "fg") }?;
         let def = unsafe { obj(def, "def") }?;
-        let slot: ErrorSlot = Rc::new(RefCell::new(None));
+        let slot: ErrorSlot = Arc::new(Mutex::new(None));
         let block = unsafe { CBlock::new(def, slot.clone()) }?;
         let name = block.name().to_string();
         if let Err(e) = fg.check_new_name(&name) {
@@ -377,14 +378,14 @@ pub unsafe extern "C" fn aether_flowgraph_replace_block(
         let fg = unsafe { obj_mut(fg, "fg") }?;
         let id = fg.id(unsafe { str_arg(name, "name") }?)?;
         let def = unsafe { obj(def, "def") }?;
-        let slot: ErrorSlot = Rc::new(RefCell::new(None));
+        let slot: ErrorSlot = Arc::new(Mutex::new(None));
         let block = unsafe { CBlock::new(def, slot.clone()) }?;
         // A refused replacement is dropped without calling destroy, as
         // for aether_flowgraph_add_block; the old block is destroyed.
         let armed = block.armed();
-        armed.set(false);
+        armed.store(false, Ordering::Release);
         fg.inner.replace(id, block)?;
-        armed.set(true);
+        armed.store(true, Ordering::Release);
         fg.errors.push(slot);
         Ok(0)
     })

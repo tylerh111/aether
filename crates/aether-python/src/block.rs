@@ -1,8 +1,7 @@
 //! [`PyBlock`]: runs a Python object as an Aether block.
 
 use std::any::Any;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use aether::control::ParamError;
 use aether::indirect::{Emitter, Listener};
@@ -18,7 +17,7 @@ use crate::types::{PortType, PyItem};
 
 /// The first exception a Python block raised, kept until
 /// `Flowgraph.run` re-raises it.
-pub type ErrorSlot = Rc<RefCell<Option<PyErr>>>;
+pub type ErrorSlot = Arc<Mutex<Option<PyErr>>>;
 
 pub struct PyBlock {
     name: String,
@@ -119,7 +118,10 @@ impl PyBlock {
     fn fail(&mut self, py: Python<'_>, err: PyErr, method: &str) {
         let note = format!("raised in {method}() of block '{}'", self.name);
         let _ = err.value(py).call_method1("add_note", (note,));
-        self.error.borrow_mut().get_or_insert(err);
+        self.error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(err);
         self.failed = true;
         self.outputs.iter().for_each(OutputPort::close);
     }
@@ -232,7 +234,10 @@ impl Block for PyBlock {
             match result {
                 Ok(report) => report.map(Into::into),
                 Err(err) => {
-                    self.error.borrow_mut().get_or_insert(err);
+                    self.error
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_or_insert(err);
                     None
                 }
             }

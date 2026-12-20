@@ -136,7 +136,7 @@ impl ChannelCx<'_> {
 /// [`Block::handle_messages`]. A block with ports on other channels lists
 /// its own functions; `#[aether_derive::block]` writes both methods from
 /// `#[on(...)]` attributes.
-pub trait Block: Any {
+pub trait Block: Any + Send {
     /// A short, human-readable name for this block instance, used in
     /// diagnostics.
     fn name(&self) -> &str;

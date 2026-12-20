@@ -125,7 +125,7 @@ assert fg.report("clip").summary == "2 clipped"
 | `message_inputs`, `message_outputs` | no | Lists of item type names for the message ports. |
 | `message_buffer` | no | The most messages each message input holds before dropping the oldest. |
 | `work(ports)` | yes | Returns a `WorkStatus`. |
-| `handle_messages(ports)` | no | Called in a round in which messages arrived, to read message inputs. Without it, incoming messages are discarded. |
+| `handle_messages(ports)` | no | Called when messages arrive, to read message inputs. It runs on the control plane's thread, which takes the GIL for each call. Without it, incoming messages are discarded. |
 | `report()` | no | Returns `None`, a `Report`, a summary string, or a `(summary, series)` tuple. |
 | `set_param(name, value)` | no | Changes a param while the block runs (see [Changing a running flowgraph](#changing-a-running-flowgraph)). Raise `KeyError` for a name it doesn't support, or any other exception to refuse the value. |
 

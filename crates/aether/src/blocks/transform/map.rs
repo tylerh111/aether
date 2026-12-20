@@ -9,7 +9,11 @@ use crate::port::{InputPort, OutputPort};
 /// This is the general escape hatch for one-off transforms — roughly
 /// what writing a small custom block in GNU Radio's Python/C++ API buys
 /// you, without a dedicated struct.
-pub struct Map<In: 'static, Out: Clone + 'static, F: FnMut(In) -> Out + 'static> {
+pub struct Map<
+    In: Send + 'static,
+    Out: Clone + Send + 'static,
+    F: FnMut(In) -> Out + Send + 'static,
+> {
     name: String,
     f: F,
     input: InputPort,
@@ -17,7 +21,9 @@ pub struct Map<In: 'static, Out: Clone + 'static, F: FnMut(In) -> Out + 'static>
     _marker: PhantomData<fn(In) -> Out>,
 }
 
-impl<In: 'static, Out: Clone + 'static, F: FnMut(In) -> Out + 'static> Map<In, Out, F> {
+impl<In: Send + 'static, Out: Clone + Send + 'static, F: FnMut(In) -> Out + Send + 'static>
+    Map<In, Out, F>
+{
     /// Creates a transform that applies `f` to every item it receives.
     pub fn new(name: impl Into<String>, f: F) -> Self {
         Self {
@@ -30,7 +36,9 @@ impl<In: 'static, Out: Clone + 'static, F: FnMut(In) -> Out + 'static> Map<In, O
     }
 }
 
-impl<In: 'static, Out: Clone + 'static, F: FnMut(In) -> Out + 'static> Block for Map<In, Out, F> {
+impl<In: Send + 'static, Out: Clone + Send + 'static, F: FnMut(In) -> Out + Send + 'static> Block
+    for Map<In, Out, F>
+{
     fn name(&self) -> &str {
         &self.name
     }

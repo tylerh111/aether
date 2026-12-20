@@ -15,7 +15,7 @@ rules. It's for both kinds of users:
 | **Flow** | How a sender reaches a receiver. **Direct**: an output wired to an input. **Indirect**: an emitter heard by listeners. |
 | **Channel** | A named set of rules on one flow, run by one plane. Every port is on exactly one channel. |
 | **Policy** | One rule of a channel: its *lifecycle* (when a receiving port closes), its *loss* (what happens when a queue is full), or its *execution* (when a block's function for it is called). |
-| **Plane** | The part of the scheduler that runs a channel. |
+| **Plane** | A scheduling domain that runs the functions of the channels on it: `data` on the thread that calls `run`, `control` on a thread of its own. |
 | **Port** | An endpoint on a block: an input or output (direct), or a listener or emitter (indirect). |
 | **Stream** | One link between a sending port and a receiving port. An output wired to three inputs has three streams. |
 
@@ -98,6 +98,47 @@ assert_eq!(input.channel(), "preview");
 A flowgraph refuses a block whose port is on a channel that isn't
 defined, or on a channel of the other flow: an edit fails with
 `EditError::Channel`, and `Flowgraph::add` panics.
+
+## Planes
+
+Every channel is on a plane, and a block's function for a channel runs
+on that channel's plane.
+
+| Plane | Runs | Thread |
+|-------|------|--------|
+| `data` | `data` by default | the one that calls `run`, in rounds |
+| `control` | `messages` and `errors` by default | its own, asleep until something is sent |
+
+Streams never cross planes: both ends of a stream are on one channel.
+Blocks cross them. `Threshold`'s `work` runs on the data plane and sends
+on `messages`, which wakes the control plane to deliver it.
+
+- A block whose functions are all on one plane is only called by that
+  plane. A block with functions on several (`MessageLog`: `work` and
+  `handle_messages`) is locked for each call, so its functions never
+  run at once.
+- Changes to the graph and to params are applied while every plane is
+  paused, between rounds.
+- A run ends once the data plane has nothing to do, the other planes
+  are asleep with nothing waiting, and no changes are queued.
+- Blocks must be `Send`, and items and messages too.
+
+When a message is handled, relative to the data, is up to the threads.
+To get one deterministic sequence of rounds, put messages on the data
+plane:
+
+```rust
+use aether::channel::Override;
+use aether::Flowgraph;
+
+let mut fg = Flowgraph::new();
+fg.override_channel("messages", Override::new().plane("data")).unwrap();
+assert_eq!(fg.channel("messages").unwrap().plane_name(), "data");
+```
+
+Extension authors add planes with `plane::define("audio")`, and put a
+channel on one with `Channel::new(..).plane("audio")`. Every plane other
+than `data` runs on a thread of its own, like `control`.
 
 ## Routing indirect flow (spec authors)
 

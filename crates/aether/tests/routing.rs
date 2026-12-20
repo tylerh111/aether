@@ -536,6 +536,13 @@ fn specs_route_with_listen_entries() {
     .unwrap();
     let fg = &mut loaded.flowgraph;
     assert_eq!(fg.streams().len(), 3, "{:?}", fg.streams());
+    // `some` holds one message at a time: deliver in rounds, so it reads
+    // each before the next arrives.
+    fg.override_channel(
+        aether::channel::MESSAGES,
+        aether::channel::Override::new().plane(aether::plane::DATA),
+    )
+    .unwrap();
     fg.run();
     let count = |name: &str| {
         let id = fg.find(name).unwrap();

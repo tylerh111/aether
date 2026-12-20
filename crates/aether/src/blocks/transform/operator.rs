@@ -18,7 +18,7 @@ use crate::port::{InputPort, OutputPort};
 /// the two-input counterpart to [`Map`](super::Map). [`Add`], [`Subtract`],
 /// [`Multiply`], [`Divide`], [`Max`], and [`Min`] are thin wrappers
 /// around it, the way [`Scale`](super::Scale) wraps [`Map`](super::Map).
-pub struct BinaryOp<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> {
+pub struct BinaryOp<T: Clone + Send + 'static, F: FnMut(T, T) -> T + Send + 'static> {
     name: String,
     f: F,
     a: InputPort,
@@ -27,7 +27,7 @@ pub struct BinaryOp<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> {
     _marker: PhantomData<fn(T, T) -> T>,
 }
 
-impl<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> BinaryOp<T, F> {
+impl<T: Clone + Send + 'static, F: FnMut(T, T) -> T + Send + 'static> BinaryOp<T, F> {
     /// Creates a transform that combines its two inputs pairwise with
     /// `f`.
     pub fn new(name: impl Into<String>, f: F) -> Self {
@@ -42,7 +42,7 @@ impl<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> BinaryOp<T, F> {
     }
 }
 
-impl<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> Block for BinaryOp<T, F> {
+impl<T: Clone + Send + 'static, F: FnMut(T, T) -> T + Send + 'static> Block for BinaryOp<T, F> {
     fn name(&self) -> &str {
         &self.name
     }
@@ -100,7 +100,7 @@ impl<T: Clone + 'static, F: FnMut(T, T) -> T + 'static> Block for BinaryOp<T, F>
 /// Element-wise sums two input streams. Mirrors GNU Radio's
 /// `blocks.add_ff`.
 pub struct Add {
-    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl Add {
@@ -149,7 +149,7 @@ impl Block for Add {
 /// Element-wise subtracts the second input stream from the first.
 /// Mirrors GNU Radio's `blocks.sub_ff`.
 pub struct Subtract {
-    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl Subtract {
@@ -199,7 +199,7 @@ impl Block for Subtract {
 /// Element-wise multiplies two input streams. Mirrors GNU Radio's
 /// `blocks.multiply_ff`.
 pub struct Multiply {
-    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl Multiply {
@@ -248,7 +248,7 @@ impl Block for Multiply {
 /// Element-wise divides the first input stream by the second. Mirrors
 /// GNU Radio's `blocks.divide_ff`.
 pub struct Divide {
-    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl Divide {
@@ -298,7 +298,7 @@ impl Block for Divide {
 /// Element-wise takes the larger of the two input streams. Mirrors GNU
 /// Radio's `blocks.max_ff`.
 pub struct Max {
-    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl Max {
@@ -348,7 +348,7 @@ impl Block for Max {
 /// Element-wise takes the smaller of the two input streams. Mirrors GNU
 /// Radio's `blocks.min_ff`.
 pub struct Min {
-    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32>>,
+    inner: BinaryOp<f32, Box<dyn FnMut(f32, f32) -> f32 + Send>>,
 }
 
 impl Min {

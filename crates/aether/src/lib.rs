@@ -1,4 +1,4 @@
-//! Aether is a small, single-threaded dataflow library structured after
+//! Aether is a small dataflow library structured after
 //! GNU Radio's block/flowgraph model: independent [`Block`]s connected
 //! through typed [`port::InputPort`]/[`port::OutputPort`] pairs and
 //! driven by a [`Flowgraph`] scheduler.
@@ -67,6 +67,7 @@ pub mod filter;
 pub mod flowgraph;
 pub mod indirect;
 pub mod io;
+pub mod plane;
 pub mod port;
 pub mod spec;
 pub mod variable;

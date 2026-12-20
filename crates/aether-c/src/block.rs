@@ -3,7 +3,8 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::ffi::{CString, c_char, c_int, c_void};
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use aether::control::ParamError;
 use aether::dynamic::{self, ItemType};
@@ -61,7 +62,12 @@ pub struct AetherPorts {
 }
 
 /// The first failure of a C block, kept for `aether_flowgraph_run`.
-pub type ErrorSlot = Rc<RefCell<Option<String>>>;
+pub type ErrorSlot = Arc<Mutex<Option<String>>>;
+
+// SAFETY: `user_data` and the callbacks belong to the C side, which agrees
+// (see aether.h) that a block may be called from any thread, one call at
+// a time: the flowgraph never calls one block from two threads at once.
+unsafe impl Send for CBlock {}
 
 pub struct CBlock {
     name: String,
@@ -76,7 +82,7 @@ pub struct CBlock {
     failed: bool,
     /// Whether dropping the block calls `destroy`: not until it's in a
     /// flowgraph (see [`CBlock::armed`]).
-    armed: Rc<std::cell::Cell<bool>>,
+    armed: Arc<AtomicBool>,
 }
 
 unsafe fn types(ptr: *const CType, len: usize, what: &str) -> Result<Vec<ItemType>> {
@@ -140,14 +146,14 @@ impl CBlock {
             set_param: def.set_param,
             error,
             failed: false,
-            armed: Rc::new(std::cell::Cell::new(true)),
+            armed: Arc::new(AtomicBool::new(true)),
         })
     }
 
     /// A switch for whether dropping the block calls `destroy`, for a
     /// block that may be refused after it's handed over: turn it off
     /// first, and on once the block is in.
-    pub fn armed(&self) -> Rc<std::cell::Cell<bool>> {
+    pub fn armed(&self) -> Arc<AtomicBool> {
         self.armed.clone()
     }
 
@@ -163,10 +169,13 @@ impl CBlock {
 
     fn fail(&mut self, callback: &str, default: String) {
         let detail = self.ports.error.borrow_mut().take().unwrap_or(default);
-        self.error.borrow_mut().get_or_insert(format!(
-            "block '{}' failed in {callback}: {detail}",
-            self.name
-        ));
+        self.error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(format!(
+                "block '{}' failed in {callback}: {detail}",
+                self.name
+            ));
         self.failed = true;
         self.ports.outputs.iter().for_each(|(o, _)| o.close());
     }
@@ -181,7 +190,7 @@ impl CBlock {
 impl Drop for CBlock {
     fn drop(&mut self) {
         if let Some(destroy) = self.destroy
-            && self.armed.get()
+            && self.armed.load(Ordering::Acquire)
         {
             unsafe { destroy(self.user_data) };
         }

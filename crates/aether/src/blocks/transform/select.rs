@@ -23,7 +23,7 @@ fn port_index(value: &Value, count: usize) -> Result<usize, ParamError> {
 /// `active` is a live param, so the choice can change while the
 /// flowgraph runs (see [`crate::control`]). The block finishes once every
 /// connected input has closed; inputs that aren't connected are ignored.
-pub struct Select<T: Clone + 'static> {
+pub struct Select<T: Clone + Send + 'static> {
     name: String,
     active: usize,
     inputs: Vec<InputPort>,
@@ -31,7 +31,7 @@ pub struct Select<T: Clone + 'static> {
     _marker: std::marker::PhantomData<fn() -> T>,
 }
 
-impl<T: Clone + 'static> Select<T> {
+impl<T: Clone + Send + 'static> Select<T> {
     /// A select over `inputs` inputs (at least one) that starts on input
     /// `active`.
     pub fn new(name: impl Into<String>, inputs: usize, active: usize) -> Self {
@@ -52,7 +52,7 @@ impl<T: Clone + 'static> Select<T> {
     }
 }
 
-impl<T: Clone + 'static> Block for Select<T> {
+impl<T: Clone + Send + 'static> Block for Select<T> {
     fn name(&self) -> &str {
         &self.name
     }
@@ -122,7 +122,7 @@ impl<T: Clone + 'static> Block for Select<T> {
 /// `active` is a live param, so the choice can change while the
 /// flowgraph runs (see [`crate::control`]). When the input closes, every
 /// output closes.
-pub struct Route<T: Clone + 'static> {
+pub struct Route<T: Clone + Send + 'static> {
     name: String,
     active: usize,
     input: InputPort,
@@ -130,7 +130,7 @@ pub struct Route<T: Clone + 'static> {
     _marker: std::marker::PhantomData<fn() -> T>,
 }
 
-impl<T: Clone + 'static> Route<T> {
+impl<T: Clone + Send + 'static> Route<T> {
     /// A route to `outputs` outputs (at least one) that starts on output
     /// `active`.
     pub fn new(name: impl Into<String>, outputs: usize, active: usize) -> Self {
@@ -151,7 +151,7 @@ impl<T: Clone + 'static> Route<T> {
     }
 }
 
-impl<T: Clone + 'static> Block for Route<T> {
+impl<T: Clone + Send + 'static> Block for Route<T> {
     fn name(&self) -> &str {
         &self.name
     }

@@ -15,14 +15,14 @@ const POLL_TIMEOUT: Duration = Duration::from_millis(20);
 /// Runs a blocking generator on a dedicated background thread and
 /// relays whatever it produces into the flowgraph — the way to write a
 /// source that waits for data (a socket, a queue, anything blocking)
-/// without stalling [`crate::Flowgraph`]'s single-threaded scheduler.
+/// without stalling [`crate::Flowgraph`]'s data plane.
 ///
 /// The generator runs entirely on its own thread; the *only* thing that
 /// crosses the thread boundary is each produced item, over a plain
-/// [`std::sync::mpsc`] channel. [`Block::work`] (always called on the
-/// main thread, like every other block) drains whatever has arrived —
+/// [`std::sync::mpsc`] channel. [`Block::work`] (called on the data
+/// plane, like every other block's) drains whatever has arrived —
 /// waiting up to 20 ms for the first item if none is ready yet — and
-/// pushes it into the ordinary (single-threaded) [`OutputPort`] — nothing about the rest of the port/scheduler
+/// pushes it into the ordinary [`OutputPort`] — nothing about the rest of the port/scheduler
 /// architecture needs to know a thread is involved. The generator
 /// returning `None`, or being dropped/panicking, closes the output.
 ///

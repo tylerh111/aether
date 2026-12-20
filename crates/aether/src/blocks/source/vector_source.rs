@@ -7,13 +7,13 @@ use crate::port::{InputPort, OutputPort};
 /// [`Block::work`] call, closing its output once exhausted.
 ///
 /// Mirrors GNU Radio's `blocks.vector_source`.
-pub struct VectorSource<T: Clone + 'static> {
+pub struct VectorSource<T: Clone + Send + 'static> {
     name: String,
     items: std::vec::IntoIter<T>,
     output: OutputPort,
 }
 
-impl<T: Clone + 'static> VectorSource<T> {
+impl<T: Clone + Send + 'static> VectorSource<T> {
     /// Creates a source that will emit `items` in order, one per call to
     /// [`Block::work`].
     pub fn new(name: impl Into<String>, items: Vec<T>) -> Self {
@@ -25,7 +25,7 @@ impl<T: Clone + 'static> VectorSource<T> {
     }
 }
 
-impl<T: Clone + 'static> Block for VectorSource<T> {
+impl<T: Clone + Send + 'static> Block for VectorSource<T> {
     fn name(&self) -> &str {
         &self.name
     }

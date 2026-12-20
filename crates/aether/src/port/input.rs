@@ -1,6 +1,5 @@
 use std::any::TypeId;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::queue::{AnyQueue, Queue};
 use crate::channel::{self, Channel};
@@ -13,19 +12,25 @@ use crate::channel::{self, Channel};
 /// subscriber of zero or more [`super::OutputPort`]s.
 #[derive(Clone)]
 pub struct InputPort {
-    pub(super) queue: Rc<RefCell<dyn AnyQueue>>,
+    pub(super) queue: Arc<Mutex<dyn AnyQueue>>,
     type_id: TypeId,
     type_name: &'static str,
     channel: &'static str,
     name: Option<&'static str>,
 }
 
+/// Locks a port's queue. A block that panicked while holding it leaves
+/// it as it was.
+pub(super) fn lock(queue: &Mutex<dyn AnyQueue>) -> MutexGuard<'_, dyn AnyQueue> {
+    queue.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl InputPort {
     /// Creates a new, empty, disconnected input port carrying items of
     /// type `T`.
-    pub fn new<T: 'static>() -> Self {
+    pub fn new<T: Send + 'static>() -> Self {
         InputPort {
-            queue: Rc::new(RefCell::new(Queue::<T>::new())),
+            queue: Arc::new(Mutex::new(Queue::<T>::new())),
             type_id: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
             channel: channel::DATA,
@@ -59,12 +64,12 @@ impl InputPort {
 
     /// How many items have arrived and upstream changes happened, ever.
     pub(crate) fn arrivals(&self) -> u64 {
-        self.queue.borrow().arrivals()
+        lock(&self.queue).arrivals()
     }
 
     /// Takes `channel`'s policies.
     pub(crate) fn apply(&self, channel: &Channel) {
-        self.queue.borrow_mut().set_policies(
+        lock(&self.queue).set_policies(
             channel.lifecycle_policy().clone(),
             channel.loss_policy().clone(),
         );
@@ -83,7 +88,7 @@ impl InputPort {
 
     /// Number of items currently buffered on this port.
     pub fn len(&self) -> usize {
-        self.queue.borrow().len()
+        lock(&self.queue).len()
     }
 
     /// Whether this port currently has no buffered items.
@@ -96,18 +101,18 @@ impl InputPort {
     /// nothing is never closed: it waits for an upstream, which is what
     /// lets a flowgraph replace a block's upstream while it runs.
     pub fn is_closed(&self) -> bool {
-        self.queue.borrow().is_closed()
+        lock(&self.queue).is_closed()
     }
 
     /// Whether any output has been connected to this input. An input
     /// that isn't connected never receives anything and never closes.
     pub fn is_connected(&self) -> bool {
-        self.queue.borrow().upstreams() > 0
+        lock(&self.queue).upstreams() > 0
     }
 
     /// Whether `self` and `other` are the same port.
     pub(crate) fn same(&self, other: &InputPort) -> bool {
-        std::ptr::addr_eq(Rc::as_ptr(&self.queue), Rc::as_ptr(&other.queue))
+        std::ptr::addr_eq(Arc::as_ptr(&self.queue), Arc::as_ptr(&other.queue))
     }
 
     /// Moves every buffered item to `other`, which must carry the same
@@ -116,14 +121,14 @@ impl InputPort {
         if self.same(other) {
             return 0;
         }
-        let mut theirs = other.queue.borrow_mut();
-        self.queue.borrow_mut().move_into(&mut *theirs)
+        let mut theirs = lock(&other.queue);
+        lock(&self.queue).move_into(&mut *theirs)
     }
 
     /// Pops the oldest buffered item, if any. `T` must match the type
     /// the port was created with, or this panics.
-    pub fn pop<T: 'static>(&self) -> Option<T> {
-        let mut guard = self.queue.borrow_mut();
+    pub fn pop<T: Send + 'static>(&self) -> Option<T> {
+        let mut guard = lock(&self.queue);
         let queue = guard
             .as_any_mut()
             .downcast_mut::<Queue<T>>()

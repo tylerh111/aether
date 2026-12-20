@@ -12,7 +12,7 @@ use crate::types::{self, PortType};
 ///
 /// Every method takes a port index that defaults to 0, so a block with
 /// one input and one output rarely needs to pass one.
-#[pyclass(unsendable, module = "aether")]
+#[pyclass(module = "aether")]
 pub struct Ports {
     pub inputs: Vec<(InputPort, PortType)>,
     pub outputs: Vec<(OutputPort, PortType)>,

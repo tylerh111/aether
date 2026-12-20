@@ -1,4 +1,4 @@
-//! The type-erased queue shared, via `Rc<RefCell<_>>`, between an
+//! The type-erased queue shared, via `Arc<Mutex<_>>`, between an
 //! [`super::InputPort`] and every [`super::OutputPort`] connected to it.
 
 use std::any::Any;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::channel::{Admit, AllClosed, Lifecycle, Loss};
 
-pub(super) trait AnyQueue: Any {
+pub(super) trait AnyQueue: Any + Send {
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn len(&self) -> usize;
     fn is_closed(&self) -> bool;
@@ -67,7 +67,7 @@ impl<T> Queue<T> {
     }
 }
 
-impl<T: 'static> AnyQueue for Queue<T> {
+impl<T: Send + 'static> AnyQueue for Queue<T> {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }

@@ -1432,6 +1432,8 @@ pub(crate) struct Shared {
     /// Wakes a run waiting for something to do (see
     /// [`Flowgraph::run_until_stopped`](crate::Flowgraph::run_until_stopped)).
     wake: Condvar,
+    /// Wakes the planes of a run (see [`crate::plane`]).
+    pub(crate) signal: Arc<crate::plane::Signal>,
 }
 
 impl Shared {
@@ -1494,6 +1496,22 @@ impl Shared {
     /// Wakes a waiting run.
     pub(crate) fn wake(&self) {
         self.wake.notify_all();
+        self.signal.notify();
+    }
+
+    /// Whether a stop was asked for, without clearing it.
+    pub(crate) fn stop_requested(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Whether the planes must pause so the flowgraph can settle: a stop
+    /// was asked for, or changes, hooks or errors are waiting.
+    pub(crate) fn needs_settle(&self) -> bool {
+        if self.stop_requested() {
+            return true;
+        }
+        let state = self.state();
+        !state.pending.is_empty() || state.has_changes() || !state.unpublished.is_empty()
     }
 }
 

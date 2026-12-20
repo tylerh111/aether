@@ -10,7 +10,7 @@ use aether::spec::{self, LoadError};
 use aether::variable::Value;
 use aether::{Block, Flowgraph, InputPort, OutputPort, WorkStatus};
 
-type Hook = Box<dyn FnMut(f32, &Handle)>;
+type Hook = Box<dyn FnMut(f32, &Handle) + Send>;
 
 /// Emits 1.0, 2.0, ... one item per round, and calls `hook` with the
 /// flowgraph handle after each item.
@@ -24,7 +24,11 @@ struct Counter {
 }
 
 impl Counter {
-    fn new(fg: &Flowgraph, limit: Option<f32>, hook: impl FnMut(f32, &Handle) + 'static) -> Self {
+    fn new(
+        fg: &Flowgraph,
+        limit: Option<f32>,
+        hook: impl FnMut(f32, &Handle) + Send + 'static,
+    ) -> Self {
         Self {
             name: "count".into(),
             next: 1.0,
@@ -362,6 +366,20 @@ fn alert_spec(extra_vars: &str, extra_blocks: &str, gain: &str) -> String {
     ))
 }
 
+/// The flowgraph with `messages` on the data plane, so messages are
+/// delivered in the same rounds as data and a change lands on an exact
+/// sample (see `aether::plane`).
+fn in_rounds(mut loaded: spec::LoadedFlowgraph) -> spec::LoadedFlowgraph {
+    loaded
+        .flowgraph
+        .override_channel(
+            aether::channel::MESSAGES,
+            aether::channel::Override::new().plane(aether::plane::DATA),
+        )
+        .unwrap();
+    loaded
+}
+
 /// The tone crosses 0.9 at sample 4; from the next round on the gain is 0.
 fn assert_muted_after_the_alert(loaded: &spec::LoadedFlowgraph) {
     let out = loaded.get::<VectorSink<f32>>("dst").unwrap().data();
@@ -377,7 +395,7 @@ fn param_setter_turns_messages_into_param_changes() {
         r#"{ "id": "set", "type": "param_setter", "params": { "block": "gain", "param": "gain", "value": "0" } }"#,
         "1.0",
     );
-    let mut loaded = spec::from_json(&text).unwrap();
+    let mut loaded = in_rounds(spec::from_json(&text).unwrap());
     loaded.run();
     assert_muted_after_the_alert(&loaded);
     assert!(loaded.flowgraph.take_control_errors().is_empty());
@@ -395,7 +413,7 @@ fn variable_setter_turns_messages_into_variable_changes() {
         r#"{ "id": "set", "type": "variable_setter", "params": { "variable": "volume", "value": "0" } }"#,
         r#""$volume""#,
     );
-    let mut loaded = spec::from_json(&text).unwrap();
+    let mut loaded = in_rounds(spec::from_json(&text).unwrap());
     loaded.run();
     assert_muted_after_the_alert(&loaded);
     assert_eq!(loaded.variable("volume"), Some(Value::F32(0.0)));
@@ -441,7 +459,7 @@ fn setter_changes_a_param_named_block_colon_param() {
         r#"{ "id": "set", "type": "setter", "params": { "target": "gain:gain", "value": "0" } }"#,
         "1.0",
     );
-    let mut loaded = spec::from_json(&text).unwrap();
+    let mut loaded = in_rounds(spec::from_json(&text).unwrap());
     loaded.run();
     assert_muted_after_the_alert(&loaded);
     assert_eq!(loaded.value("gain:gain"), Ok(Some(Value::F32(0.0))));
@@ -454,7 +472,7 @@ fn setter_changes_a_live_variable_named_on_its_own() {
         r#"{ "id": "set", "type": "setter", "params": { "target": "volume", "value": "0" } }"#,
         r#""$volume""#,
     );
-    let mut loaded = spec::from_json(&text).unwrap();
+    let mut loaded = in_rounds(spec::from_json(&text).unwrap());
     loaded.run();
     assert_muted_after_the_alert(&loaded);
     assert_eq!(loaded.value("volume"), Ok(Some(Value::F32(0.0))));
@@ -655,7 +673,7 @@ fn a_variable_only_the_graph_may_set_refuses_code() {
         r#"{ "id": "set", "type": "setter", "params": { "target": "volume", "value": "0" } }"#,
         r#""$volume""#,
     );
-    let mut loaded = spec::from_json(&text).unwrap();
+    let mut loaded = in_rounds(spec::from_json(&text).unwrap());
     let err = loaded.set("volume", 2).unwrap_err();
     assert_eq!(
         err,
@@ -758,7 +776,7 @@ fn a_shared_variable_can_be_read_from_another_thread() {
         r#"{ "id": "set", "type": "setter", "params": { "target": "volume", "value": "0" } }"#,
         r#""$volume""#,
     );
-    let mut loaded = spec::from_json(&text).unwrap();
+    let mut loaded = in_rounds(spec::from_json(&text).unwrap());
     let volume = loaded.shared::<f32>("volume").unwrap();
     assert_eq!(volume.get(), 1.0);
     loaded.handle().set("volume", 0.5_f32).unwrap();

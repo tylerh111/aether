@@ -111,6 +111,7 @@ had a tagged release yet, so everything sits under Unreleased.
 - Unrouted policies (`channel::Unrouted`, `Unheard`): what happens to an item no listener hears. `drop` (`Discard`, the default) and `log` (`LogUnheard`, the `errors` channel's), registered with `register_unrouted`; `Channel::unrouted` and `Override::unrouted` set them.
 - `ErrorLog` (`error_log` in specs): keeps every error it hears and prints it to standard error unless `quiet`.
 - Catalog ports can name a channel (`PortDescriptor::on`, `BlockDescriptor::listener_on` / `emitter_on`), shown in the catalog JSON and the block reference.
+- Planes (`plane` module): every channel's functions run on its plane. The `data` plane runs on the thread that calls `run`; the `control` plane, which carries `messages` and `errors`, runs on a thread of its own and sleeps until something is sent. A block with functions on several planes is locked for each call. `plane::define` adds planes, each on its own thread; a channel's plane must be defined.
 ### Changed
 
 - New dependencies: `serde`, `serde_json`, `toml`, and `quick-xml`, used by the spec loader.
@@ -154,3 +155,6 @@ had a tagged release yet, so everything sits under Unreleased.
 - **Breaking:** `Flowgraph::connections()` returns a `Vec`: the wires, then the streams that indirect flow routed.
 - **Breaking:** messages must be `Send + Sync` to send, and `Clone + Send + Sync` to receive, so the indirect flow can later cross threads. Listener queues are shared behind a lock.
 - `connect_message` is now an exact subscription (`Filter::emitter`) and goes through the same routing as `listen`. Connecting ports on different channels is an error that names both.
+- **Breaking:** `Block` requires `Send`, and so do the items of direct ports (`InputPort::new`, `OutputPort::new`, `push`, `pop`, `WireFormat`) and the closures of `Map` and the operators. Direct ports share their queues behind locks instead of `Rc<RefCell<_>>`.
+- **Breaking:** messages are handled on the control plane's own thread, so when one arrives relative to the data is no longer fixed. Override `messages` onto the `data` plane for the old deterministic rounds. A panic on any plane ends the run with that panic.
+- C blocks' `handle_messages` runs on the control plane's thread; the header says a block's callbacks may come from any thread, one at a time. Python block `Ports` can cross threads.

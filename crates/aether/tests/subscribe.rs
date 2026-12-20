@@ -215,6 +215,15 @@ fn a_follower_hears_changes_made_by_the_graph() {
         spec::LIBRARY_VERSION
     );
     let mut radio = spec::from_json(&text).unwrap();
+    // Deliver messages in the same rounds as data, so the first alert
+    // mutes the tone before the next peak (see `aether::plane`).
+    radio
+        .flowgraph
+        .override_channel(
+            aether::channel::MESSAGES,
+            aether::channel::Override::new().plane(aether::plane::DATA),
+        )
+        .unwrap();
     let (log, hook) = recorder();
     radio.handle().subscribe("amp:gain", hook).unwrap();
     radio.run();

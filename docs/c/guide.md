@@ -172,7 +172,8 @@ So does using a port index that doesn't exist.
 ### Messages
 
 Declare `message_inputs` and `message_outputs` in the definition.
-Read inboxes in `handle_messages`, which is called in each scheduler round in which messages arrived.
+Read inboxes in `handle_messages`, which is called when messages arrive.
+It runs on the control plane's own thread, not the one that called `aether_flowgraph_run`, so `user_data` it shares with `work` sees both threads (never at the same time).
 Without a `handle_messages` callback, incoming messages are discarded.
 Set `message_buffer` to cap each inbox; once it's full, the oldest message is dropped.
 

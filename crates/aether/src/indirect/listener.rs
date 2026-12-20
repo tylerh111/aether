@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::channel::{self, Admit, Channel, DropOldest, Loss, Lossless};
+use crate::plane::Signal;
 
 use super::envelope::{Envelope, Source};
 
@@ -17,6 +18,8 @@ pub(super) struct Inbox {
     /// Counts every message added, so a scheduler can tell whether any
     /// arrived since it last looked.
     arrivals: u64,
+    /// Wakes the flowgraph's planes when a message arrives.
+    signal: Option<Arc<Signal>>,
 }
 
 impl Inbox {
@@ -31,6 +34,9 @@ impl Inbox {
         }
         self.arrivals = self.arrivals.wrapping_add(1);
         self.items.push_back(envelope);
+        if let Some(signal) = &self.signal {
+            signal.sent();
+        }
     }
 }
 
@@ -94,6 +100,7 @@ impl Listener {
                 own: capacity.map(|capacity| Arc::new(DropOldest { capacity }) as Arc<dyn Loss>),
                 channel: Arc::new(Lossless),
                 arrivals: 0,
+                signal: None,
             })),
             accepts,
             channel: channel::MESSAGES,
@@ -156,6 +163,11 @@ impl Listener {
     /// its own.
     pub(crate) fn apply(&self, channel: &Channel) {
         lock(&self.inbox).channel = channel.loss_policy().clone();
+    }
+
+    /// Wakes `signal` whenever a message arrives.
+    pub(crate) fn wake(&self, signal: &Arc<Signal>) {
+        lock(&self.inbox).signal = Some(signal.clone());
     }
 
     /// Gives the listener a loss policy of its own, which wins over its
