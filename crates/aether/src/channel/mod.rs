@@ -2,15 +2,16 @@
 //!
 //! Every port belongs to one channel. A channel names its [`Flow`] (how a
 //! sender reaches a receiver), the plane that runs it, and its
-//! [policies](policy): its [`Lifecycle`] (when a receiving port closes)
-//! and its [`Loss`] (what happens when a queue is full).
+//! [policies](policy): its [`Lifecycle`] (when a receiving port closes),
+//! its [`Loss`] (what happens when a queue is full), and its
+//! [`Execution`] (when a block's function for the channel is called).
 //!
 //! The core defines two channels:
 //!
-//! | Channel | Flow | Plane | Lifecycle | Loss |
-//! |---|---|---|---|---|
-//! | [`DATA`] | direct | `data` | [`AllClosed`] | [`Lossless`] |
-//! | [`MESSAGES`] | indirect | `control` | [`NeverCloses`] | [`Lossless`] |
+//! | Channel | Flow | Plane | Lifecycle | Loss | Execution |
+//! |---|---|---|---|---|---|
+//! | [`DATA`] | direct | `data` | [`AllClosed`] | [`Lossless`] | [`EveryRound`] |
+//! | [`MESSAGES`] | indirect | `control` | [`NeverCloses`] | [`Lossless`] | [`OnArrival`] |
 //!
 //! Extension authors define more with [`define`], and give their ports a
 //! channel with `on`, e.g. [`InputPort::on`](crate::InputPort::on). Spec
@@ -28,7 +29,8 @@ use std::fmt;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 pub use policy::{
-    Admit, AllClosed, AnyClosed, DropNewest, DropOldest, Lifecycle, Loss, Lossless, NeverCloses,
+    Admit, AllClosed, AnyClosed, Call, DropNewest, DropOldest, EveryRound, Execution, Lifecycle,
+    Loss, Lossless, NeverCloses, OnArrival,
 };
 
 /// The direct-flow channel every input and output is on unless its block
@@ -72,25 +74,44 @@ pub struct Channel {
     plane: String,
     lifecycle: Arc<dyn Lifecycle>,
     loss: Arc<dyn Loss>,
+    execution: Arc<dyn Execution>,
 }
 
 impl Channel {
     /// A channel called `name` on `flow`, with that flow's defaults:
     /// a direct channel runs on the `data` plane and closes ports once
     /// all their streams have ended; an indirect one runs on the
-    /// `control` plane and never closes ports. Neither drops anything.
+    /// `control` plane, never closes ports, and calls a block's function
+    /// only when something arrived. Neither drops anything.
     pub fn new(name: &'static str, flow: Flow) -> Self {
-        let (plane, lifecycle): (&str, Arc<dyn Lifecycle>) = match flow {
-            Flow::Direct => (DATA_PLANE, Arc::new(AllClosed)),
-            Flow::Indirect => (CONTROL_PLANE, Arc::new(NeverCloses)),
-        };
+        let (plane, lifecycle, execution): (&str, Arc<dyn Lifecycle>, Arc<dyn Execution>) =
+            match flow {
+                Flow::Direct => (DATA_PLANE, Arc::new(AllClosed), Arc::new(EveryRound)),
+                Flow::Indirect => (
+                    CONTROL_PLANE,
+                    Arc::new(NeverCloses),
+                    Arc::new(OnArrival::default()),
+                ),
+            };
         Channel {
             name,
             flow,
             plane: plane.to_string(),
             lifecycle,
             loss: Arc::new(Lossless),
+            execution,
         }
+    }
+
+    /// Gives the channel an execution policy.
+    pub fn execution(mut self, execution: impl Execution + 'static) -> Self {
+        self.execution = Arc::new(execution);
+        self
+    }
+
+    /// The channel's execution policy.
+    pub fn execution_policy(&self) -> &Arc<dyn Execution> {
+        &self.execution
     }
 
     /// Runs the channel on `plane`.
@@ -148,6 +169,9 @@ impl Channel {
         if let Some(loss) = &o.loss {
             channel.loss = loss.clone();
         }
+        if let Some(execution) = &o.execution {
+            channel.execution = execution.clone();
+        }
         channel
     }
 
@@ -170,6 +194,7 @@ pub struct Override {
     pub plane: Option<String>,
     pub lifecycle: Option<Arc<dyn Lifecycle>>,
     pub loss: Option<Arc<dyn Loss>>,
+    pub execution: Option<Arc<dyn Execution>>,
 }
 
 impl Override {
@@ -196,6 +221,12 @@ impl Override {
         self
     }
 
+    /// Replaces the channel's execution policy.
+    pub fn execution(mut self, execution: impl Execution + 'static) -> Self {
+        self.execution = Some(Arc::new(execution));
+        self
+    }
+
     /// Adds the parts of `other` that are set, replacing these.
     pub fn merge(&mut self, other: Override) {
         if other.plane.is_some() {
@@ -207,9 +238,13 @@ impl Override {
         if other.loss.is_some() {
             self.loss = other.loss;
         }
+        if other.execution.is_some() {
+            self.execution = other.execution;
+        }
     }
 
-    /// Which aspects it changes: `"plane"`, `"lifecycle"`, `"loss"`.
+    /// Which aspects it changes: `"plane"`, `"lifecycle"`, `"loss"`,
+    /// `"execution"`.
     pub fn aspects(&self) -> Vec<&'static str> {
         let mut aspects = Vec::new();
         if self.plane.is_some() {
@@ -220,6 +255,9 @@ impl Override {
         }
         if self.loss.is_some() {
             aspects.push("loss");
+        }
+        if self.execution.is_some() {
+            aspects.push("execution");
         }
         aspects
     }

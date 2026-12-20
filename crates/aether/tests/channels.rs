@@ -11,7 +11,7 @@ use aether::channel::{
 use aether::flowgraph::EditError;
 use aether::indirect::{Emitter, Listener};
 use aether::spec::Params;
-use aether::{Block, Flowgraph, InputPort, OutputPort, WorkStatus};
+use aether::{Block, Flowgraph, Handler, InputPort, OutputPort, WorkStatus};
 
 /// Pushes every item in one call, then closes.
 struct Burst {
@@ -60,6 +60,9 @@ impl Block for Burst {
     }
     fn output(&self, _: usize) -> &OutputPort {
         &self.output
+    }
+    fn handlers(&self) -> Vec<Handler> {
+        vec![Handler::direct(self.output.channel())]
     }
     fn work(&mut self) -> WorkStatus {
         for item in self.items.drain(..) {
@@ -116,6 +119,9 @@ impl Block for Collect {
     }
     fn output(&self, idx: usize) -> &OutputPort {
         panic!("no output {idx}")
+    }
+    fn handlers(&self) -> Vec<Handler> {
+        vec![Handler::direct(self.input.channel())]
     }
     fn work(&mut self) -> WorkStatus {
         let mut any = false;

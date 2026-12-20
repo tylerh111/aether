@@ -20,6 +20,9 @@ pub(super) trait AnyQueue: Any {
     /// Moves every buffered item to the back of `other`, which must carry
     /// the same item type. Returns how many moved.
     fn move_into(&mut self, other: &mut dyn AnyQueue) -> usize;
+    /// Counts every item added and every change of an upstream, so a
+    /// scheduler can tell whether anything happened since it last looked.
+    fn arrivals(&self) -> u64;
     /// Takes the policies of the port's channel.
     fn set_policies(&mut self, lifecycle: Arc<dyn Lifecycle>, loss: Arc<dyn Loss>);
 }
@@ -33,6 +36,7 @@ pub(super) struct Queue<T> {
     lifecycle: Arc<dyn Lifecycle>,
     /// `None` when the channel never drops, so pushing needn't ask.
     loss: Option<Arc<dyn Loss>>,
+    arrivals: u64,
 }
 
 impl<T> Queue<T> {
@@ -43,6 +47,7 @@ impl<T> Queue<T> {
             closed: 0,
             lifecycle: Arc::new(AllClosed),
             loss: None,
+            arrivals: 0,
         }
     }
 
@@ -57,6 +62,7 @@ impl<T> Queue<T> {
                 Admit::DropNew => return,
             }
         }
+        self.arrivals = self.arrivals.wrapping_add(1);
         self.items.push_back(item);
     }
 }
@@ -75,6 +81,7 @@ impl<T: 'static> AnyQueue for Queue<T> {
     }
 
     fn upstream_closed(&mut self, closed: bool) {
+        self.arrivals = self.arrivals.wrapping_add(1);
         if closed {
             self.closed += 1;
         } else {
@@ -83,6 +90,7 @@ impl<T: 'static> AnyQueue for Queue<T> {
     }
 
     fn upstream_connected(&mut self, connected: bool, closed: bool) {
+        self.arrivals = self.arrivals.wrapping_add(1);
         match (connected, closed) {
             (true, false) => self.upstreams += 1,
             (true, true) => {
@@ -111,6 +119,10 @@ impl<T: 'static> AnyQueue for Queue<T> {
             other.push(item);
         }
         moved
+    }
+
+    fn arrivals(&self) -> u64 {
+        self.arrivals
     }
 
     fn set_policies(&mut self, lifecycle: Arc<dyn Lifecycle>, loss: Arc<dyn Loss>) {

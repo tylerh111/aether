@@ -20,6 +20,9 @@ pub(super) trait AnyQueue: Any {
     /// Moves every waiting message to `other`, which must carry the
     /// same message type.
     fn move_into(&mut self, other: &mut dyn AnyQueue);
+    /// Counts every message added, so a scheduler can tell whether any
+    /// arrived since it last looked.
+    fn arrivals(&self) -> u64;
     /// Takes the loss policy of the listener's channel, used unless the
     /// listener has a capacity of its own.
     fn set_channel_loss(&mut self, loss: Arc<dyn Loss>);
@@ -32,6 +35,7 @@ pub(super) struct Queue<T> {
     own: Option<Arc<dyn Loss>>,
     /// The loss policy of the listener's channel.
     channel: Arc<dyn Loss>,
+    arrivals: u64,
 }
 
 impl<T> Queue<T> {
@@ -42,6 +46,7 @@ impl<T> Queue<T> {
             items: VecDeque::new(),
             own: capacity.map(|capacity| Arc::new(DropOldest { capacity }) as Arc<dyn Loss>),
             channel: Arc::new(Lossless),
+            arrivals: 0,
         }
     }
 
@@ -54,6 +59,7 @@ impl<T> Queue<T> {
             }
             Admit::DropNew => return,
         }
+        self.arrivals = self.arrivals.wrapping_add(1);
         self.items.push_back(item);
     }
 }
@@ -75,6 +81,10 @@ impl<T: 'static> AnyQueue for Queue<T> {
         for item in self.items.drain(..) {
             other.push(item);
         }
+    }
+
+    fn arrivals(&self) -> u64 {
+        self.arrivals
     }
 
     fn set_channel_loss(&mut self, loss: Arc<dyn Loss>) {

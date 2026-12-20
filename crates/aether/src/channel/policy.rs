@@ -152,12 +152,84 @@ impl Loss for DropNewest {
     }
 }
 
+/// What a channel's [`Execution`] policy knows when deciding whether to
+/// call a block's function for the channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Call {
+    /// The function returned `Done`, and the channel's flow honors it
+    /// (only direct flow does).
+    pub done: bool,
+    /// Something arrived at, or a stream ended on, one of the block's
+    /// ports on the channel since the function was last called.
+    pub arrived: bool,
+    /// Items are waiting on one of those ports.
+    pub waiting: bool,
+}
+
+/// When a block's function for a channel is called, and how much it's
+/// asked to do per call.
+pub trait Execution: Send + Sync + fmt::Debug {
+    /// The name it's registered under, e.g. `"every_round"`.
+    fn name(&self) -> &str;
+
+    /// Whether to call the function this round.
+    fn should_call(&self, call: &Call) -> bool;
+
+    /// The most items the function should take per call, if limited.
+    /// Passed to the function in its
+    /// [`ChannelCx`](crate::block::ChannelCx); honoring it is up to the
+    /// function.
+    fn budget(&self) -> Option<usize> {
+        None
+    }
+}
+
+/// Calls the function every round until it returns `Done`. The default
+/// for direct channels: a source has nothing arriving, yet must run.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EveryRound;
+
+impl Execution for EveryRound {
+    fn name(&self) -> &str {
+        "every_round"
+    }
+
+    fn should_call(&self, call: &Call) -> bool {
+        !call.done
+    }
+}
+
+/// Calls the function when something new has arrived since its last
+/// call. The default for indirect channels. A function that leaves its
+/// messages waiting isn't called again for them, so it can't keep a run
+/// from ending.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OnArrival {
+    /// The most messages the function should take per call, if limited.
+    pub budget: Option<usize>,
+}
+
+impl Execution for OnArrival {
+    fn name(&self) -> &str {
+        "on_arrival"
+    }
+
+    fn should_call(&self, call: &Call) -> bool {
+        call.arrived
+    }
+
+    fn budget(&self) -> Option<usize> {
+        self.budget
+    }
+}
+
 /// Builds a policy from the args a spec gives it.
 pub type Factory<P> = fn(&Params) -> Result<Arc<P>, String>;
 
 struct Registry {
     loss: HashMap<String, Factory<dyn Loss>>,
     lifecycle: HashMap<String, Factory<dyn Lifecycle>>,
+    execution: HashMap<String, Factory<dyn Execution>>,
 }
 
 static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(|| {
@@ -177,7 +249,27 @@ static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(|| {
     lifecycle.insert("all_closed".into(), |_| Ok(Arc::new(AllClosed)));
     lifecycle.insert("any_closed".into(), |_| Ok(Arc::new(AnyClosed)));
     lifecycle.insert("none".into(), |_| Ok(Arc::new(NeverCloses)));
-    RwLock::new(Registry { loss, lifecycle })
+    let mut execution: HashMap<String, Factory<dyn Execution>> = HashMap::new();
+    execution.insert("every_round".into(), |_| Ok(Arc::new(EveryRound)));
+    execution.insert("on_arrival".into(), |args| {
+        let budget = match args.scalar("budget") {
+            None => None,
+            Some(text) => match text.trim().parse::<usize>() {
+                Ok(n) if n > 0 => Some(n),
+                _ => {
+                    return Err(format!(
+                        "'budget' must be a whole number above 0, not '{text}'"
+                    ));
+                }
+            },
+        };
+        Ok(Arc::new(OnArrival { budget }))
+    });
+    RwLock::new(Registry {
+        loss,
+        lifecycle,
+        execution,
+    })
 });
 
 /// The `capacity` arg of a bounded loss policy.
@@ -255,6 +347,40 @@ pub fn lifecycle_names() -> Vec<String> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .lifecycle
+        .keys()
+        .cloned()
+        .collect();
+    names.sort();
+    names
+}
+
+/// Registers an execution policy under `name`; see [`register_loss`].
+pub fn register_execution(name: &str, factory: Factory<dyn Execution>) {
+    REGISTRY
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .execution
+        .insert(name.to_string(), factory);
+}
+
+/// Builds the execution policy registered as `name` from `args`.
+pub fn execution(name: &str, args: &Params) -> Result<Arc<dyn Execution>, String> {
+    let factory = REGISTRY
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .execution
+        .get(name)
+        .copied()
+        .ok_or_else(|| format!("no execution policy named '{name}'"))?;
+    factory(args).map_err(|e| format!("execution policy '{name}': {e}"))
+}
+
+/// The names of every registered execution policy, sorted.
+pub fn execution_names() -> Vec<String> {
+    let mut names: Vec<String> = REGISTRY
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .execution
         .keys()
         .cloned()
         .collect();

@@ -2,6 +2,7 @@
 
 use std::any::Any;
 
+use crate::channel::{self, Channel, Flow};
 use crate::control::ParamError;
 use crate::indirect::{Emitter, Listener};
 use crate::port::{InputPort, OutputPort};
@@ -36,6 +37,66 @@ pub struct BlockReport {
     pub series: Vec<f64>,
 }
 
+/// One of a block's functions: the one the scheduler calls for a channel.
+/// See [`Block::handlers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Handler {
+    /// The channel's flow. Must match the channel's.
+    pub flow: Flow,
+    /// The channel's name.
+    pub channel: &'static str,
+}
+
+impl Handler {
+    /// The function for `channel`, on `flow`.
+    pub const fn new(flow: Flow, channel: &'static str) -> Self {
+        Handler { flow, channel }
+    }
+
+    /// The function for direct-flow channel `channel`.
+    pub const fn direct(channel: &'static str) -> Self {
+        Handler::new(Flow::Direct, channel)
+    }
+
+    /// The function for indirect-flow channel `channel`.
+    pub const fn indirect(channel: &'static str) -> Self {
+        Handler::new(Flow::Indirect, channel)
+    }
+}
+
+/// What a block's function is told about the channel it's called for.
+/// See [`Block::handle`].
+#[derive(Debug)]
+pub struct ChannelCx<'a> {
+    pub(crate) channel: &'a Channel,
+    pub(crate) waiting: &'a [usize],
+}
+
+impl ChannelCx<'_> {
+    /// The channel, with this flowgraph's overrides.
+    pub fn channel(&self) -> &Channel {
+        self.channel
+    }
+
+    /// The channel's name.
+    pub fn name(&self) -> &'static str {
+        self.channel.name()
+    }
+
+    /// The most items the function should take in this call, if the
+    /// channel's execution policy limits it.
+    pub fn budget(&self) -> Option<usize> {
+        self.channel.execution_policy().budget()
+    }
+
+    /// The block's receiving ports on this channel that have items
+    /// waiting: indexes of its inputs, for a direct channel, or of its
+    /// listeners, for an indirect one.
+    pub fn waiting(&self) -> &[usize] {
+        self.waiting
+    }
+}
+
 /// A single node in a flowgraph.
 ///
 /// Blocks fall into three informal categories, matching GNU Radio's:
@@ -67,6 +128,14 @@ pub struct BlockReport {
 /// below all default to "this block has none", so implementing them is
 /// entirely opt-in; see the [`crate::indirect`] module docs for how the
 /// two flows relate.
+///
+/// Every port is on a channel ([`crate::channel`]), and the scheduler calls
+/// one of the block's functions per channel: [`Block::handlers`] lists
+/// them and [`Block::handle`] calls them. By default, the `data`
+/// channel's function is [`Block::work`] and the `messages` channel's is
+/// [`Block::handle_messages`]. A block with ports on other channels lists
+/// its own functions; `#[aether_derive::block]` writes both methods from
+/// `#[on(...)]` attributes.
 pub trait Block: Any {
     /// A short, human-readable name for this block instance, used in
     /// diagnostics.
@@ -119,6 +188,44 @@ pub trait Block: Any {
     /// declares listeners but doesn't override this silently
     /// leaves them unread.
     fn handle_messages(&mut self) {}
+
+    /// The block's functions, one per channel it has receiving ports on
+    /// (and one for a direct channel, so the block runs even with
+    /// nothing to receive). [`Block::handle`] is called with an index
+    /// into this list.
+    ///
+    /// The default is `data` ([`Block::work`]) and `messages`
+    /// ([`Block::handle_messages`]). A flowgraph refuses a block with a
+    /// receiving port on a channel this list doesn't name, or naming a
+    /// channel of the other flow.
+    fn handlers(&self) -> Vec<Handler> {
+        vec![
+            Handler::direct(channel::DATA),
+            Handler::indirect(channel::MESSAGES),
+        ]
+    }
+
+    /// Calls function `handler` (an index into [`Block::handlers`]) for
+    /// its channel. When it's called depends on the channel's
+    /// [execution policy](crate::channel::Execution): by default, a
+    /// direct channel's function every round until it returns
+    /// [`WorkStatus::Done`], and an indirect channel's when something
+    /// arrived.
+    ///
+    /// On a direct channel, [`WorkStatus::Done`] finishes the function,
+    /// as [`Block::work`]'s does today. An indirect channel's function
+    /// is never finished: what it returns only says whether it made
+    /// progress.
+    fn handle(&mut self, handler: usize, cx: &mut ChannelCx) -> WorkStatus {
+        let _ = cx;
+        match handler {
+            0 => self.work(),
+            _ => {
+                self.handle_messages();
+                WorkStatus::Idle
+            }
+        }
+    }
 
     /// Describes the block's current state for display, typically after
     /// [`crate::Flowgraph::run`]. The default reports nothing; blocks

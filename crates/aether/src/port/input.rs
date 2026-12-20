@@ -43,6 +43,11 @@ impl InputPort {
         self.channel
     }
 
+    /// How many items have arrived and upstream changes happened, ever.
+    pub(crate) fn arrivals(&self) -> u64 {
+        self.queue.borrow().arrivals()
+    }
+
     /// Takes `channel`'s policies.
     pub(crate) fn apply(&self, channel: &Channel) {
         self.queue.borrow_mut().set_policies(

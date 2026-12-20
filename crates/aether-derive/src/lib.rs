@@ -1,5 +1,6 @@
 //! `#[derive(BlockParams)]`: declare an Aether block's params on its
-//! struct fields.
+//! struct fields. And `#[block]`: map a block's channels to its
+//! functions (see [`macro@block`]).
 //!
 //! Each field marked `#[param(...)]` becomes one param. Its type comes
 //! from the field's Rust type (any `aether::variable::ValueType`: `f32`,
@@ -70,6 +71,53 @@ use syn::spanned::Spanned;
 use syn::{
     Data, DeriveInput, Expr, ExprArray, Fields, Ident, LitStr, Meta, Type, parse_macro_input,
 };
+
+mod handlers;
+
+/// Writes `Block::handlers` and `Block::handle` for an `impl Block`, from
+/// `#[on(flow, channel)]` attributes on its functions: one function per
+/// channel the block has receiving ports on.
+///
+/// ```ignore
+/// use aether::{Block, ChannelCx, WorkStatus};
+///
+/// #[aether_derive::block]
+/// impl Block for Gate {
+///     // name, ports, as_any... as usual.
+///
+///     // `work` is the `data` channel's function, unless another
+///     // function is marked `#[on(direct, ...)]`.
+///     fn work(&mut self) -> WorkStatus { /* ... */ }
+///
+///     #[on(indirect, "commands")]
+///     fn on_commands(&mut self, cx: &mut ChannelCx) -> WorkStatus { /* ... */ }
+///
+///     #[on(indirect, aether::channel::MESSAGES)]
+///     fn on_messages(&mut self) { /* ... */ }
+/// }
+/// ```
+///
+/// - The flow is `direct` or `indirect`; the channel is any expression
+///   giving a `&'static str`.
+/// - A function takes `&mut self`, and optionally the `&mut ChannelCx`.
+///   It returns a `WorkStatus`, or nothing, which counts as `Idle`.
+/// - Marked functions other than `work` and `handle_messages` move to an
+///   inherent impl of the type, so they needn't be trait methods.
+/// - `work` is added as the `data` function when no function is marked
+///   for a direct channel; `handle_messages`, if defined, as the
+///   `messages` function when none is marked for an indirect channel.
+#[proc_macro_attribute]
+pub fn block(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if !attr.is_empty() {
+        return syn::Error::new(Span::call_site(), "#[block] takes no arguments")
+            .into_compile_error()
+            .into();
+    }
+    let item = parse_macro_input!(item as syn::ItemImpl);
+    handlers::expand(item)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 #[proc_macro_derive(BlockParams, attributes(param))]
 pub fn derive_block_params(input: TokenStream) -> TokenStream {

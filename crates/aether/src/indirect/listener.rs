@@ -55,6 +55,11 @@ impl Listener {
         self.channel
     }
 
+    /// How many messages have arrived, ever.
+    pub(crate) fn arrivals(&self) -> u64 {
+        self.queue.borrow().arrivals()
+    }
+
     /// Takes `channel`'s loss policy, used unless the listener has a
     /// capacity of its own.
     pub(crate) fn apply(&self, channel: &Channel) {

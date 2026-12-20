@@ -172,7 +172,7 @@ So does using a port index that doesn't exist.
 ### Messages
 
 Declare `message_inputs` and `message_outputs` in the definition.
-Read inboxes in `handle_messages`, which is called once per scheduler round.
+Read inboxes in `handle_messages`, which is called in each scheduler round in which messages arrived.
 Without a `handle_messages` callback, incoming messages are discarded.
 Set `message_buffer` to cap each inbox; once it's full, the oldest message is dropped.
 

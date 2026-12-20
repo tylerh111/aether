@@ -3,9 +3,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::block::{Block, WorkStatus};
+use crate::block::{Block, ChannelCx, Handler, WorkStatus};
 use crate::catalog::{self, BlockParams, Built, Control, ParamDescriptor};
-use crate::channel::{self, Channel, ChannelError, Flow, Override};
+use crate::channel::{self, Call, Channel, ChannelError, Flow, Override};
 use crate::control::{
     BlockRef, ControlError, HOOK_DEPTH, Handle, IntoTarget, LiveVariable, ParamError, Pending,
     Shared, Target, Writer,
@@ -23,10 +23,39 @@ use super::error::ConnectError;
 /// are looked at again after this long.
 pub const IDLE_WAIT: Duration = Duration::from_millis(5);
 
-/// A block in the flowgraph, and whether it has finished.
+/// A block in the flowgraph, and its functions.
 struct Slot {
     block: Box<dyn Block>,
+    handlers: Vec<Bound>,
+}
+
+impl Slot {
+    /// Whether the block has finished: it has a function on a direct
+    /// channel, and every such function returned `Done`.
+    fn is_done(&self) -> bool {
+        let mut direct = self
+            .handlers
+            .iter()
+            .filter(|h| h.channel.flow() == Flow::Direct)
+            .peekable();
+        direct.peek().is_some() && direct.all(|h| h.done)
+    }
+
+    /// Starts every direct-channel function again.
+    fn restart(&mut self) {
+        for h in &mut self.handlers {
+            h.done = false;
+        }
+    }
+}
+
+/// One of a block's functions, with the channel it's for.
+struct Bound {
+    channel: Channel,
     done: bool,
+    /// The arrivals at the block's ports on the channel when the
+    /// function was last called.
+    seen: u64,
 }
 
 /// A new block an edit adds, built and ready.
@@ -163,18 +192,20 @@ impl Flowgraph {
     /// channel that isn't defined, or on a channel of the other flow;
     /// edits check this first.
     fn put(&mut self, id: BlockId, block: Box<dyn Block>) {
-        if let Err(e) = self.attach(block.as_ref()) {
-            panic!("aether: can't add block '{}': {e}", block.name());
-        }
+        let handlers = match self.attach(block.as_ref()) {
+            Ok(handlers) => handlers,
+            Err(e) => panic!("aether: can't add block '{}': {e}", block.name()),
+        };
         if self.slots.len() <= id.0 {
             self.slots.resize_with(id.0 + 1, || None);
         }
-        self.slots[id.0] = Some(Slot { block, done: false });
+        self.slots[id.0] = Some(Slot { block, handlers });
     }
 
-    /// Checks that every port of `block` is on a defined channel of its
-    /// flow, and gives each receiving port its channel's policies.
-    fn attach(&self, block: &dyn Block) -> Result<(), ChannelError> {
+    /// Checks `block`'s channels (see [`Flowgraph::check_channels`]),
+    /// gives each receiving port its channel's policies, and returns the
+    /// block's functions.
+    fn attach(&self, block: &dyn Block) -> Result<Vec<Bound>, ChannelError> {
         self.check_channels(block)?;
         for i in 0..block.num_inputs() {
             let input = block.input(i);
@@ -184,12 +215,24 @@ impl Flowgraph {
             let listener = block.listener(i);
             listener.apply(&self.channels.get(listener.channel())?);
         }
-        Ok(())
+        block
+            .handlers()
+            .into_iter()
+            .map(|h| {
+                Ok(Bound {
+                    channel: self.channels.get(h.channel)?,
+                    done: false,
+                    seen: 0,
+                })
+            })
+            .collect()
     }
 
-    /// Checks that every port of `block` is on a defined channel of its
-    /// flow.
+    /// Checks that every port and function of `block` is on a defined
+    /// channel of its flow, and that the block has a function for every
+    /// channel it has a receiving port on.
     fn check_channels(&self, block: &dyn Block) -> Result<(), ChannelError> {
+        let handlers = block.handlers();
         let check = |port: String, name: &str, flow: Flow| {
             let channel = self.channels.get(name)?;
             if channel.flow() == flow {
@@ -226,6 +269,40 @@ impl Flowgraph {
                 Flow::Indirect,
             )?;
         }
+        for (i, h) in handlers.iter().enumerate() {
+            let channel = self.channels.get(h.channel)?;
+            if channel.flow() != h.flow {
+                return Err(ChannelError::WrongFlow {
+                    block: block.name().to_string(),
+                    port: "function".to_string(),
+                    channel: h.channel.to_string(),
+                    flow: channel.flow(),
+                });
+            }
+            if handlers[..i].iter().any(|other| other.channel == h.channel) {
+                return Err(ChannelError::Invalid(format!(
+                    "block '{}' has two functions for channel '{}'",
+                    block.name(),
+                    h.channel
+                )));
+            }
+        }
+
+        let handled = |port: String, name: &str| {
+            if handlers.iter().any(|h: &Handler| h.channel == name) {
+                return Ok(());
+            }
+            Err(ChannelError::Invalid(format!(
+                "block '{}' {port} is on channel '{name}', but the block has no function for it",
+                block.name()
+            )))
+        };
+        for i in 0..block.num_inputs() {
+            handled(format!("input {i}"), block.input(i).channel())?;
+        }
+        for i in 0..block.num_listeners() {
+            handled(format!("listener {i}"), block.listener(i).channel())?;
+        }
         Ok(())
     }
 
@@ -235,7 +312,12 @@ impl Flowgraph {
     /// see [`crate::channel`].
     pub fn override_channel(&mut self, name: &str, o: Override) -> Result<(), ChannelError> {
         let channel = self.channels.set(name, o)?;
-        for slot in self.slots.iter().flatten() {
+        for slot in self.slots.iter_mut().flatten() {
+            for h in &mut slot.handlers {
+                if h.channel.name() == name {
+                    h.channel = channel.clone();
+                }
+            }
             let block = slot.block.as_ref();
             for i in 0..block.num_inputs() {
                 if block.input(i).channel() == name {
@@ -636,7 +718,7 @@ impl Flowgraph {
     /// Whether block `id` has finished: it returned
     /// [`WorkStatus::Done`] and hasn't been started again since.
     pub fn is_done(&self, id: BlockId) -> bool {
-        self.slot(id).is_some_and(|s| s.done)
+        self.slot(id).is_some_and(Slot::is_done)
     }
 
     fn slot(&self, id: BlockId) -> Option<&Slot> {
@@ -902,11 +984,12 @@ impl Flowgraph {
                 }
                 Step::Replace { id, fresh } => {
                     let touching = self.unlink_all(id);
-                    self.attach(fresh.block.as_ref())
+                    let handlers = self
+                        .attach(fresh.block.as_ref())
                         .expect("checked by the edit");
                     let slot = self.slots[id.0].as_mut().expect("checked by the edit");
                     let previous = std::mem::replace(&mut slot.block, fresh.block);
-                    slot.done = false;
+                    slot.handlers = handlers;
                     carry_over(previous.as_ref(), slot.block.as_ref());
                     for c in touching {
                         self.link(c);
@@ -997,10 +1080,10 @@ impl Flowgraph {
             let Some(slot) = self.slots.get_mut(id.0).and_then(Option::as_mut) else {
                 continue;
             };
-            if !slot.done {
+            if !slot.is_done() {
                 continue;
             }
-            slot.done = false;
+            slot.restart();
             let slot = self.slot(id).expect("just seen");
             for port in 0..slot.block.num_outputs() {
                 let output = slot.block.output(port);
@@ -1075,33 +1158,57 @@ impl Flowgraph {
         self.settle();
     }
 
-    /// One round: every block's work, then every block's messages.
-    /// Returns whether anything happened.
+    /// One round: every block's functions for direct channels, then for
+    /// indirect ones, each called as its channel's execution policy
+    /// says. Returns whether anything happened.
     fn round(&mut self) -> bool {
         let mut progressed = false;
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            let Some(slot) = slot else { continue };
-            if slot.done {
-                continue;
-            }
-            match slot.block.work() {
-                WorkStatus::Ok => progressed = true,
-                WorkStatus::Idle => {}
-                WorkStatus::Done => {
-                    slot.done = true;
-                    self.control.state().finished(BlockId(i));
-                    progressed = true;
-                }
+        for flow in [Flow::Direct, Flow::Indirect] {
+            for i in 0..self.slots.len() {
+                progressed |= self.run_block(BlockId(i), flow);
             }
         }
+        progressed
+    }
 
-        for slot in self.slots.iter_mut().flatten() {
-            let block = &mut slot.block;
-            let had_pending = (0..block.num_listeners()).any(|i| !block.listener(i).is_empty());
-            block.handle_messages();
-            if had_pending {
-                progressed = true;
+    /// Calls block `id`'s functions for channels of `flow` that are due.
+    /// Returns whether anything happened.
+    fn run_block(&mut self, id: BlockId, flow: Flow) -> bool {
+        let Some(slot) = self.slots.get_mut(id.0).and_then(Option::as_mut) else {
+            return false;
+        };
+        let was_done = slot.is_done();
+        let mut progressed = false;
+        for (h, bound) in slot.handlers.iter_mut().enumerate() {
+            if bound.channel.flow() != flow {
+                continue;
             }
+            let (arrivals, waiting) = receiving(slot.block.as_ref(), &bound.channel);
+            let call = Call {
+                done: bound.done,
+                arrived: arrivals != bound.seen,
+                waiting: !waiting.is_empty(),
+            };
+            if !bound.channel.execution_policy().should_call(&call) {
+                continue;
+            }
+            bound.seen = arrivals;
+            let mut cx = ChannelCx {
+                channel: &bound.channel,
+                waiting: &waiting,
+            };
+            match slot.block.handle(h, &mut cx) {
+                WorkStatus::Ok => progressed = true,
+                WorkStatus::Idle => progressed |= call.arrived,
+                WorkStatus::Done if flow == Flow::Direct => {
+                    bound.done = true;
+                    progressed = true;
+                }
+                WorkStatus::Done => progressed |= call.arrived,
+            }
+        }
+        if !was_done && slot.is_done() {
+            self.control.state().finished(id);
         }
         progressed
     }
@@ -1160,6 +1267,39 @@ impl Flowgraph {
             .as_any_mut()
             .downcast_mut::<T>()
     }
+}
+
+/// The arrivals so far at `block`'s receiving ports on `channel`, and
+/// which of those ports have items waiting.
+fn receiving(block: &dyn Block, channel: &Channel) -> (u64, Vec<usize>) {
+    let name = channel.name();
+    let mut arrivals = 0u64;
+    let mut waiting = Vec::new();
+    match channel.flow() {
+        Flow::Direct => {
+            for i in 0..block.num_inputs() {
+                let input = block.input(i);
+                if input.channel() == name {
+                    arrivals = arrivals.wrapping_add(input.arrivals());
+                    if !input.is_empty() {
+                        waiting.push(i);
+                    }
+                }
+            }
+        }
+        Flow::Indirect => {
+            for i in 0..block.num_listeners() {
+                let listener = block.listener(i);
+                if listener.channel() == name {
+                    arrivals = arrivals.wrapping_add(listener.arrivals());
+                    if !listener.is_empty() {
+                        waiting.push(i);
+                    }
+                }
+            }
+        }
+    }
+    (arrivals, waiting)
 }
 
 /// Moves a replaced block's waiting items and messages to its

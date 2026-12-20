@@ -14,17 +14,17 @@ rules. It's for both kinds of users:
 |------|------------|
 | **Flow** | How a sender reaches a receiver. **Direct**: an output wired to an input. **Indirect**: an emitter heard by listeners. |
 | **Channel** | A named set of rules on one flow, run by one plane. Every port is on exactly one channel. |
-| **Policy** | One rule of a channel: its *lifecycle* (when a receiving port closes) or its *loss* (what happens when a queue is full). |
+| **Policy** | One rule of a channel: its *lifecycle* (when a receiving port closes), its *loss* (what happens when a queue is full), or its *execution* (when a block's function for it is called). |
 | **Plane** | The part of the scheduler that runs a channel. |
 | **Port** | An endpoint on a block: an input or output (direct), or a listener or emitter (indirect). |
 | **Stream** | One link between a sending port and a receiving port. An output wired to three inputs has three streams. |
 
 ## The core's channels
 
-| Channel | Flow | Plane | Lifecycle | Loss |
-|---------|------|-------|-----------|------|
-| `data` | direct | `data` | `all_closed`: an input closes once all its streams have ended | `lossless` |
-| `messages` | indirect | `control` | `none`: a listener never closes | `lossless` |
+| Channel | Flow | Plane | Lifecycle | Loss | Execution |
+|---------|------|-------|-----------|------|-----------|
+| `data` | direct | `data` | `all_closed`: an input closes once all its streams have ended | `lossless` | `every_round`: until the function returns `Done` |
+| `messages` | indirect | `control` | `none`: a listener never closes | `lossless` | `on_arrival`: when something arrived since the last call |
 
 Every input and output is on `data`, and every listener and emitter on
 `messages`, unless its block says otherwise. These are the behaviors the
@@ -36,6 +36,7 @@ other guides describe.
 |--------|-------------------|
 | Lifecycle | `all_closed`, `any_closed`, `none` |
 | Loss | `lossless`, `drop_oldest` (with a `capacity`), `drop_newest` (with a `capacity`) |
+| Execution | `every_round`, `on_arrival` (with an optional `budget`, which the function reads from `cx.budget()`) |
 
 An indirect channel's lifecycle is always `none`: listeners don't close.
 
@@ -95,6 +96,73 @@ assert_eq!(input.channel(), "preview");
 A flowgraph refuses a block whose port is on a channel that isn't
 defined, or on a channel of the other flow: an edit fails with
 `EditError::Channel`, and `Flowgraph::add` panics.
+
+## A function per channel (extension authors)
+
+The scheduler calls one of a block's functions per channel: `handlers`
+lists them, and `handle` calls one by its index in that list. By
+default, `work` is the `data` channel's function and `handle_messages`
+the `messages` channel's. A block with a receiving port on any other
+channel needs a function for it, or the flowgraph refuses the block.
+
+```rust
+use std::any::Any;
+use aether::channel::{self, Channel, Flow};
+use aether::indirect::Listener;
+use aether::{Block, ChannelCx, Flowgraph, Handler, InputPort, OutputPort, WorkStatus};
+
+channel::define(Channel::new("commands", Flow::Indirect)).unwrap();
+
+struct Gate {
+    commands: Listener,
+    open: bool,
+}
+
+impl Block for Gate {
+    fn name(&self) -> &str { "gate" }
+    fn num_inputs(&self) -> usize { 0 }
+    fn num_outputs(&self) -> usize { 0 }
+    fn input(&self, i: usize) -> &InputPort { panic!("no input {i}") }
+    fn output(&self, i: usize) -> &OutputPort { panic!("no output {i}") }
+    fn num_listeners(&self) -> usize { 1 }
+    fn listener(&self, _: usize) -> &Listener { &self.commands }
+    fn work(&mut self) -> WorkStatus { WorkStatus::Done }
+
+    fn handlers(&self) -> Vec<Handler> {
+        vec![Handler::direct(channel::DATA), Handler::indirect("commands")]
+    }
+
+    fn handle(&mut self, handler: usize, cx: &mut ChannelCx) -> WorkStatus {
+        match handler {
+            0 => self.work(),
+            _ => {
+                assert_eq!(cx.name(), "commands");
+                while let Some(open) = self.commands.try_recv::<bool>() {
+                    self.open = open;
+                }
+                WorkStatus::Ok
+            }
+        }
+    }
+
+    fn as_any(&self) -> &dyn Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+}
+
+let mut fg = Flowgraph::new();
+fg.add(Gate { commands: Listener::new::<bool>().on("commands"), open: false });
+fg.run();
+```
+
+`#[aether_derive::block]` writes `handlers` and `handle` from
+`#[on(direct, "data")]` / `#[on(indirect, "commands")]` attributes on the
+block's functions; see the `aether-derive` crate.
+
+A function gets a `ChannelCx`: the channel (with this flowgraph's
+overrides), the execution policy's `budget`, and which of the block's
+ports on the channel have items `waiting`. On a direct channel,
+returning `Done` finishes the function; the block is done once all its
+direct functions are. An indirect channel's function never finishes.
 
 ## Writing a policy (extension authors)
 

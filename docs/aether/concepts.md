@@ -87,8 +87,12 @@ one closes.
    was requested (see [Changing a running flowgraph](live-control.md)).
 2. Calls `work()` on every block that isn't done yet, **in the order the
    blocks were added**.
-3. Calls `handle_messages()` on every block, done or not (see
-   [Messages](#messages)).
+3. Calls `handle_messages()` on every block that has received a message
+   since it was last called, done or not (see [Messages](#messages)).
+
+Those are the defaults for the `data` and `messages` channels. A block
+can have a function per channel, called as the channel's execution
+policy says; see [Flows and channels](flows.md).
 
 `work()` returns a `WorkStatus`:
 
@@ -99,7 +103,7 @@ one closes.
 | `Done` | Finished for good. `work()` is never called again. |
 
 `run` returns after a round in which no block made progress (every
-block was `Idle` or already `Done`), no messages were waiting, and no
+block was `Idle` or already `Done`), no messages arrived, and no
 changes were applied.
 Because blocks run in insertion order, **add blocks upstream first**.
 Then data a source produces in a round reaches its consumers in the same

@@ -1,6 +1,7 @@
 # aether-derive
 
 `#[derive(BlockParams)]` for Aether blocks: declare a block's params on its struct fields.
+And `#[block]`: give a block one function per channel with `#[on(flow, channel)]` (see the end of this page).
 This is an optional add-on: the code it generates refers to `aether`, and `aether` never depends on it.
 
 ```rust
@@ -35,3 +36,25 @@ The derive implements `aether::catalog::BlockParams`, which gives the block:
 `cargo test -p aether-derive` builds a block with it and checks it in a flowgraph.
 
 See [Deriving params](../../docs/aether/live-control.md#deriving-params) for the attributes.
+
+## `#[block]`
+
+Put `#[aether_derive::block]` on a block's `impl Block` to give it one function per channel. It writes `Block::handlers` and `Block::handle` from `#[on(flow, channel)]` attributes:
+
+```rust
+#[aether_derive::block]
+impl Block for Gain {
+    // name, ports, as_any... as usual.
+
+    // The `data` function, since no other is marked `#[on(direct, ...)]`.
+    fn work(&mut self) -> WorkStatus { /* ... */ }
+
+    #[on(indirect, "gain")]
+    fn on_gain(&mut self, cx: &mut ChannelCx) -> WorkStatus { /* ... */ }
+
+    #[on(indirect, aether::channel::MESSAGES)]
+    fn on_notes(&mut self) { /* returns nothing: counts as Idle */ }
+}
+```
+
+Marked functions other than `work` and `handle_messages` move to an inherent impl, so they needn't be trait methods. `handle_messages`, if defined and no function is marked for an indirect channel, is the `messages` function.

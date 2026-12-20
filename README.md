@@ -278,7 +278,7 @@ Every change is recorded in [CHANGES.md](CHANGES.md).
 ## Roadmap
 
 - **Core engine**
-  - [ ] Count a round as progress only when a block actually drains a listener, so a block that ignores its messages can't hang a run.
+  - [x] Count a round as progress only when messages arrive, so a block that ignores its messages can't hang a run.
   - [ ] Keep running while a threaded source is still alive, so a slow producer on its own isn't cut off early.
   - [ ] Order blocks upstream-first automatically instead of relying on the order they were added.
   - [ ] Check a graph before it runs and report unconnected inputs and outputs.
