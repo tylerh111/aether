@@ -19,7 +19,10 @@ use super::edit::{
 };
 use super::error::ConnectError;
 use crate::filter::{Candidate, Filter, PortRef};
-use crate::indirect::{PayloadCheck, Source};
+use crate::indirect::{Emitter, ErrorReport, PayloadCheck, Source};
+
+/// The origin of the flowgraph's own [`ErrorReport`]s.
+const FLOWGRAPH: &str = "flowgraph";
 
 /// How long [`Flowgraph::run_until_stopped`] sleeps when nothing has
 /// work, unless a change or a stop wakes it sooner. Blocks that poll
@@ -151,6 +154,10 @@ pub struct Flowgraph {
     /// Indirect flow: the streams those make, worked out by
     /// [`Flowgraph::reroute`].
     streams: Vec<Connection>,
+    /// The flowgraph's own emitter, for its errors.
+    errors: Emitter,
+    /// The listeners that hear it: `(block, listener)`.
+    error_streams: Vec<(BlockId, usize)>,
     channels: channel::Table,
     control: Arc<Shared>,
 }
@@ -179,6 +186,12 @@ impl Flowgraph {
             connections: Vec::new(),
             listens: Vec::new(),
             streams: Vec::new(),
+            errors: {
+                let errors = Emitter::errors();
+                errors.equip(FLOWGRAPH, None);
+                errors
+            },
+            error_streams: Vec::new(),
             channels: channel::Table::default(),
             control: Arc::new(Shared::default()),
         }
@@ -378,6 +391,7 @@ impl Flowgraph {
                 }
             }
         }
+        self.equip_emitters();
         Ok(())
     }
 
@@ -818,6 +832,7 @@ impl Flowgraph {
                 .streams
                 .iter()
                 .any(|s| s.dst == l.dst && s.dst_port == l.port)
+                || self.error_streams.contains(&(l.dst, l.port))
             {
                 continue;
             }
@@ -1318,6 +1333,11 @@ impl Flowgraph {
 
     /// Disconnects every indirect-flow stream.
     fn unroute(&mut self) {
+        for (dst, port) in std::mem::take(&mut self.error_streams) {
+            if let Some(slot) = self.slot(dst) {
+                self.errors.disconnect(slot.block.listener(port));
+            }
+        }
         for c in std::mem::take(&mut self.streams) {
             let (Some(src), Some(dst)) = (self.slot(c.src), self.slot(c.dst)) else {
                 continue;
@@ -1338,6 +1358,9 @@ impl Flowgraph {
         // Per stream, `None` if it delivers everything, or the payload
         // tests deciding what it delivers.
         let mut found: Vec<(Connection, Option<Vec<Filter>>)> = Vec::new();
+        // The same, for the flowgraph's own emitter, per listener.
+        type Tests = Option<Vec<Filter>>;
+        let mut own: Vec<((BlockId, usize), Tests)> = Vec::new();
         for l in &self.listens {
             let Some(dst) = self.slot(l.dst) else {
                 continue;
@@ -1360,7 +1383,7 @@ impl Flowgraph {
                     }
                     let port_name = port_name(emitter.port_name(), "emit", e);
                     let candidate = Candidate {
-                        block: src,
+                        block: Some(src),
                         label: &labels[&src],
                         port: e,
                         port_name: &port_name,
@@ -1390,14 +1413,52 @@ impl Flowgraph {
                     }
                 }
             }
+            // The flowgraph's own emitter.
+            if self.errors.channel() == listener.channel()
+                && listener.accepts(self.errors.type_id())
+            {
+                let candidate = Candidate {
+                    block: None,
+                    label: FLOWGRAPH,
+                    port: 0,
+                    port_name: "errors",
+                    type_id: self.errors.type_id(),
+                    listener_label: &labels[&l.dst],
+                    upstream: &upstream,
+                    downstream: &downstream,
+                };
+                let residual = match l.filter.admits(&candidate) {
+                    Some(false) => None,
+                    Some(true) => Some(None),
+                    None => Some(Some(l.filter.residual(&candidate))),
+                };
+                if let Some(residual) = residual {
+                    let key = (l.dst, l.port);
+                    match own.iter_mut().find(|(k, _)| *k == key) {
+                        None => own.push((key, residual.map(|r| vec![r]))),
+                        Some((_, tests)) => match (tests.as_mut(), residual) {
+                            (Some(list), Some(r)) => list.push(r),
+                            _ => *tests = None,
+                        },
+                    }
+                }
+            }
         }
-        for (c, tests) in found {
-            let check: Option<PayloadCheck> = tests.map(|tests| {
+        let checker = |tests: Option<Vec<Filter>>| -> Option<PayloadCheck> {
+            tests.map(|tests| {
                 let filter = Filter::Any(tests);
                 Arc::new(move |envelope: &crate::indirect::Envelope| {
                     filter.admits_payload(envelope)
                 }) as PayloadCheck
-            });
+            })
+        };
+        for ((dst, port), tests) in own {
+            let listener = self.block_ref(dst).listener(port);
+            self.errors.connect(listener, None, checker(tests));
+            self.error_streams.push((dst, port));
+        }
+        for (c, tests) in found {
+            let check = checker(tests);
             let src = self.block_ref(c.src);
             let dst = self.block_ref(c.dst);
             src.emitter(c.src_port).connect(
@@ -1410,6 +1471,37 @@ impl Flowgraph {
             );
             self.streams.push(c);
         }
+        self.equip_emitters();
+    }
+
+    /// Tells every block's emitters their block's name and their
+    /// channel's unrouted policy.
+    fn equip_emitters(&self) {
+        for (i, slot) in self.slots.iter().enumerate() {
+            let Some(slot) = slot else { continue };
+            let label = self.label(BlockId(i));
+            for e in 0..slot.block.num_emitters() {
+                let emitter = slot.block.emitter(e);
+                let unrouted = self
+                    .channels
+                    .get(emitter.channel())
+                    .ok()
+                    .map(|c| c.unrouted_policy().clone());
+                emitter.equip(&label, unrouted);
+            }
+        }
+    }
+
+    /// Sends the errors queued since the last call (see
+    /// [`Flowgraph::take_control_errors`]) on the flowgraph's own
+    /// emitter. Returns whether there were any.
+    fn publish_errors(&self) -> bool {
+        let errors = self.control.state().take_unpublished();
+        let any = !errors.is_empty();
+        for message in errors {
+            self.errors.send(ErrorReport::new(FLOWGRAPH, message));
+        }
+        any
     }
 
     /// How many direct-flow connections away from `id` each block
@@ -1634,19 +1726,23 @@ impl Flowgraph {
     /// applied or heard.
     fn settle(&mut self) -> bool {
         let mut any = self.apply_pending();
+        let mut looped = true;
         for _ in 0..HOOK_DEPTH {
             if !self.control.run_hooks() {
-                return any;
+                looped = false;
+                break;
             }
             any = true;
             self.apply_pending();
         }
-        let mut state = self.control.state();
-        if state.has_changes() {
-            state.drop_changes();
-            state.push_error(ControlError::HookLoop);
+        if looped {
+            let mut state = self.control.state();
+            if state.has_changes() {
+                state.drop_changes();
+                state.push_error(ControlError::HookLoop);
+            }
         }
-        any
+        self.publish_errors() || any
     }
 
     /// Runs the hooks for changes made directly on the flowgraph. The

@@ -6,8 +6,8 @@ pub mod source;
 pub mod transform;
 
 pub use sink::{
-    AetherFileSink, BinaryFileSink, CsvFileSink, MessageLog, ParamSetter, PrintSink, StdoutSink,
-    VectorSink,
+    AetherFileSink, BinaryFileSink, CsvFileSink, ErrorLog, MessageLog, ParamSetter, PrintSink,
+    StdoutSink, VectorSink,
 };
 pub use source::{
     AetherFileSource, BinaryFileSource, CsvFileSource, SignalSource, StdinSource, TcpLineSource,

@@ -21,14 +21,15 @@ rules. It's for both kinds of users:
 
 ## The core's channels
 
-| Channel | Flow | Plane | Lifecycle | Loss | Execution |
-|---------|------|-------|-----------|------|-----------|
-| `data` | direct | `data` | `all_closed`: an input closes once all its streams have ended | `lossless` | `every_round`: until the function returns `Done` |
-| `messages` | indirect | `control` | `none`: a listener never closes | `lossless` | `on_arrival`: when something arrived since the last call |
+| Channel | Flow | Plane | Lifecycle | Loss | Execution | Unrouted |
+|---------|------|-------|-----------|------|-----------|----------|
+| `data` | direct | `data` | `all_closed`: an input closes once all its streams have ended | `lossless` | `every_round`: until the function returns `Done` | — |
+| `messages` | indirect | `control` | `none`: a listener never closes | `lossless` | `on_arrival`: when something arrived since the last call | `drop` |
+| `errors` | indirect | `control` | `none` | `lossless` | `on_arrival` | `log`: written to standard error |
 
 Every input and output is on `data`, and every listener and emitter on
 `messages`, unless its block says otherwise. These are the behaviors the
-other guides describe.
+other guides describe. `errors` is described [below](#errors).
 
 ## Policies
 
@@ -37,6 +38,7 @@ other guides describe.
 | Lifecycle | `all_closed`, `any_closed`, `none` |
 | Loss | `lossless`, `drop_oldest` (with a `capacity`), `drop_newest` (with a `capacity`) |
 | Execution | `every_round`, `on_arrival` (with an optional `budget`, which the function reads from `cx.budget()`) |
+| Unrouted | `drop`, `log`: what happens to an item sent on an indirect channel that no listener hears |
 
 An indirect channel's lifecycle is always `none`: listeners don't close.
 
@@ -152,6 +154,46 @@ extension authors add to with `filter::register`. The core's are
 `everything`, `upstream` and `downstream` (with a `depth` param, 1 if
 left out), and `same_scope`. [Spec files](spec-format.md#listening)
 use the same filters, by name or written out.
+
+## Errors
+
+The `errors` channel carries `ErrorReport`s: an `origin` (the block's
+name, or `flowgraph`) and a `message`. An error nobody hears is written
+to standard error instead of being lost.
+
+- **Blocks** report errors through an emitter made with
+  `Emitter::errors()`, by calling `report(message)`. The report's
+  origin is the block's name in the flowgraph.
+- **The flowgraph** reports its own: every change queued through a
+  `Handle` that failed, and every error a block records with
+  `Handle::report_error`. `take_control_errors()` still returns them.
+  Those nobody hears aren't logged, since the flowgraph keeps them.
+- **Spec authors** choose who hears them, the same way as messages. The
+  `error_log` block keeps and prints what it hears. `Filter::Flowgraph`
+  (`"flowgraph"` in a spec) admits only the flowgraph's own errors.
+  `everything` admits them along with every block's.
+
+```rust
+use aether::blocks::ErrorLog;
+use aether::control::ControlError;
+use aether::filter::Filter;
+use aether::Flowgraph;
+
+let mut fg = Flowgraph::new();
+let log = fg.add(ErrorLog::new("log").quiet());
+fg.listen(log, 0, [Filter::everything()]).unwrap();
+fg.handle().report_error(ControlError::UnknownBlock("ghost".into()));
+fg.run();
+let reports = fg.get::<ErrorLog>(log).unwrap().reports();
+assert_eq!(reports[0].to_string(), "flowgraph: no block named 'ghost'");
+```
+
+In a spec:
+
+```json
+"blocks": [{ "id": "errors", "type": "error_log" }],
+"listen": [{ "block": "errors", "filters": ["everything"] }]
+```
 
 ## A function per channel (extension authors)
 

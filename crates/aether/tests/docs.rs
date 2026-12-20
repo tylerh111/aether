@@ -21,12 +21,19 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// " on `channel`" for a port off its flow's default channel.
+fn on(p: &PortDescriptor) -> String {
+    p.channel()
+        .map(|c| format!(" on `{c}`"))
+        .unwrap_or_default()
+}
+
 fn ports(ports: &[PortDescriptor]) -> String {
     ports
         .iter()
         .map(|p| match p.label() {
-            Some(label) => format!("`{label}: {}`", p.short_type_name()),
-            None => format!("`{}`", p.short_type_name()),
+            Some(label) => format!("`{label}: {}`{}", p.short_type_name(), on(p)),
+            None => format!("`{}`{}", p.short_type_name(), on(p)),
         })
         .collect::<Vec<_>>()
         .join(", ")

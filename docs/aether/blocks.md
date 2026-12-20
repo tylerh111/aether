@@ -50,6 +50,7 @@ directly or through a live variable. See
 | [`print_sink_i32`](#print_sink_i32) | sink | Prints every item it receives. |
 | [`print_sink_f32`](#print_sink_f32) | sink | Prints every item it receives. |
 | [`message_log`](#message_log) | sink | Prints every message it receives. |
+| [`error_log`](#error_log) | sink | Keeps every error it hears on the errors channel, and prints each. |
 | [`setter`](#setter) | sink | Sets a live param or variable whenever a message arrives. |
 | [`param_setter`](#param_setter) | sink | Sets a live param of another block whenever a message arrives. Same as setter with target block:param. |
 | [`variable_setter`](#variable_setter) | sink | Sets a live variable, and every param following it, whenever a message arrives. Same as setter with a variable target. |
@@ -347,6 +348,16 @@ Prints every message it receives.
 No params.
 
 - Listeners: `String`
+
+### `error_log`
+
+Keeps every error it hears on the errors channel, and prints each.
+
+| Param | Type | Required | Default | Live | Description |
+|-------|------|----------|---------|------|-------------|
+| `quiet` | bool | no | `false` |  | Keep errors without printing them. |
+
+- Listeners: `ErrorReport` on `errors`
 
 ### `setter`
 

@@ -281,14 +281,17 @@ impl ParamDescriptor {
     }
 }
 
-/// One port of a block kind: its item (or message) type and an optional
-/// label.
+/// One port of a block kind: its item (or message) type, an optional
+/// label, and its channel if it isn't its flow's default (`data` or
+/// `messages`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PortDescriptor {
     #[serde(rename = "type")]
     type_name: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<&'static str>,
 }
 
 impl PortDescriptor {
@@ -297,7 +300,19 @@ impl PortDescriptor {
         Self {
             type_name: type_name::<T>(),
             label,
+            channel: None,
         }
+    }
+
+    /// The port, on `channel` instead of its flow's default.
+    pub fn on(mut self, channel: &'static str) -> Self {
+        self.channel = Some(channel);
+        self
+    }
+
+    /// The channel the port is on, if not its flow's default.
+    pub fn channel(&self) -> Option<&'static str> {
+        self.channel
     }
 
     /// The item (or message) type's full name, exactly as the runtime
@@ -436,6 +451,20 @@ impl BlockDescriptor {
 
     pub fn emitter<M: 'static>(mut self) -> Self {
         self.emitters.push(PortDescriptor::of::<M>(None));
+        self
+    }
+
+    /// A listener on indirect channel `channel` instead of `messages`.
+    pub fn listener_on<M: 'static>(mut self, channel: &'static str) -> Self {
+        self.listeners
+            .push(PortDescriptor::of::<M>(None).on(channel));
+        self
+    }
+
+    /// An emitter on indirect channel `channel` instead of `messages`.
+    pub fn emitter_on<M: 'static>(mut self, channel: &'static str) -> Self {
+        self.emitters
+            .push(PortDescriptor::of::<M>(None).on(channel));
         self
     }
 

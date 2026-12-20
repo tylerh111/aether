@@ -3,13 +3,14 @@
 //! Each aspect of a channel's behavior is a trait. The core provides a
 //! few implementations of each, and extension authors add their own by
 //! implementing the trait. Registering an implementation under a name
-//! ([`register_loss`], [`register_lifecycle`]) lets spec authors pick it
-//! by that name.
+//! ([`register_loss`], [`register_lifecycle`], [`register_execution`],
+//! [`register_unrouted`]) lets spec authors pick it by that name.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, LazyLock, RwLock};
 
+use crate::indirect::{Envelope, ErrorReport};
 use crate::spec::Params;
 
 /// When a receiving port's incoming streams have ended, whether the port
@@ -223,6 +224,68 @@ impl Execution for OnArrival {
     }
 }
 
+/// An item sent on an indirect channel that no listener heard.
+#[derive(Debug, Clone, Copy)]
+pub struct Unheard<'a> {
+    /// The channel it was sent on.
+    pub channel: &'a str,
+    /// The block that sent it, or `"flowgraph"`.
+    pub origin: &'a str,
+    /// What was sent.
+    pub envelope: &'a Envelope,
+}
+
+/// What happens to an item no listener hears.
+pub trait Unrouted: Send + Sync + fmt::Debug {
+    /// The name it's registered under, e.g. `"log"`.
+    fn name(&self) -> &str;
+
+    /// Called once for each item sent that no listener heard.
+    fn unheard(&self, item: &Unheard);
+}
+
+/// Drops it. The default for indirect channels, `messages` included:
+/// an emitter nobody listens to is normal.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Discard;
+
+impl Unrouted for Discard {
+    fn name(&self) -> &str {
+        "drop"
+    }
+
+    fn unheard(&self, _item: &Unheard) {}
+}
+
+/// Writes it to standard error, so it isn't lost silently. The `errors`
+/// channel's default.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LogUnheard;
+
+impl Unrouted for LogUnheard {
+    fn name(&self) -> &str {
+        "log"
+    }
+
+    fn unheard(&self, item: &Unheard) {
+        eprintln!("aether: {}", describe(item));
+    }
+}
+
+/// How [`LogUnheard`] describes an item: an [`ErrorReport`] by its
+/// message, anything else by its type.
+pub fn describe(item: &Unheard) -> String {
+    match item.envelope.downcast_ref::<ErrorReport>() {
+        Some(report) => format!("unheard on channel '{}': {report}", item.channel),
+        None => format!(
+            "nobody hears {} from '{}' on channel '{}'",
+            item.envelope.type_name(),
+            item.origin,
+            item.channel
+        ),
+    }
+}
+
 /// Builds a policy from the args a spec gives it.
 pub type Factory<P> = fn(&Params) -> Result<Arc<P>, String>;
 
@@ -230,6 +293,7 @@ struct Registry {
     loss: HashMap<String, Factory<dyn Loss>>,
     lifecycle: HashMap<String, Factory<dyn Lifecycle>>,
     execution: HashMap<String, Factory<dyn Execution>>,
+    unrouted: HashMap<String, Factory<dyn Unrouted>>,
 }
 
 static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(|| {
@@ -265,10 +329,14 @@ static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(|| {
         };
         Ok(Arc::new(OnArrival { budget }))
     });
+    let mut unrouted: HashMap<String, Factory<dyn Unrouted>> = HashMap::new();
+    unrouted.insert("drop".into(), |_| Ok(Arc::new(Discard)));
+    unrouted.insert("log".into(), |_| Ok(Arc::new(LogUnheard)));
     RwLock::new(Registry {
         loss,
         lifecycle,
         execution,
+        unrouted,
     })
 });
 
@@ -381,6 +449,40 @@ pub fn execution_names() -> Vec<String> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .execution
+        .keys()
+        .cloned()
+        .collect();
+    names.sort();
+    names
+}
+
+/// Registers an unrouted policy under `name`; see [`register_loss`].
+pub fn register_unrouted(name: &str, factory: Factory<dyn Unrouted>) {
+    REGISTRY
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .unrouted
+        .insert(name.to_string(), factory);
+}
+
+/// Builds the unrouted policy registered as `name` from `args`.
+pub fn unrouted(name: &str, args: &Params) -> Result<Arc<dyn Unrouted>, String> {
+    let factory = REGISTRY
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .unrouted
+        .get(name)
+        .copied()
+        .ok_or_else(|| format!("no unrouted policy named '{name}'"))?;
+    factory(args).map_err(|e| format!("unrouted policy '{name}': {e}"))
+}
+
+/// The names of every registered unrouted policy, sorted.
+pub fn unrouted_names() -> Vec<String> {
+    let mut names: Vec<String> = REGISTRY
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .unrouted
         .keys()
         .cloned()
         .collect();

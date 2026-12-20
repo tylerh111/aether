@@ -8,8 +8,8 @@ use std::fmt::Debug;
 use crate::Block;
 use crate::blocks::{
     Add, AetherFileSink, AetherFileSource, BinaryFileSink, BinaryFileSource, CsvFileSink,
-    CsvFileSource, Divide, Max, MessageLog, Min, MovingAverage, Multiply, ParamSetter, PrintSink,
-    Route, Scale, Select, SignalSource, Subtract, TcpLineSource, Threshold, VectorSink,
+    CsvFileSource, Divide, ErrorLog, Max, MessageLog, Min, MovingAverage, Multiply, ParamSetter,
+    PrintSink, Route, Scale, Select, SignalSource, Subtract, TcpLineSource, Threshold, VectorSink,
     VectorSource,
 };
 use crate::control::{BlockRef, Target};
@@ -208,6 +208,25 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
                 }
                 Ok(Box::new(log))
             }),
+        BlockDescriptor::new(
+            "error_log",
+            Sink,
+            "Keeps every error it hears on the errors channel, and prints each.",
+        )
+        .listener_on::<crate::ErrorReport>(crate::channel::ERRORS)
+        .param(ParamDescriptor::optional(
+            "quiet",
+            DataType::Bool,
+            "false",
+            "Keep errors without printing them.",
+        ))
+        .build_with(|ctx| {
+            let mut log = ErrorLog::new(ctx.name());
+            if ctx.bool("quiet")? {
+                log = log.quiet();
+            }
+            Ok(Box::new(log))
+        }),
         BlockDescriptor::new(
             "setter",
             Sink,

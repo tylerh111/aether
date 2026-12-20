@@ -13,6 +13,11 @@
 //!
 //! Named filters ([`register`], [`named`]) let specs use filters by
 //! name: `"upstream"` is [`UPSTREAM`].
+//!
+//! Besides its blocks' emitters, a flowgraph has one of its own, for its
+//! [`ErrorReport`](crate::ErrorReport)s on the `errors` channel. Only
+//! [`Filter::Flowgraph`] and filters that don't ask about blocks
+//! (`everything`, a type, the port name `errors`) admit it.
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -109,6 +114,9 @@ pub enum Filter {
     Scope(String),
     /// Emitters of blocks in the same scope as the listener's block.
     SameScope,
+    /// The flowgraph's own emitter, which sends its
+    /// [`ErrorReport`](crate::ErrorReport)s.
+    Flowgraph,
     /// Messages whose payload passes the test.
     Payload(PayloadFn),
 }
@@ -233,16 +241,26 @@ impl Filter {
                     },
             ),
             Filter::Types(types) => Some(types.iter().any(|t| t.id == c.type_id)),
-            Filter::Upstream(depth) => Some(c.upstream.get(&c.block).is_some_and(|d| d <= depth)),
-            Filter::Downstream(depth) => {
-                Some(c.downstream.get(&c.block).is_some_and(|d| d <= depth))
-            }
-            Filter::Scope(path) => Some(
-                c.label
-                    .strip_prefix(path.as_str())
-                    .is_some_and(|rest| rest.starts_with('.')),
+            Filter::Upstream(depth) => Some(
+                c.block
+                    .and_then(|b| c.upstream.get(&b))
+                    .is_some_and(|d| d <= depth),
             ),
-            Filter::SameScope => Some(parent(c.label) == parent(c.listener_label)),
+            Filter::Downstream(depth) => Some(
+                c.block
+                    .and_then(|b| c.downstream.get(&b))
+                    .is_some_and(|d| d <= depth),
+            ),
+            Filter::Scope(path) => Some(
+                c.block.is_some()
+                    && c.label
+                        .strip_prefix(path.as_str())
+                        .is_some_and(|rest| rest.starts_with('.')),
+            ),
+            Filter::SameScope => {
+                Some(c.block.is_some() && parent(c.label) == parent(c.listener_label))
+            }
+            Filter::Flowgraph => Some(c.block.is_none()),
             Filter::Payload(_) => None,
         }
     }
@@ -298,6 +316,7 @@ impl fmt::Debug for Filter {
             Filter::Downstream(d) => f.debug_tuple("Downstream").field(d).finish(),
             Filter::Scope(path) => f.debug_tuple("Scope").field(path).finish(),
             Filter::SameScope => f.write_str("SameScope"),
+            Filter::Flowgraph => f.write_str("Flowgraph"),
             Filter::Payload(_) => f.write_str("Payload(..)"),
         }
     }
@@ -310,7 +329,8 @@ fn parent(label: &str) -> &str {
 
 /// An emitter a filter is asked about, and the listener asking.
 pub(crate) struct Candidate<'a> {
-    pub(crate) block: BlockId,
+    /// `None` for the flowgraph's own emitter.
+    pub(crate) block: Option<BlockId>,
     pub(crate) label: &'a str,
     pub(crate) port: usize,
     pub(crate) port_name: &'a str,
@@ -326,8 +346,8 @@ pub(crate) struct Candidate<'a> {
 impl Candidate<'_> {
     fn is_block(&self, block: &BlockRef) -> bool {
         match block {
-            BlockRef::Id(id) => *id == self.block,
-            BlockRef::Name(name) => name == self.label,
+            BlockRef::Id(id) => Some(*id) == self.block,
+            BlockRef::Name(name) => self.block.is_some() && name == self.label,
         }
     }
 }
@@ -343,6 +363,7 @@ static NAMED: LazyLock<RwLock<HashMap<String, Factory>>> = LazyLock::new(|| {
         Ok(Filter::Downstream(depth(args)?))
     });
     named.insert("same_scope".into(), |_| Ok(Filter::SameScope));
+    named.insert("flowgraph".into(), |_| Ok(Filter::Flowgraph));
     RwLock::new(named)
 });
 

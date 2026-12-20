@@ -44,7 +44,7 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 | Transforms | Switching | `Select` passes one of two inputs and `Route` sends to one of two outputs. Each has a live `active` param. |
 | Transforms | Scalar arithmetic | `Add`, `Subtract`, `Multiply`, `Divide`, `Max`, `Min`, or the generic `BinaryOp`. |
 | Transforms | Vector arithmetic | `VecAdd` … `VecMin` over `Vec<f32>` frames, or the generic `VecBinaryOp`. |
-| Sinks | Collection and display | `VectorSink`, `PrintSink`, `MessageLog`. |
+| Sinks | Collection and display | `VectorSink`, `PrintSink`, `MessageLog`, `ErrorLog`. |
 | Sinks | Files and streams | `BinaryFileSink`, `CsvFileSink`, `AetherFileSink`, `StdoutSink`. |
 | I/O | File formats | Raw little-endian binary, single-column CSV, and Aether's self-describing `.dat` format, which carries a type header. |
 | I/O | Conversion | `io::convert` plus `binary_to_csv`, `csv_to_binary`, `csv_to_aether`, `aether_to_csv`. |

@@ -107,6 +107,10 @@ had a tagged release yet, so everything sits under Unreleased.
 - Untyped listeners (`Listener::any()`), read as an `Envelope` that carries the payload, its type and its `Source` (block and emitter). `Listener::recv_with` returns a message with its source.
 - Every port can be named with `.named(..)` (default `in0` / `out0` / `listen0` / `emit0`), and the flowgraph's edits take a port by index or by name (`filter::PortRef`).
 - Spec `listen` entries: a listener's `block`, `port`, `filters` (named, or written out with `use`, `from`, `ports`, `types`, `scope`, `upstream`, `downstream`, `any`, `all`, `not`) and `policies.loss`, in JSON, TOML and XML. `LoadError::Listen` reports a bad entry. The studio keeps them through renames and removals.
+- The `errors` channel (`channel::ERRORS`): indirect flow for `ErrorReport`s (`origin` and `message`). Blocks send them through `Emitter::errors()` with `Emitter::report`. The flowgraph sends its own, from origin `flowgraph`, for every error `take_control_errors` would return. `Filter::Flowgraph` (`"flowgraph"`) admits only those.
+- Unrouted policies (`channel::Unrouted`, `Unheard`): what happens to an item no listener hears. `drop` (`Discard`, the default) and `log` (`LogUnheard`, the `errors` channel's), registered with `register_unrouted`; `Channel::unrouted` and `Override::unrouted` set them.
+- `ErrorLog` (`error_log` in specs): keeps every error it hears and prints it to standard error unless `quiet`.
+- Catalog ports can name a channel (`PortDescriptor::on`, `BlockDescriptor::listener_on` / `emitter_on`), shown in the catalog JSON and the block reference.
 ### Changed
 
 - New dependencies: `serde`, `serde_json`, `toml`, and `quick-xml`, used by the spec loader.

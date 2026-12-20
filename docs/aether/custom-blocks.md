@@ -150,6 +150,9 @@ Some notes:
   `Done` from its first `work()` call. `Threshold` (sends) and
   `MessageLog` (receives) are complete examples in
   `crates/aether/src/blocks/`.
+- **Errors:** declare an `Emitter::errors()` and call `report(message)`
+  on it. Spec authors decide who hears it; an error nobody hears is
+  written to standard error. See [Errors](flows.md#errors).
 - **Blocking I/O** belongs in a `ThreadedSource` closure, not in `work`.
 - **Live params:** override `set_param` to let a param change while the
   block runs (see

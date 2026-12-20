@@ -792,6 +792,8 @@ impl Property {
 pub(crate) struct State {
     pending: Vec<Pending>,
     errors: Vec<ControlError>,
+    /// The errors not yet sent on the `errors` channel, as text.
+    unpublished: Vec<String>,
     names: HashMap<String, BlockId>,
     labels: Vec<String>,
     status: Vec<Status>,
@@ -1180,7 +1182,12 @@ impl State {
     }
 
     pub(crate) fn push_error(&mut self, error: ControlError) {
+        self.unpublished.push(error.to_string());
         self.errors.push(error);
+    }
+
+    pub(crate) fn take_unpublished(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.unpublished)
     }
 
     pub(crate) fn take_errors(&mut self) -> Vec<ControlError> {

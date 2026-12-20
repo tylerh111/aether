@@ -4,14 +4,21 @@
 //! sender reaches a receiver), the plane that runs it, and its
 //! [policies](policy): its [`Lifecycle`] (when a receiving port closes),
 //! its [`Loss`] (what happens when a queue is full), and its
-//! [`Execution`] (when a block's function for the channel is called).
+//! [`Execution`] (when a block's function for the channel is called) and,
+//! for indirect flow, its [`Unrouted`] policy (what happens to an item no
+//! listener hears).
 //!
-//! The core defines two channels:
+//! The core defines three channels:
 //!
-//! | Channel | Flow | Plane | Lifecycle | Loss | Execution |
-//! |---|---|---|---|---|---|
-//! | [`DATA`] | direct | `data` | [`AllClosed`] | [`Lossless`] | [`EveryRound`] |
-//! | [`MESSAGES`] | indirect | `control` | [`NeverCloses`] | [`Lossless`] | [`OnArrival`] |
+//! | Channel | Flow | Plane | Lifecycle | Loss | Execution | Unrouted |
+//! |---|---|---|---|---|---|---|
+//! | [`DATA`] | direct | `data` | [`AllClosed`] | [`Lossless`] | [`EveryRound`] | — |
+//! | [`MESSAGES`] | indirect | `control` | [`NeverCloses`] | [`Lossless`] | [`OnArrival`] | [`Discard`] |
+//! | [`ERRORS`] | indirect | `control` | [`NeverCloses`] | [`Lossless`] | [`OnArrival`] | [`LogUnheard`] |
+//!
+//! [`ERRORS`] carries [`ErrorReport`](crate::ErrorReport)s: blocks send
+//! them through an [`Emitter::errors`](crate::Emitter::errors), and the
+//! flowgraph sends its own (a queued change that failed, say).
 //!
 //! Extension authors define more with [`define`], and give their ports a
 //! channel with `on`, e.g. [`InputPort::on`](crate::InputPort::on). Spec
@@ -29,8 +36,8 @@ use std::fmt;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 pub use policy::{
-    Admit, AllClosed, AnyClosed, Call, DropNewest, DropOldest, EveryRound, Execution, Lifecycle,
-    Loss, Lossless, NeverCloses, OnArrival,
+    Admit, AllClosed, AnyClosed, Call, Discard, DropNewest, DropOldest, EveryRound, Execution,
+    Lifecycle, LogUnheard, Loss, Lossless, NeverCloses, OnArrival, Unheard, Unrouted,
 };
 
 /// The direct-flow channel every input and output is on unless its block
@@ -40,6 +47,10 @@ pub const DATA: &str = "data";
 /// The indirect-flow channel every listener and emitter is on unless its
 /// block says otherwise.
 pub const MESSAGES: &str = "messages";
+
+/// The indirect-flow channel for [`ErrorReport`](crate::ErrorReport)s.
+/// An error no listener hears is written to standard error.
+pub const ERRORS: &str = "errors";
 
 /// The plane that runs [`DATA`].
 pub const DATA_PLANE: &str = "data";
@@ -75,6 +86,7 @@ pub struct Channel {
     lifecycle: Arc<dyn Lifecycle>,
     loss: Arc<dyn Loss>,
     execution: Arc<dyn Execution>,
+    unrouted: Arc<dyn Unrouted>,
 }
 
 impl Channel {
@@ -82,7 +94,8 @@ impl Channel {
     /// a direct channel runs on the `data` plane and closes ports once
     /// all their streams have ended; an indirect one runs on the
     /// `control` plane, never closes ports, and calls a block's function
-    /// only when something arrived. Neither drops anything.
+    /// only when something arrived. Neither drops anything, and an item
+    /// no listener hears is dropped ([`Discard`]).
     pub fn new(name: &'static str, flow: Flow) -> Self {
         let (plane, lifecycle, execution): (&str, Arc<dyn Lifecycle>, Arc<dyn Execution>) =
             match flow {
@@ -100,7 +113,19 @@ impl Channel {
             lifecycle,
             loss: Arc::new(Lossless),
             execution,
+            unrouted: Arc::new(Discard),
         }
+    }
+
+    /// Gives the channel an unrouted policy.
+    pub fn unrouted(mut self, unrouted: impl Unrouted + 'static) -> Self {
+        self.unrouted = Arc::new(unrouted);
+        self
+    }
+
+    /// The channel's unrouted policy.
+    pub fn unrouted_policy(&self) -> &Arc<dyn Unrouted> {
+        &self.unrouted
     }
 
     /// Gives the channel an execution policy.
@@ -172,6 +197,9 @@ impl Channel {
         if let Some(execution) = &o.execution {
             channel.execution = execution.clone();
         }
+        if let Some(unrouted) = &o.unrouted {
+            channel.unrouted = unrouted.clone();
+        }
         channel
     }
 
@@ -195,6 +223,7 @@ pub struct Override {
     pub lifecycle: Option<Arc<dyn Lifecycle>>,
     pub loss: Option<Arc<dyn Loss>>,
     pub execution: Option<Arc<dyn Execution>>,
+    pub unrouted: Option<Arc<dyn Unrouted>>,
 }
 
 impl Override {
@@ -227,6 +256,12 @@ impl Override {
         self
     }
 
+    /// Replaces the channel's unrouted policy.
+    pub fn unrouted(mut self, unrouted: impl Unrouted + 'static) -> Self {
+        self.unrouted = Some(Arc::new(unrouted));
+        self
+    }
+
     /// Adds the parts of `other` that are set, replacing these.
     pub fn merge(&mut self, other: Override) {
         if other.plane.is_some() {
@@ -241,10 +276,13 @@ impl Override {
         if other.execution.is_some() {
             self.execution = other.execution;
         }
+        if other.unrouted.is_some() {
+            self.unrouted = other.unrouted;
+        }
     }
 
     /// Which aspects it changes: `"plane"`, `"lifecycle"`, `"loss"`,
-    /// `"execution"`.
+    /// `"execution"`, `"unrouted"`.
     pub fn aspects(&self) -> Vec<&'static str> {
         let mut aspects = Vec::new();
         if self.plane.is_some() {
@@ -258,6 +296,9 @@ impl Override {
         }
         if self.execution.is_some() {
             aspects.push("execution");
+        }
+        if self.unrouted.is_some() {
+            aspects.push("unrouted");
         }
         aspects
     }
@@ -307,12 +348,13 @@ impl fmt::Display for ChannelError {
 
 impl std::error::Error for ChannelError {}
 
-const BUILTIN: [&str; 2] = [DATA, MESSAGES];
+const BUILTIN: [&str; 3] = [DATA, MESSAGES, ERRORS];
 
 static REGISTRY: LazyLock<RwLock<Vec<Channel>>> = LazyLock::new(|| {
     RwLock::new(vec![
         Channel::new(DATA, Flow::Direct),
         Channel::new(MESSAGES, Flow::Indirect),
+        Channel::new(ERRORS, Flow::Indirect).unrouted(LogUnheard),
     ])
 });
 

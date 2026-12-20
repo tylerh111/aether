@@ -73,7 +73,7 @@ pub mod variable;
 
 pub use block::{Block, BlockReport, ChannelCx, Handler, WorkStatus};
 pub use flowgraph::{BlockId, ConnectError, Edit, Flowgraph};
-pub use indirect::{Emitter, Listener};
+pub use indirect::{Emitter, ErrorReport, Listener};
 pub use port::{InputPort, OutputPort};
 
 /// The Rust examples in the guides under `docs/aether/`, compiled and

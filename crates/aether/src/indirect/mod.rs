@@ -4,8 +4,8 @@
 //!
 //! In direct flow, an output is wired to an input and carries the data
 //! stream. Indirect flow carries messages: events and control, such as
-//! alerts, parameter changes and status. Today its only channel is
-//! `messages`.
+//! alerts, parameter changes and status. The core's channels for it are
+//! `messages` and `errors` (for [`ErrorReport`]s); see [`crate::channel`].
 //!
 //! An [`Emitter`] delivers a clone of every message it sends to each
 //! [`Listener`] connected to it, the same fan-out as
@@ -31,8 +31,10 @@
 mod emitter;
 mod envelope;
 mod listener;
+mod report;
 
 pub use emitter::Emitter;
 pub(crate) use emitter::PayloadCheck;
 pub use envelope::{Envelope, Source};
 pub use listener::Listener;
+pub use report::ErrorReport;
