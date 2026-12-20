@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::queue::{AnyQueue, Queue};
+use crate::channel::{self, Channel};
 
 /// One input socket on a block: a private queue that only the owning
 /// block's [`InputPort::pop`] ever reads from.
@@ -15,6 +16,7 @@ pub struct InputPort {
     pub(super) queue: Rc<RefCell<dyn AnyQueue>>,
     type_id: TypeId,
     type_name: &'static str,
+    channel: &'static str,
 }
 
 impl InputPort {
@@ -25,7 +27,28 @@ impl InputPort {
             queue: Rc::new(RefCell::new(Queue::<T>::new())),
             type_id: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
+            channel: channel::DATA,
         }
+    }
+
+    /// Puts the port on direct-flow channel `channel` instead of
+    /// [`channel::DATA`]. See [`crate::channel`].
+    pub fn on(mut self, channel: &'static str) -> Self {
+        self.channel = channel;
+        self
+    }
+
+    /// The channel the port is on.
+    pub fn channel(&self) -> &'static str {
+        self.channel
+    }
+
+    /// Takes `channel`'s policies.
+    pub(crate) fn apply(&self, channel: &Channel) {
+        self.queue.borrow_mut().set_policies(
+            channel.lifecycle_policy().clone(),
+            channel.loss_policy().clone(),
+        );
     }
 
     /// The [`TypeId`] of the items carried by this port, used by

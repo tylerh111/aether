@@ -2,6 +2,8 @@ use std::any::TypeId;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::channel;
+
 use super::listener::Listener;
 use super::queue::AnyQueue;
 
@@ -21,6 +23,7 @@ pub struct Emitter {
     subscribers: Rc<RefCell<Vec<SubscriberQueue>>>,
     type_id: TypeId,
     type_name: &'static str,
+    channel: &'static str,
 }
 
 impl Emitter {
@@ -30,7 +33,20 @@ impl Emitter {
             subscribers: Rc::new(RefCell::new(Vec::new())),
             type_id: TypeId::of::<M>(),
             type_name: std::any::type_name::<M>(),
+            channel: channel::MESSAGES,
         }
+    }
+
+    /// Puts the port on indirect-flow channel `channel` instead of
+    /// [`channel::MESSAGES`]. See [`crate::channel`].
+    pub fn on(mut self, channel: &'static str) -> Self {
+        self.channel = channel;
+        self
+    }
+
+    /// The channel the port is on.
+    pub fn channel(&self) -> &'static str {
+        self.channel
     }
 
     /// The [`TypeId`] of the messages this emitter sends, used by

@@ -2,6 +2,8 @@ use std::any::TypeId;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::channel::{self, Channel};
+
 use super::queue::{AnyQueue, Queue};
 
 /// One listener on a block: a private queue that only the owning
@@ -19,6 +21,7 @@ pub struct Listener {
     pub(super) queue: Rc<RefCell<dyn AnyQueue>>,
     type_id: TypeId,
     type_name: &'static str,
+    channel: &'static str,
 }
 
 impl Listener {
@@ -36,7 +39,28 @@ impl Listener {
             queue: Rc::new(RefCell::new(Queue::<M>::new(capacity))),
             type_id: TypeId::of::<M>(),
             type_name: std::any::type_name::<M>(),
+            channel: channel::MESSAGES,
         }
+    }
+
+    /// Puts the port on indirect-flow channel `channel` instead of
+    /// [`channel::MESSAGES`]. See [`crate::channel`].
+    pub fn on(mut self, channel: &'static str) -> Self {
+        self.channel = channel;
+        self
+    }
+
+    /// The channel the port is on.
+    pub fn channel(&self) -> &'static str {
+        self.channel
+    }
+
+    /// Takes `channel`'s loss policy, used unless the listener has a
+    /// capacity of its own.
+    pub(crate) fn apply(&self, channel: &Channel) {
+        self.queue
+            .borrow_mut()
+            .set_channel_loss(channel.loss_policy().clone());
     }
 
     /// The [`TypeId`] of the messages this listener accepts, used by

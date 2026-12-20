@@ -5,6 +5,7 @@ use std::rc::Rc;
 use super::input::InputPort;
 use super::queue::AnyQueue;
 use super::queue::Queue;
+use crate::channel;
 
 type SubscriberQueue = Rc<RefCell<dyn AnyQueue>>;
 
@@ -20,6 +21,7 @@ pub struct OutputPort {
     closed: Rc<Cell<bool>>,
     type_id: TypeId,
     type_name: &'static str,
+    channel: &'static str,
 }
 
 impl OutputPort {
@@ -31,7 +33,20 @@ impl OutputPort {
             closed: Rc::new(Cell::new(false)),
             type_id: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
+            channel: channel::DATA,
         }
+    }
+
+    /// Puts the port on direct-flow channel `channel` instead of
+    /// [`channel::DATA`]. See [`crate::channel`].
+    pub fn on(mut self, channel: &'static str) -> Self {
+        self.channel = channel;
+        self
+    }
+
+    /// The channel the port is on.
+    pub fn channel(&self) -> &'static str {
+        self.channel
     }
 
     /// The [`TypeId`] of the items carried by this port, used by
@@ -58,7 +73,7 @@ impl OutputPort {
             let queue = guard.as_any_mut().downcast_mut::<Queue<T>>().expect(
                 "aether: port item type mismatch (should have been caught at connect time)",
             );
-            queue.items.push_back(item.clone());
+            queue.push(item.clone());
         }
     }
 

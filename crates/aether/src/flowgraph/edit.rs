@@ -38,6 +38,7 @@ use std::sync::{Arc, Weak};
 
 use crate::Block;
 use crate::catalog;
+use crate::channel::ChannelError;
 use crate::control::{BlockRef, Shared};
 use crate::spec::Params;
 
@@ -96,6 +97,15 @@ pub enum EditError {
     Incompatible { block: String, message: String },
     /// A new block couldn't be built.
     Build { block: String, message: String },
+    /// A new block has a port on a channel that isn't defined, or on a
+    /// channel of the other flow.
+    Channel(ChannelError),
+}
+
+impl From<ChannelError> for EditError {
+    fn from(e: ChannelError) -> Self {
+        EditError::Channel(e)
+    }
 }
 
 impl fmt::Display for EditError {
@@ -114,6 +124,7 @@ impl fmt::Display for EditError {
             EditError::Build { block, message } => {
                 write!(f, "can't build block '{block}': {message}")
             }
+            EditError::Channel(e) => e.fmt(f),
         }
     }
 }

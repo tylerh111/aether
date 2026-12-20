@@ -97,6 +97,8 @@ had a tagged release yet, so everything sits under Unreleased.
 - C: `AetherEdit` (`aether_flowgraph_edit` / `aether_handle_edit`, `aether_edit_add` / `replace` / `remove` / `connect` / `disconnect` / `connect_message` / `disconnect_message` / `free`, `aether_flowgraph_apply`, `aether_handle_apply`), `aether_flowgraph_remove` / `replace` / `replace_block` / `disconnect` / `disconnect_message` / `connections_json` / `is_done` / `run_until_stopped`, and `aether_handle_add` / `replace` / `remove` / `connect` / `disconnect` / `connect_message` / `disconnect_message` / `on_finished`.
 - Python and C guide sections on changing the graph.
 
+- `channel` module: channels, named sets of rules every port belongs to. Each names its `Flow` (direct or indirect), its plane, and its policies: a `Lifecycle` (`AllClosed`, `AnyClosed`, `NeverCloses`) and a `Loss` (`Lossless`, `DropOldest`, `DropNewest`). The core defines `data` and `messages`; extension authors define more with `channel::define`, put ports on them with `on` (`InputPort`, `OutputPort`, `Listener`, `Emitter`), and register policies by name with `channel::policy::register_loss` / `register_lifecycle`. `Flowgraph::override_channel` changes a channel's plane or policies for one flowgraph, and `Flowgraph::channel` / `channel_overrides` report them. An edit adding a block whose port is on an unknown channel, or one of the other flow, fails with `EditError::Channel`. Guide: `docs/aether/flows.md`.
+
 ### Changed
 
 - New dependencies: `serde`, `serde_json`, `toml`, and `quick-xml`, used by the spec loader.

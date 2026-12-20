@@ -60,6 +60,7 @@
 pub mod block;
 pub mod blocks;
 pub mod catalog;
+pub mod channel;
 pub mod control;
 pub mod dynamic;
 pub mod flowgraph;
@@ -88,4 +89,6 @@ mod guide_doctests {
     struct LiveControl;
     #[doc = include_str!("../../../docs/aether/file-formats.md")]
     struct FileFormats;
+    #[doc = include_str!("../../../docs/aether/flows.md")]
+    struct Flows;
 }

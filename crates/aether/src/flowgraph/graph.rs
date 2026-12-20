@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::block::{Block, WorkStatus};
 use crate::catalog::{self, BlockParams, Built, Control, ParamDescriptor};
+use crate::channel::{self, Channel, ChannelError, Flow, Override};
 use crate::control::{
     BlockRef, ControlError, HOOK_DEPTH, Handle, IntoTarget, LiveVariable, ParamError, Pending,
     Shared, Target, Writer,
@@ -76,6 +77,7 @@ pub struct Flowgraph {
     /// has reserved but not added yet).
     slots: Vec<Option<Slot>>,
     connections: Vec<Connection>,
+    channels: channel::Table,
     control: Arc<Shared>,
 }
 
@@ -101,6 +103,7 @@ impl Flowgraph {
         Self {
             slots: Vec::new(),
             connections: Vec::new(),
+            channels: channel::Table::default(),
             control: Arc::new(Shared::default()),
         }
     }
@@ -156,11 +159,107 @@ impl Flowgraph {
         id
     }
 
+    /// Puts `block` in slot `id`. Panics if one of its ports is on a
+    /// channel that isn't defined, or on a channel of the other flow;
+    /// edits check this first.
     fn put(&mut self, id: BlockId, block: Box<dyn Block>) {
+        if let Err(e) = self.attach(block.as_ref()) {
+            panic!("aether: can't add block '{}': {e}", block.name());
+        }
         if self.slots.len() <= id.0 {
             self.slots.resize_with(id.0 + 1, || None);
         }
         self.slots[id.0] = Some(Slot { block, done: false });
+    }
+
+    /// Checks that every port of `block` is on a defined channel of its
+    /// flow, and gives each receiving port its channel's policies.
+    fn attach(&self, block: &dyn Block) -> Result<(), ChannelError> {
+        self.check_channels(block)?;
+        for i in 0..block.num_inputs() {
+            let input = block.input(i);
+            input.apply(&self.channels.get(input.channel())?);
+        }
+        for i in 0..block.num_listeners() {
+            let listener = block.listener(i);
+            listener.apply(&self.channels.get(listener.channel())?);
+        }
+        Ok(())
+    }
+
+    /// Checks that every port of `block` is on a defined channel of its
+    /// flow.
+    fn check_channels(&self, block: &dyn Block) -> Result<(), ChannelError> {
+        let check = |port: String, name: &str, flow: Flow| {
+            let channel = self.channels.get(name)?;
+            if channel.flow() == flow {
+                return Ok(());
+            }
+            Err(ChannelError::WrongFlow {
+                block: block.name().to_string(),
+                port,
+                channel: name.to_string(),
+                flow: channel.flow(),
+            })
+        };
+        for i in 0..block.num_inputs() {
+            check(format!("input {i}"), block.input(i).channel(), Flow::Direct)?;
+        }
+        for i in 0..block.num_outputs() {
+            check(
+                format!("output {i}"),
+                block.output(i).channel(),
+                Flow::Direct,
+            )?;
+        }
+        for i in 0..block.num_listeners() {
+            check(
+                format!("listener {i}"),
+                block.listener(i).channel(),
+                Flow::Indirect,
+            )?;
+        }
+        for i in 0..block.num_emitters() {
+            check(
+                format!("emitter {i}"),
+                block.emitter(i).channel(),
+                Flow::Indirect,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Overrides channel `name`'s plane or policies for this flowgraph,
+    /// on top of any earlier override. Every port on the channel follows
+    /// at once. Spec authors can't define channels, only override them;
+    /// see [`crate::channel`].
+    pub fn override_channel(&mut self, name: &str, o: Override) -> Result<(), ChannelError> {
+        let channel = self.channels.set(name, o)?;
+        for slot in self.slots.iter().flatten() {
+            let block = slot.block.as_ref();
+            for i in 0..block.num_inputs() {
+                if block.input(i).channel() == name {
+                    block.input(i).apply(&channel);
+                }
+            }
+            for i in 0..block.num_listeners() {
+                if block.listener(i).channel() == name {
+                    block.listener(i).apply(&channel);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Channel `name` as this flowgraph uses it, with its overrides.
+    pub fn channel(&self, name: &str) -> Result<Channel, ChannelError> {
+        self.channels.get(name)
+    }
+
+    /// Every channel this flowgraph overrides, and how, in the order
+    /// they were first overridden.
+    pub fn channel_overrides(&self) -> Vec<(String, Override)> {
+        self.channels.overrides().to_vec()
     }
 
     /// Builds a block of catalog kind `kind` called `name` (see
@@ -586,6 +685,7 @@ impl Flowgraph {
             let step = match op {
                 Op::Add { id, recipe } => {
                     let fresh = self.build(id, recipe, &mut given)?;
+                    self.check_channels(fresh.block.as_ref())?;
                     shadow
                         .ports
                         .insert(id, Some(Ports::of(fresh.block.as_ref())));
@@ -594,6 +694,7 @@ impl Flowgraph {
                 Op::Replace { block, recipe } => {
                     let id = self.resolve(&shadow, &block)?;
                     let fresh = self.build(id, recipe, &mut given)?;
+                    self.check_channels(fresh.block.as_ref())?;
                     let ports = Ports::of(fresh.block.as_ref());
                     let touching: Vec<Connection> = shadow
                         .connections
@@ -801,6 +902,8 @@ impl Flowgraph {
                 }
                 Step::Replace { id, fresh } => {
                     let touching = self.unlink_all(id);
+                    self.attach(fresh.block.as_ref())
+                        .expect("checked by the edit");
                     let slot = self.slots[id.0].as_mut().expect("checked by the edit");
                     let previous = std::mem::replace(&mut slot.block, fresh.block);
                     slot.done = false;

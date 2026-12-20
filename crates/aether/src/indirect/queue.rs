@@ -10,6 +10,9 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
+use std::sync::Arc;
+
+use crate::channel::{Admit, DropOldest, Loss, Lossless};
 
 pub(super) trait AnyQueue: Any {
     fn as_any_mut(&mut self) -> &mut dyn Any;
@@ -17,29 +20,39 @@ pub(super) trait AnyQueue: Any {
     /// Moves every waiting message to `other`, which must carry the
     /// same message type.
     fn move_into(&mut self, other: &mut dyn AnyQueue);
+    /// Takes the loss policy of the listener's channel, used unless the
+    /// listener has a capacity of its own.
+    fn set_channel_loss(&mut self, loss: Arc<dyn Loss>);
 }
 
 pub(super) struct Queue<T> {
     pub(super) items: VecDeque<T>,
-    /// `None` = unbounded. `Some(n)` = pushing past `n` items drops the
-    /// oldest one first (bounded backpressure for a control-plane
-    /// channel, unlike the lossless direct ports).
-    capacity: Option<usize>,
+    /// The listener's own loss policy, from its capacity; wins over
+    /// `channel`.
+    own: Option<Arc<dyn Loss>>,
+    /// The loss policy of the listener's channel.
+    channel: Arc<dyn Loss>,
 }
 
 impl<T> Queue<T> {
+    /// A queue holding at most `capacity` messages, dropping the oldest
+    /// once full, if given; otherwise following its channel.
     pub(super) fn new(capacity: Option<usize>) -> Self {
         Queue {
             items: VecDeque::new(),
-            capacity,
+            own: capacity.map(|capacity| Arc::new(DropOldest { capacity }) as Arc<dyn Loss>),
+            channel: Arc::new(Lossless),
         }
     }
 
     pub(super) fn push(&mut self, item: T) {
-        if let Some(cap) = self.capacity {
-            while self.items.len() >= cap {
+        let loss = self.own.as_ref().unwrap_or(&self.channel);
+        match loss.admit(self.items.len()) {
+            Admit::Keep => {}
+            Admit::DropOldest => {
                 self.items.pop_front();
             }
+            Admit::DropNew => return,
         }
         self.items.push_back(item);
     }
@@ -62,5 +75,9 @@ impl<T: 'static> AnyQueue for Queue<T> {
         for item in self.items.drain(..) {
             other.push(item);
         }
+    }
+
+    fn set_channel_loss(&mut self, loss: Arc<dyn Loss>) {
+        self.channel = loss;
     }
 }

@@ -3,6 +3,9 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
+use std::sync::Arc;
+
+use crate::channel::{Admit, AllClosed, Lifecycle, Loss};
 
 pub(super) trait AnyQueue: Any {
     fn as_any_mut(&mut self) -> &mut dyn Any;
@@ -17,6 +20,8 @@ pub(super) trait AnyQueue: Any {
     /// Moves every buffered item to the back of `other`, which must carry
     /// the same item type. Returns how many moved.
     fn move_into(&mut self, other: &mut dyn AnyQueue) -> usize;
+    /// Takes the policies of the port's channel.
+    fn set_policies(&mut self, lifecycle: Arc<dyn Lifecycle>, loss: Arc<dyn Loss>);
 }
 
 pub(super) struct Queue<T> {
@@ -25,6 +30,9 @@ pub(super) struct Queue<T> {
     upstreams: usize,
     /// How many of those have closed.
     closed: usize,
+    lifecycle: Arc<dyn Lifecycle>,
+    /// `None` when the channel never drops, so pushing needn't ask.
+    loss: Option<Arc<dyn Loss>>,
 }
 
 impl<T> Queue<T> {
@@ -33,7 +41,23 @@ impl<T> Queue<T> {
             items: VecDeque::new(),
             upstreams: 0,
             closed: 0,
+            lifecycle: Arc::new(AllClosed),
+            loss: None,
         }
+    }
+
+    /// Adds `item`, as the loss policy allows.
+    pub(super) fn push(&mut self, item: T) {
+        if let Some(loss) = &self.loss {
+            match loss.admit(self.items.len()) {
+                Admit::Keep => {}
+                Admit::DropOldest => {
+                    self.items.pop_front();
+                }
+                Admit::DropNew => return,
+            }
+        }
+        self.items.push_back(item);
     }
 }
 
@@ -47,7 +71,7 @@ impl<T: 'static> AnyQueue for Queue<T> {
     }
 
     fn is_closed(&self) -> bool {
-        self.upstreams > 0 && self.closed == self.upstreams
+        self.lifecycle.is_closed(self.upstreams, self.closed)
     }
 
     fn upstream_closed(&mut self, closed: bool) {
@@ -83,7 +107,14 @@ impl<T: 'static> AnyQueue for Queue<T> {
             .downcast_mut::<Queue<T>>()
             .expect("aether: port item type mismatch (should have been checked)");
         let moved = self.items.len();
-        other.items.append(&mut self.items);
+        for item in self.items.drain(..) {
+            other.push(item);
+        }
         moved
+    }
+
+    fn set_policies(&mut self, lifecycle: Arc<dyn Lifecycle>, loss: Arc<dyn Loss>) {
+        self.lifecycle = lifecycle;
+        self.loss = (!loss.is_lossless()).then_some(loss);
     }
 }
