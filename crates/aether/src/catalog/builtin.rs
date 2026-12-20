@@ -176,7 +176,7 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         )
         .input::<f32>()
         .output::<f32>()
-        .message_output::<String>()
+        .emitter::<String>()
         .build_with(|ctx| Ok(Box::new(Threshold::new(ctx.name(), ctx.f32("threshold")?)))),
         select::<f32>("select_f32"),
         select::<i32>("select_i32"),
@@ -200,7 +200,7 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
         print_sink::<i32>("print_sink_i32"),
         print_sink::<f32>("print_sink_f32"),
         BlockDescriptor::new("message_log", Sink, "Prints every message it receives.")
-            .message_input::<String>()
+            .listener::<String>()
             .build_with(|ctx| {
                 let mut log = MessageLog::new(ctx.name());
                 if let Some(capacity) = ctx.message_capacity() {
@@ -220,7 +220,7 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
             "What to change: block:param for a param of a block in the same scope, or the name of a live variable visible here.",
         ))
         .param(setter_value_param())
-        .message_input::<String>()
+        .listener::<String>()
         .build_with(|ctx| {
             let target = match Target::parse(&ctx.string("target")?) {
                 Ok(Target::Param {
@@ -257,7 +257,7 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
             "The live param to change.",
         ))
         .param(setter_value_param())
-        .message_input::<String>()
+        .listener::<String>()
         .build_with(|ctx| {
             let target = Target::param(ctx.block_path(&ctx.string("block")?), ctx.string("param")?);
             build_setter(ctx, target)
@@ -274,7 +274,7 @@ pub(super) fn descriptors() -> Vec<BlockDescriptor> {
             "The live variable to change, as named in this scope.",
         ))
         .param(setter_value_param())
-        .message_input::<String>()
+        .listener::<String>()
         .build_with(|ctx| {
             let name = ctx.string("variable")?;
             let variable = live_variable(ctx, "variable", &name)?;

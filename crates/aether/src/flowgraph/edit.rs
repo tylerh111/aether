@@ -45,14 +45,15 @@ use crate::spec::Params;
 use super::Flowgraph;
 use super::block_id::BlockId;
 
-/// Which of a block's two kinds of port a [`Connection`] joins.
+/// Which flow a [`Connection`] belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConnectionKind {
-    /// A data output to a data input ([`Flowgraph::connect`]).
-    Data,
-    /// A message outbox to a message inbox
+    /// Direct flow: an output wired to an input
+    /// ([`Flowgraph::connect`]).
+    Direct,
+    /// Indirect flow: an emitter to a listener
     /// ([`Flowgraph::connect_message`]).
-    Message,
+    Indirect,
 }
 
 /// One connection in a flowgraph: output `src_port` of `src` to input
@@ -318,7 +319,7 @@ impl Edit {
         self
     }
 
-    /// Connects data output `src_port` of `src` to input `dst_port` of
+    /// Connects output `src_port` of `src` to input `dst_port` of
     /// `dst`; see [`Flowgraph::connect`].
     pub fn connect(
         &mut self,
@@ -327,10 +328,10 @@ impl Edit {
         dst: impl Into<BlockRef>,
         dst_port: usize,
     ) -> &mut Self {
-        self.link(ConnectionKind::Data, src, src_port, dst, dst_port, true)
+        self.link(ConnectionKind::Direct, src, src_port, dst, dst_port, true)
     }
 
-    /// Disconnects data output `src_port` of `src` from input
+    /// Disconnects output `src_port` of `src` from input
     /// `dst_port` of `dst`.
     pub fn disconnect(
         &mut self,
@@ -339,10 +340,10 @@ impl Edit {
         dst: impl Into<BlockRef>,
         dst_port: usize,
     ) -> &mut Self {
-        self.link(ConnectionKind::Data, src, src_port, dst, dst_port, false)
+        self.link(ConnectionKind::Direct, src, src_port, dst, dst_port, false)
     }
 
-    /// Connects message outbox `src_port` of `src` to inbox `dst_port`
+    /// Connects emitter `src_port` of `src` to listener `dst_port`
     /// of `dst`; see [`Flowgraph::connect_message`].
     pub fn connect_message(
         &mut self,
@@ -351,10 +352,10 @@ impl Edit {
         dst: impl Into<BlockRef>,
         dst_port: usize,
     ) -> &mut Self {
-        self.link(ConnectionKind::Message, src, src_port, dst, dst_port, true)
+        self.link(ConnectionKind::Indirect, src, src_port, dst, dst_port, true)
     }
 
-    /// Disconnects message outbox `src_port` of `src` from inbox
+    /// Disconnects emitter `src_port` of `src` from listener
     /// `dst_port` of `dst`.
     pub fn disconnect_message(
         &mut self,
@@ -363,7 +364,14 @@ impl Edit {
         dst: impl Into<BlockRef>,
         dst_port: usize,
     ) -> &mut Self {
-        self.link(ConnectionKind::Message, src, src_port, dst, dst_port, false)
+        self.link(
+            ConnectionKind::Indirect,
+            src,
+            src_port,
+            dst,
+            dst_port,
+            false,
+        )
     }
 
     fn link(
@@ -426,8 +434,8 @@ fn find_kind(kind: &str) -> Result<&'static catalog::BlockDescriptor, EditError>
 pub(crate) struct Ports {
     pub(crate) inputs: Vec<(TypeId, &'static str)>,
     pub(crate) outputs: Vec<(TypeId, &'static str)>,
-    pub(crate) message_inputs: Vec<(TypeId, &'static str)>,
-    pub(crate) message_outputs: Vec<(TypeId, &'static str)>,
+    pub(crate) listeners: Vec<(TypeId, &'static str)>,
+    pub(crate) emitters: Vec<(TypeId, &'static str)>,
 }
 
 impl Ports {
@@ -439,15 +447,15 @@ impl Ports {
             outputs: (0..block.num_outputs())
                 .map(|i| (block.output(i).type_id(), block.output(i).type_name()))
                 .collect(),
-            message_inputs: (0..block.num_message_inputs())
+            listeners: (0..block.num_listeners())
                 .map(|i| {
-                    let p = block.message_input(i);
+                    let p = block.listener(i);
                     (p.type_id(), p.type_name())
                 })
                 .collect(),
-            message_outputs: (0..block.num_message_outputs())
+            emitters: (0..block.num_emitters())
                 .map(|i| {
-                    let p = block.message_output(i);
+                    let p = block.emitter(i);
                     (p.type_id(), p.type_name())
                 })
                 .collect(),
@@ -463,10 +471,10 @@ impl Ports {
         port: usize,
     ) -> Result<(TypeId, &'static str), String> {
         let (list, what) = match (kind, out) {
-            (ConnectionKind::Data, true) => (&self.outputs, "output"),
-            (ConnectionKind::Data, false) => (&self.inputs, "input"),
-            (ConnectionKind::Message, true) => (&self.message_outputs, "message output"),
-            (ConnectionKind::Message, false) => (&self.message_inputs, "message input"),
+            (ConnectionKind::Direct, true) => (&self.outputs, "output"),
+            (ConnectionKind::Direct, false) => (&self.inputs, "input"),
+            (ConnectionKind::Indirect, true) => (&self.emitters, "emitter"),
+            (ConnectionKind::Indirect, false) => (&self.listeners, "listener"),
         };
         list.get(port)
             .copied()

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aether::control::ParamError;
-use aether::message::{MessageInbox, MessageOutbox};
+use aether::indirect::{Emitter, Listener};
 use aether::variable::Value;
 use aether::{Block, BlockReport, InputPort, OutputPort, WorkStatus};
 use pyo3::exceptions::{PyLookupError, PyTypeError};
@@ -28,9 +28,9 @@ pub struct PyBlock {
     // `Flowgraph::connect` on these wires up what Python sees.
     inputs: Vec<InputPort>,
     outputs: Vec<OutputPort>,
-    inboxes: Vec<MessageInbox>,
+    inboxes: Vec<Listener>,
     inbox_types: Vec<PortType>,
-    outboxes: Vec<MessageOutbox>,
+    outboxes: Vec<Emitter>,
     has_handle_messages: bool,
     has_report: bool,
     has_set_param: bool,
@@ -159,19 +159,19 @@ impl Block for PyBlock {
         &self.outputs[idx]
     }
 
-    fn num_message_inputs(&self) -> usize {
+    fn num_listeners(&self) -> usize {
         self.inboxes.len()
     }
 
-    fn num_message_outputs(&self) -> usize {
+    fn num_emitters(&self) -> usize {
         self.outboxes.len()
     }
 
-    fn message_input(&self, idx: usize) -> &MessageInbox {
+    fn listener(&self, idx: usize) -> &Listener {
         &self.inboxes[idx]
     }
 
-    fn message_output(&self, idx: usize) -> &MessageOutbox {
+    fn emitter(&self, idx: usize) -> &Emitter {
         &self.outboxes[idx]
     }
 

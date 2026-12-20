@@ -1,22 +1,22 @@
 use std::any::Any;
 
 use crate::block::{Block, BlockReport, WorkStatus};
-use crate::message::MessageInbox;
+use crate::indirect::Listener;
 use crate::port::{InputPort, OutputPort};
 
-/// Prints every message it receives to stdout. Has no data ports at all
+/// Prints every message it receives to stdout. Has no direct ports at all
 /// — a pure message consumer.
 ///
 /// Mirrors [`crate::blocks::PrintSink`], but for the message channel
-/// instead of the data flow. Since it has no data to ever process,
+/// instead of the direct flow. Since it has no data to ever process,
 /// [`Block::work`] reports [`WorkStatus::Done`] on its very first call —
 /// the documented pattern for a message-only block — but it keeps
 /// receiving [`Block::handle_messages`] calls every round regardless,
 /// since [`crate::Flowgraph::run`]'s message pass doesn't consult a
-/// block's data-done status (see the [`crate::message`] module docs).
+/// block's data-done status (see the [`crate::indirect`] module docs).
 pub struct MessageLog {
     name: String,
-    inbox: MessageInbox,
+    listener: Listener,
     received: usize,
     last: Option<String>,
 }
@@ -27,16 +27,16 @@ impl MessageLog {
         let name = name.into();
         Self {
             name,
-            inbox: MessageInbox::new::<String>(),
+            listener: Listener::new::<String>(),
             received: 0,
             last: None,
         }
     }
 
-    /// Bounds this sink's inbox to at most `capacity` waiting messages,
+    /// Bounds this sink's listener to at most `capacity` waiting messages,
     /// dropping the oldest once full instead of growing unbounded.
     pub fn with_message_capacity(mut self, capacity: usize) -> Self {
-        self.inbox = MessageInbox::with_capacity::<String>(Some(capacity));
+        self.listener = Listener::with_capacity::<String>(Some(capacity));
         self
     }
 }
@@ -72,17 +72,17 @@ impl Block for MessageLog {
         WorkStatus::Done
     }
 
-    fn num_message_inputs(&self) -> usize {
+    fn num_listeners(&self) -> usize {
         1
     }
 
-    fn message_input(&self, idx: usize) -> &MessageInbox {
-        assert_eq!(idx, 0, "{}: only has message input port 0", self.name);
-        &self.inbox
+    fn listener(&self, idx: usize) -> &Listener {
+        assert_eq!(idx, 0, "{}: only has listener 0", self.name);
+        &self.listener
     }
 
     fn handle_messages(&mut self) {
-        while let Some(message) = self.inbox.try_recv::<String>() {
+        while let Some(message) = self.listener.try_recv::<String>() {
             println!("[{}] {message}", self.name);
             self.received += 1;
             self.last = Some(message);

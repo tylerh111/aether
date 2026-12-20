@@ -1,4 +1,4 @@
-//! Typed, type-erased connections between blocks.
+//! Direct flow: typed, type-erased connections between blocks.
 //!
 //! An [`OutputPort`] broadcasts every pushed item to all of its
 //! connected [`InputPort`]s — one output may fan out to any number of

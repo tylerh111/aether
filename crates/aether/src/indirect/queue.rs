@@ -1,5 +1,5 @@
 //! The type-erased queue shared, via `Rc<RefCell<_>>`, between a
-//! [`super::MessageOutbox`] and every [`super::MessageInbox`] connected
+//! [`super::Emitter`] and every [`super::Listener`] connected
 //! to it.
 //!
 //! Deliberately not shared with [`crate::port::queue`], even though the
@@ -23,7 +23,7 @@ pub(super) struct Queue<T> {
     pub(super) items: VecDeque<T>,
     /// `None` = unbounded. `Some(n)` = pushing past `n` items drops the
     /// oldest one first (bounded backpressure for a control-plane
-    /// channel, unlike the lossless data ports).
+    /// channel, unlike the lossless direct ports).
     capacity: Option<usize>,
 }
 

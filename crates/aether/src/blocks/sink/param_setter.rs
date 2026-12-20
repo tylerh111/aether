@@ -2,7 +2,7 @@ use std::any::Any;
 
 use crate::block::{Block, BlockReport, WorkStatus};
 use crate::control::{Handle, Target};
-use crate::message::MessageInbox;
+use crate::indirect::Listener;
 use crate::port::{InputPort, OutputPort};
 use crate::variable::Value;
 
@@ -22,7 +22,7 @@ pub struct ParamSetter {
     handle: Handle,
     target: Target,
     value: Option<String>,
-    inbox: MessageInbox,
+    listener: Listener,
     applied: usize,
     last: Option<String>,
 }
@@ -41,15 +41,15 @@ impl ParamSetter {
             handle,
             target,
             value,
-            inbox: MessageInbox::new::<String>(),
+            listener: Listener::new::<String>(),
             applied: 0,
             last: None,
         }
     }
 
-    /// Caps the inbox at `capacity` messages, dropping the oldest.
+    /// Caps the listener at `capacity` messages, dropping the oldest.
     pub fn with_message_capacity(mut self, capacity: usize) -> Self {
-        self.inbox = MessageInbox::with_capacity::<String>(Some(capacity));
+        self.listener = Listener::with_capacity::<String>(Some(capacity));
         self
     }
 
@@ -95,17 +95,17 @@ impl Block for ParamSetter {
         WorkStatus::Done
     }
 
-    fn num_message_inputs(&self) -> usize {
+    fn num_listeners(&self) -> usize {
         1
     }
 
-    fn message_input(&self, idx: usize) -> &MessageInbox {
-        assert_eq!(idx, 0, "{}: only has message input port 0", self.name);
-        &self.inbox
+    fn listener(&self, idx: usize) -> &Listener {
+        assert_eq!(idx, 0, "{}: only has listener 0", self.name);
+        &self.listener
     }
 
     fn handle_messages(&mut self) {
-        while let Some(message) = self.inbox.try_recv::<String>() {
+        while let Some(message) = self.listener.try_recv::<String>() {
             let text = self.value.clone().unwrap_or(message);
             match self.handle.set(&self.target, Value::String(text.clone())) {
                 Ok(()) => {

@@ -35,8 +35,8 @@ The same goes for the optional **Python** and **C** bindings, which can also imp
 | Core | Live editing | Add, remove, and replace blocks and connections between runs or while running, with an all-or-nothing `Edit` from the flowgraph or a `Handle`. Taking a block's upstream away never ends its stream: the input waits for a new one. `run_until_stopped` keeps a flowgraph running for changes, and `Handle::on_finished` can replace a source that ran out. See [Changing the graph while it runs](docs/aether/live-control.md#changing-the-graph-while-it-runs). |
 | Core | Fan-out | One output can feed any number of inputs. Each input receives a clone of every item. |
 | Core | Multi-input blocks | Inputs are paired element-wise, and the extra items on the longer stream are dropped when the shorter one closes. |
-| Messages | Message ports | Typed `MessageOutbox` → `MessageInbox` connections, separate from data ports, handled in their own pass each round. |
-| Messages | Inbox capacity | Optional bounded inbox that drops the oldest message when full. Configured with `settings.message_buffer`. |
+| Messages | Indirect flow | Typed `Emitter` → `Listener` connections, separate from direct flow, handled in their own pass each round. |
+| Messages | Listener capacity | Optional bounded listener that drops the oldest message when full. Configured with `settings.message_buffer`. |
 | Sources | In-memory and signal | `VectorSource`, `SignalSource` (sine tone). |
 | Sources | Files and streams | `BinaryFileSource`, `CsvFileSource`, `AetherFileSource`, `StdinSource`. |
 | Sources | Threaded / network | `ThreadedSource` (any blocking generator on a background thread), `TcpLineSource`. |
@@ -278,7 +278,7 @@ Every change is recorded in [CHANGES.md](CHANGES.md).
 ## Roadmap
 
 - **Core engine**
-  - [ ] Count a round as progress only when a block actually drains its inbox, so a block that ignores its messages can't hang a run.
+  - [ ] Count a round as progress only when a block actually drains a listener, so a block that ignores its messages can't hang a run.
   - [ ] Keep running while a threaded source is still alive, so a slow producer on its own isn't cut off early.
   - [ ] Order blocks upstream-first automatically instead of relying on the order they were added.
   - [ ] Check a graph before it runs and report unconnected inputs and outputs.

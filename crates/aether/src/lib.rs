@@ -12,10 +12,11 @@
 //! [`Flowgraph::connect`]): pushing to it delivers a clone of each item
 //! to every connected input.
 //!
-//! Blocks also have a second, independent channel: [`message`]s, sent
-//! and received separately from the data flow and delivered in their
-//! own pass of [`Flowgraph::run`] (see [`Block::handle_messages`] and
-//! [`Flowgraph::connect_message`]).
+//! Those wired connections are the **direct flow**. Blocks can also
+//! exchange messages through **indirect flow** ([`indirect`]): an
+//! [`Emitter`] sends to every [`Listener`] connected to it, and messages
+//! are delivered in their own pass of [`Flowgraph::run`] (see
+//! [`Block::handle_messages`] and [`Flowgraph::connect_message`]).
 //!
 //! A handful of sample blocks of each kind live in [`blocks`]. Build your
 //! own by implementing [`Block`] directly.
@@ -62,14 +63,15 @@ pub mod catalog;
 pub mod control;
 pub mod dynamic;
 pub mod flowgraph;
+pub mod indirect;
 pub mod io;
-pub mod message;
 pub mod port;
 pub mod spec;
 pub mod variable;
 
 pub use block::{Block, BlockReport, WorkStatus};
 pub use flowgraph::{BlockId, ConnectError, Edit, Flowgraph};
+pub use indirect::{Emitter, Listener};
 pub use port::{InputPort, OutputPort};
 
 /// The Rust examples in the guides under `docs/aether/`, compiled and

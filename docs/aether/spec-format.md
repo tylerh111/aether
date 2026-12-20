@@ -159,13 +159,13 @@ The ports' item types must match, or loading fails with a
 
 ## Message connections
 
-Message connections have the same shape as data connections, but they
+Message connections have the same shape as direct connections, but they
 live in `message_connections` and address message ports, which are
 numbered separately. They connect blocks within one scope instance and
 don't pass through `entry`/`exit` boundaries.
 
-`settings.message_buffer` caps how many waiting messages each inbox in
-the scope holds. Once an inbox is full, the oldest message is dropped.
+`settings.message_buffer` caps how many waiting messages each listener in
+the scope holds. Once a listener is full, the oldest message is dropped.
 Leave it out for no limit. A block's own `settings.message_buffer`
 overrides the scope's value.
 

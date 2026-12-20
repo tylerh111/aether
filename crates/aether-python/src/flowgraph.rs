@@ -660,7 +660,7 @@ impl Flowgraph {
     ) -> PyResult<()> {
         let (s, d) = (self.inner.block(src), self.inner.block(dst));
         let (outs, ins, kind) = if message {
-            (s.num_message_outputs(), d.num_message_inputs(), "message ")
+            (s.num_emitters(), d.num_listeners(), "message ")
         } else {
             (s.num_outputs(), d.num_inputs(), "")
         };
@@ -832,13 +832,13 @@ impl Flowgraph {
     /// Every data connection, as `(src, src_port, dst, dst_port)`.
     #[getter]
     fn connections(&self) -> Vec<(String, usize, String, usize)> {
-        self.connection_list(ConnectionKind::Data)
+        self.connection_list(ConnectionKind::Direct)
     }
 
     /// Every message connection, as `(src, src_port, dst, dst_port)`.
     #[getter]
     fn message_connections(&self) -> Vec<(String, usize, String, usize)> {
-        self.connection_list(ConnectionKind::Message)
+        self.connection_list(ConnectionKind::Indirect)
     }
 
     /// An empty `Edit`, applied with `apply()` now or `Handle.apply()`
@@ -1123,14 +1123,14 @@ impl Flowgraph {
         )?;
         dict.set_item(
             "message_inputs",
-            (0..b.num_message_inputs())
-                .map(|i| short(b.message_input(i).type_name()))
+            (0..b.num_listeners())
+                .map(|i| short(b.listener(i).type_name()))
                 .collect::<Vec<_>>(),
         )?;
         dict.set_item(
             "message_outputs",
-            (0..b.num_message_outputs())
-                .map(|i| short(b.message_output(i).type_name()))
+            (0..b.num_emitters())
+                .map(|i| short(b.emitter(i).type_name()))
                 .collect::<Vec<_>>(),
         )?;
         Ok(dict)

@@ -1814,7 +1814,7 @@ impl Handle {
         self.apply(edit);
     }
 
-    /// Queues connecting data output `src_port` of `src` to input
+    /// Queues connecting output `src_port` of `src` to input
     /// `dst_port` of `dst`.
     pub fn connect(
         &self,
@@ -1828,7 +1828,7 @@ impl Handle {
         self.apply(edit);
     }
 
-    /// Queues disconnecting data output `src_port` of `src` from input
+    /// Queues disconnecting output `src_port` of `src` from input
     /// `dst_port` of `dst`.
     pub fn disconnect(
         &self,
@@ -1842,7 +1842,7 @@ impl Handle {
         self.apply(edit);
     }
 
-    /// Queues connecting message outbox `src_port` of `src` to inbox
+    /// Queues connecting emitter `src_port` of `src` to listener
     /// `dst_port` of `dst`.
     pub fn connect_message(
         &self,
@@ -1856,7 +1856,7 @@ impl Handle {
         self.apply(edit);
     }
 
-    /// Queues disconnecting message outbox `src_port` of `src` from inbox
+    /// Queues disconnecting emitter `src_port` of `src` from listener
     /// `dst_port` of `dst`.
     pub fn disconnect_message(
         &self,

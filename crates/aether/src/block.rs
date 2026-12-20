@@ -3,7 +3,7 @@
 use std::any::Any;
 
 use crate::control::ParamError;
-use crate::message::{MessageInbox, MessageOutbox};
+use crate::indirect::{Emitter, Listener};
 use crate::port::{InputPort, OutputPort};
 use crate::variable::Value;
 
@@ -62,11 +62,11 @@ pub struct BlockReport {
 /// currently available on its inputs, process it, and push the result to
 /// its outputs — rather than blocking until more input arrives.
 ///
-/// A block may also declare [`message`](crate::message) ports — a
-/// second channel, independent of the data flow above. The
-/// message-related methods below all default to "this block has none",
-/// so implementing them is entirely opt-in; see the [`crate::message`]
-/// module docs for how the two channels relate.
+/// A block may also declare listeners and emitters, for indirect flow:
+/// messages, independent of the direct flow above. The methods for them
+/// below all default to "this block has none", so implementing them is
+/// entirely opt-in; see the [`crate::indirect`] module docs for how the
+/// two flows relate.
 pub trait Block: Any {
     /// A short, human-readable name for this block instance, used in
     /// diagnostics.
@@ -88,35 +88,35 @@ pub trait Block: Any {
     /// for the expected behavior.
     fn work(&mut self) -> WorkStatus;
 
-    /// How many message inboxes this block declares. Default: 0 (no
+    /// How many listeners this block declares. Default: 0 (no
     /// message support).
-    fn num_message_inputs(&self) -> usize {
+    fn num_listeners(&self) -> usize {
         0
     }
 
-    /// How many message outboxes this block declares. Default: 0.
-    fn num_message_outputs(&self) -> usize {
+    /// How many emitters this block declares. Default: 0.
+    fn num_emitters(&self) -> usize {
         0
     }
 
-    /// Returns the message inbox at `idx`. Panics if `idx >=
-    /// num_message_inputs()`; the default body is only ever reached when
-    /// `num_message_inputs()` is also left at its default of 0, so it is
+    /// Returns the listener at `idx`. Panics if `idx >=
+    /// num_listeners()`; the default body is only ever reached when
+    /// `num_listeners()` is also left at its default of 0, so it is
     /// unreachable in practice.
-    fn message_input(&self, idx: usize) -> &MessageInbox {
-        panic!("{}: no message input port {idx}", self.name())
+    fn listener(&self, idx: usize) -> &Listener {
+        panic!("{}: no listener {idx}", self.name())
     }
 
-    /// Returns the message outbox at `idx`. Panics if `idx >=
-    /// num_message_outputs()`; see [`Block::message_input`].
-    fn message_output(&self, idx: usize) -> &MessageOutbox {
-        panic!("{}: no message output port {idx}", self.name())
+    /// Returns the emitter at `idx`. Panics if `idx >=
+    /// num_emitters()`; see [`Block::listener`].
+    fn emitter(&self, idx: usize) -> &Emitter {
+        panic!("{}: no emitter {idx}", self.name())
     }
 
     /// Called once per [`crate::Flowgraph::run`] round, independently of
     /// [`Block::work`], to let the block react to whatever is currently
-    /// waiting in its inboxes. The default does nothing — a block that
-    /// declares message inputs but doesn't override this silently
+    /// waiting in its listeners. The default does nothing — a block that
+    /// declares listeners but doesn't override this silently
     /// leaves them unread.
     fn handle_messages(&mut self) {}
 

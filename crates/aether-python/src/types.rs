@@ -2,7 +2,7 @@
 //! objects and port items.
 
 use aether::dynamic::{self, Item, ItemType};
-use aether::message::{MessageInbox, MessageOutbox};
+use aether::indirect::{Emitter, Listener};
 use aether::{InputPort, OutputPort};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -60,17 +60,17 @@ impl PortType {
         }
     }
 
-    pub fn inbox(self, capacity: Option<usize>) -> MessageInbox {
+    pub fn inbox(self, capacity: Option<usize>) -> Listener {
         match self {
-            PortType::Item(t) => t.message_inbox(capacity),
-            PortType::Object => MessageInbox::with_capacity::<PyItem>(capacity),
+            PortType::Item(t) => t.listener(capacity),
+            PortType::Object => Listener::with_capacity::<PyItem>(capacity),
         }
     }
 
-    pub fn outbox(self) -> MessageOutbox {
+    pub fn outbox(self) -> Emitter {
         match self {
-            PortType::Item(t) => t.message_outbox(),
-            PortType::Object => MessageOutbox::new::<PyItem>(),
+            PortType::Item(t) => t.emitter(),
+            PortType::Object => Emitter::new::<PyItem>(),
         }
     }
 }
@@ -137,14 +137,14 @@ pub fn push(port: &OutputPort, ty: PortType, value: &Bound<'_, PyAny>) -> PyResu
     }
 }
 
-pub fn recv(py: Python<'_>, inbox: &MessageInbox, ty: PortType) -> PyResult<Option<Py<PyAny>>> {
+pub fn recv(py: Python<'_>, inbox: &Listener, ty: PortType) -> PyResult<Option<Py<PyAny>>> {
     match ty {
         PortType::Object => Ok(inbox.try_recv::<PyItem>().map(|i| i.0)),
         PortType::Item(_) => dynamic::recv(inbox).map(|i| from_item(py, i)).transpose(),
     }
 }
 
-pub fn send(outbox: &MessageOutbox, ty: PortType, value: &Bound<'_, PyAny>) -> PyResult<()> {
+pub fn send(outbox: &Emitter, ty: PortType, value: &Bound<'_, PyAny>) -> PyResult<()> {
     match ty {
         PortType::Object => {
             outbox.send(PyItem(value.clone().unbind()));

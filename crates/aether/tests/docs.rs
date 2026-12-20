@@ -74,10 +74,10 @@ fn describe(out: &mut String, d: &BlockDescriptor) {
         writeln!(out).unwrap();
     }
     let rows = [
-        ("Data inputs", d.inputs()),
-        ("Data outputs", d.outputs()),
-        ("Message inputs", d.message_inputs()),
-        ("Message outputs", d.message_outputs()),
+        ("Inputs", d.inputs()),
+        ("Outputs", d.outputs()),
+        ("Listeners", d.listeners()),
+        ("Emitters", d.emitters()),
     ];
     for (label, list) in rows {
         if !list.is_empty() {

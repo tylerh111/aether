@@ -61,13 +61,13 @@ fn every_catalog_kind_can_be_added_with_valid_defaults() {
         assert_eq!(ports.outputs.len(), d.outputs().len(), "{}", d.kind());
         assert_eq!(
             ports.message_inputs.len(),
-            d.message_inputs().len(),
+            d.listeners().len(),
             "{}",
             d.kind()
         );
         assert_eq!(
             ports.message_outputs.len(),
-            d.message_outputs().len(),
+            d.emitters().len(),
             "{}",
             d.kind()
         );

@@ -32,7 +32,7 @@ fn chain(items: Vec<f32>) -> (Flowgraph, [aether::BlockId; 3]) {
 fn connections_are_listed_and_can_be_undone() {
     let (mut fg, [src, amp, dst]) = chain(vec![1.0]);
     let data_link = |src, dst| Connection {
-        kind: ConnectionKind::Data,
+        kind: ConnectionKind::Direct,
         src,
         src_port: 0,
         dst,

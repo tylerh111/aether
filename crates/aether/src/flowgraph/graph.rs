@@ -391,11 +391,11 @@ impl Flowgraph {
         self.apply(edit).map_err(|e| ConnectError(e.to_string()))
     }
 
-    /// Connects message outbox `src_port` of `src` to message inbox
-    /// `dst_port` of `dst`, so that everything sent to the outbox is
-    /// also delivered to that inbox. Fails if the two ports carry
+    /// Connects emitter `src_port` of `src` to listener
+    /// `dst_port` of `dst`, so that everything sent to the emitter is
+    /// also delivered to that listener. Fails if the two ports carry
     /// different message types. May be called more than once with the
-    /// same `src` outbox to fan it out to several inboxes. A wholly
+    /// same `src` emitter to fan it out to several listeners. A wholly
     /// separate connection space from [`Flowgraph::connect`] — data and
     /// message ports are numbered independently, so `(src, 0)` here has
     /// nothing to do with `(src, 0)` on the data side.
@@ -411,7 +411,7 @@ impl Flowgraph {
         self.apply(edit).map_err(|e| ConnectError(e.to_string()))
     }
 
-    /// Disconnects data output `src_port` of `src` from input `dst_port`
+    /// Disconnects output `src_port` of `src` from input `dst_port`
     /// of `dst`. Items already delivered stay in the input. The input
     /// doesn't close: with no upstream left, it waits for a new one.
     pub fn disconnect(
@@ -426,7 +426,7 @@ impl Flowgraph {
         self.apply(edit)
     }
 
-    /// Disconnects message outbox `src_port` of `src` from inbox
+    /// Disconnects emitter `src_port` of `src` from listener
     /// `dst_port` of `dst`.
     pub fn disconnect_message(
         &mut self,
@@ -754,8 +754,8 @@ impl Flowgraph {
             return Ok(());
         }
         let what = match c.kind {
-            ConnectionKind::Data => "type mismatch",
-            ConnectionKind::Message => "message type mismatch",
+            ConnectionKind::Direct => "type mismatch",
+            ConnectionKind::Indirect => "message type mismatch",
         };
         Err(EditError::TypeMismatch(format!(
             "{what} connecting {}:{} ({}) -> {}:{} ({})",
@@ -771,8 +771,8 @@ impl Flowgraph {
     /// `c` as text, e.g. `"src:0 -> amp:0"`.
     fn describe(&self, c: &Connection) -> String {
         let prefix = match c.kind {
-            ConnectionKind::Data => "",
-            ConnectionKind::Message => "message connection ",
+            ConnectionKind::Direct => "",
+            ConnectionKind::Indirect => "message connection ",
         };
         format!(
             "{prefix}{}:{} -> {}:{}",
@@ -848,10 +848,8 @@ impl Flowgraph {
         let src = self.block_ref(c.src);
         let dst = self.block_ref(c.dst);
         match c.kind {
-            ConnectionKind::Data => src.output(c.src_port).connect(dst.input(c.dst_port)),
-            ConnectionKind::Message => src
-                .message_output(c.src_port)
-                .connect(dst.message_input(c.dst_port)),
+            ConnectionKind::Direct => src.output(c.src_port).connect(dst.input(c.dst_port)),
+            ConnectionKind::Indirect => src.emitter(c.src_port).connect(dst.listener(c.dst_port)),
         }
         self.connections.push(c);
         self.reopened(&c, was_closed);
@@ -862,12 +860,11 @@ impl Flowgraph {
         let src = self.block_ref(c.src);
         let dst = self.block_ref(c.dst);
         match c.kind {
-            ConnectionKind::Data => {
+            ConnectionKind::Direct => {
                 src.output(c.src_port).disconnect(dst.input(c.dst_port));
             }
-            ConnectionKind::Message => {
-                src.message_output(c.src_port)
-                    .disconnect(dst.message_input(c.dst_port));
+            ConnectionKind::Indirect => {
+                src.emitter(c.src_port).disconnect(dst.listener(c.dst_port));
             }
         }
         if let Some(at) = self.connections.iter().position(|x| *x == c) {
@@ -876,9 +873,9 @@ impl Flowgraph {
         self.reopened(&c, was_closed);
     }
 
-    /// Whether the data input `c` ends at is closed.
+    /// Whether the input `c` ends at is closed.
     fn input_closed(&self, c: &Connection) -> bool {
-        c.kind == ConnectionKind::Data && self.block_ref(c.dst).input(c.dst_port).is_closed()
+        c.kind == ConnectionKind::Direct && self.block_ref(c.dst).input(c.dst_port).is_closed()
     }
 
     /// Starts `c`'s destination again if its input was closed and isn't
@@ -910,7 +907,9 @@ impl Flowgraph {
                 let downstream: Vec<(Connection, bool)> = self
                     .connections
                     .iter()
-                    .filter(|c| c.kind == ConnectionKind::Data && c.src == id && c.src_port == port)
+                    .filter(|c| {
+                        c.kind == ConnectionKind::Direct && c.src == id && c.src_port == port
+                    })
                     .map(|c| (*c, self.input_closed(c)))
                     .collect();
                 output.reopen();
@@ -995,8 +994,7 @@ impl Flowgraph {
 
         for slot in self.slots.iter_mut().flatten() {
             let block = &mut slot.block;
-            let had_pending =
-                (0..block.num_message_inputs()).any(|i| !block.message_input(i).is_empty());
+            let had_pending = (0..block.num_listeners()).any(|i| !block.listener(i).is_empty());
             block.handle_messages();
             if had_pending {
                 progressed = true;
@@ -1070,8 +1068,8 @@ fn carry_over(old: &dyn Block, new: &dyn Block) {
             from.move_into(to);
         }
     }
-    for i in 0..old.num_message_inputs().min(new.num_message_inputs()) {
-        let (from, to) = (old.message_input(i), new.message_input(i));
+    for i in 0..old.num_listeners().min(new.num_listeners()) {
+        let (from, to) = (old.listener(i), new.listener(i));
         if from.type_id() == to.type_id() {
             from.move_into(to);
         }

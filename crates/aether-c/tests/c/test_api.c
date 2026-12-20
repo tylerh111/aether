@@ -109,7 +109,7 @@ static void test_errors(void) {
     CHECK(aether_flowgraph_connect(fg, "ghost", 0, "floats", 0) == -1);
     CHECK(error_contains("no block named 'ghost'"));
     CHECK(aether_flowgraph_connect_message(fg, "ints", 0, "floats", 0) == -1);
-    CHECK(error_contains("no message output 0"));
+    CHECK(error_contains("no emitter 0"));
 
     AetherType bad[] = {(AetherType)42};
     AetherBlockDef def = {.name = "bad", .inputs = bad, .num_inputs = 1, .work = double_work};
@@ -727,7 +727,7 @@ static void test_edits(void) {
     OK(aether_handle_remove(h, "ghost"));
     OK(aether_flowgraph_run(fg));
     char *errors = aether_flowgraph_take_control_errors(fg);
-    CHECK(errors && strstr(errors, "no message output 0") && strstr(errors, "no block named 'ghost'"));
+    CHECK(errors && strstr(errors, "no emitter 0") && strstr(errors, "no block named 'ghost'"));
     aether_string_free(errors);
     r = aether_flowgraph_report(fg, "dst");
     s = aether_report_series(r, &n);

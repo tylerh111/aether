@@ -156,9 +156,9 @@ impl VariableSpec {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct Settings {
-    /// Caps how many waiting messages a message-capable block's inbox
+    /// Caps how many waiting messages a message-capable block's listener
     /// holds before it starts dropping the oldest one (see
-    /// [`crate::message`]). `None` (the default) is unbounded. Set on a
+    /// [`crate::indirect`]). `None` (the default) is unbounded. Set on a
     /// [`BlockSpec`] to override the enclosing [`ScopeSpec`]'s value for
     /// just that block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,10 +195,10 @@ pub struct ScopeSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connections: Vec<ConnectionSpec>,
     /// Message connections — the same shape as `connections`, but wiring
-    /// message outboxes to message inboxes instead of data ports (see
-    /// [`crate::message`]). A separate connection space: `(from_block,
+    /// emitters to listeners instead of direct ports (see
+    /// [`crate::indirect`]). A separate connection space: `(from_block,
     /// from_port)` here addresses that block's message ports, entirely
-    /// independent of its data port numbering in `connections`. Unlike
+    /// independent of its direct port numbering in `connections`. Unlike
     /// `connections`, these are not spliced through `entry`/`exit`
     /// scope boundaries — only concrete blocks within this same scope
     /// instance can be wired together this way today.
@@ -260,8 +260,8 @@ pub struct ConnectionSpec {
     pub enabled: Option<Condition>,
 }
 
-/// One message edge, from message outbox `from_port` of block
-/// `from_block` to message inbox `to_port` of block `to_block`. See
+/// One message edge, from emitter `from_port` of block
+/// `from_block` to listener `to_port` of block `to_block`. See
 /// [`ScopeSpec::message_connections`].
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

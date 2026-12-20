@@ -20,7 +20,7 @@ to move data. Blocks fall into three informal categories:
 |----------|-------------|--------------|----------|
 | Source | 0 | 1 or more | `VectorSource`, `SignalSource`, `CsvFileSource`, `TcpLineSource` |
 | Transform | 1 or more | 1 or more | `Map`, `Scale`, `MovingAverage`, `Add`, `Threshold` |
-| Sink | 1 or more (or only message inputs) | 0 | `VectorSink`, `PrintSink`, `CsvFileSink`, `MessageLog` |
+| Sink | 1 or more (or only listeners) | 0 | `VectorSink`, `PrintSink`, `CsvFileSink`, `MessageLog` |
 
 Every block has a name, which is used in error messages and as its `id`
 in spec files. The built-in blocks live in `aether::blocks`. The ones
@@ -29,7 +29,12 @@ that a spec file can create are listed in the
 
 ## Ports and connections
 
-A block's **data ports** are `InputPort`s and `OutputPort`s. Each port
+Blocks reach each other in two ways. **Direct flow** is the data
+stream: an output wired to an input, described in this section.
+**Indirect flow** carries messages from emitters to listeners; see
+[Messages](#messages).
+
+A block's direct ports are `InputPort`s and `OutputPort`s. Each port
 carries one Rust type, fixed when the port is created
 (`InputPort::new::<f32>()`).
 
@@ -39,7 +44,7 @@ carries one Rust type, fixed when the port is created
 - **Fan-out:** an output can be connected to any number of inputs. Each
   item pushed to it is cloned into every connected input. Pushing to an
   output with no connections discards the item.
-- **Queues:** each input owns an unbounded FIFO queue. Data ports never
+- **Queues:** each input owns an unbounded FIFO queue. Direct ports never
   drop items.
 - **Closing:** when a block has nothing more to produce, it closes its
   outputs. An input counts as closed once *every* output connected to it
@@ -146,22 +151,23 @@ assert_eq!(reports[0].1.series, vec![4.0, 5.0, 6.0]);
 
 ## Messages
 
-Besides the data stream, blocks can exchange **messages** on a second,
-separate channel. Use it for events and control, such as alerts,
+Besides the direct flow, blocks can exchange **messages** through
+indirect flow. Use it for events and control, such as alerts,
 parameter changes, and status.
 
-- A block declares `MessageOutbox`es and `MessageInbox`es, and exposes
-  them through `num_message_outputs` / `message_output` and
-  `num_message_inputs` / `message_input`. All of these default to
+- A block declares `Emitter`s and `Listener`s, and exposes
+  them through `num_emitters` / `emitter` and
+  `num_listeners` / `listener`. All of these default to
   "none", so most blocks never mention messages.
-- `Flowgraph::connect_message(src, port, dst, port)` wires an outbox to
-  an inbox. Message ports are numbered separately from data ports.
+- `Flowgraph::connect_message(src, port, dst, port)` wires an emitter to
+  a listener. Emitters and listeners are numbered separately from
+  direct ports.
   Message types are checked the same way data types are.
 - Messages are delivered in their own pass (`handle_messages`), never in
   the middle of `work()`.
-- An inbox is unbounded by default. `MessageInbox::with_capacity(Some(n))`,
+- A listener is unbounded by default. `Listener::with_capacity(Some(n))`,
   or `settings.message_buffer` in a spec, caps it. Once full, the oldest
-  message is dropped. This is unlike data ports, which never drop.
+  message is dropped. This is unlike direct ports, which never drop.
 - A block that is `Done` with its data still receives messages, so a
   message-only block such as `MessageLog` returns `Done` from its first
   `work()` and handles messages from then on.

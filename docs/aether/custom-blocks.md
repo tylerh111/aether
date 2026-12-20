@@ -141,9 +141,9 @@ Some notes:
   The pop and push type must match the type the port was created with.
   A mismatch panics, but `connect` catches the mismatch between blocks
   long before that.
-- **Message ports:** declare `MessageInbox` / `MessageOutbox` fields,
-  override `num_message_inputs` / `message_input` (or the output pair),
-  and read inboxes in `handle_messages`. A message-only block returns
+- **Messages:** declare `Listener` / `Emitter` fields,
+  override `num_listeners` / `listener` (or `num_emitters` / `emitter`),
+  and read listeners in `handle_messages`. A message-only block returns
   `Done` from its first `work()` call. `Threshold` (sends) and
   `MessageLog` (receives) are complete examples in
   `crates/aether/src/blocks/`.
@@ -193,9 +193,9 @@ That is the whole change. The block can now be used in spec files:
 | `.param(ParamDescriptor::required(..).live())` | A param that can change while the block runs. The block's `set_param` must accept it. |
 | `.param(ParamDescriptor::required(..).at_least(1.0))` | Limits: `.at_least(min)`, `.at_most(max)` (numbers, and every number in a list), and `.one_of(&["a", "b"])` (strings). Checked wherever a value arrives, before the block sees it. |
 | `.with_params(list)` | Every param in a list, such as the one `#[derive(Params)]` generates. |
-| `.input::<T>()` / `.input_labeled::<T>("a")` | A data input, optionally labeled. |
-| `.output::<T>()` / `.output_labeled::<T>("a")` | A data output, optionally labeled. |
-| `.message_input::<M>()` / `.message_output::<M>()` | A message port. |
+| `.input::<T>()` / `.input_labeled::<T>("a")` | An input, optionally labeled. |
+| `.output::<T>()` / `.output_labeled::<T>("a")` | An output, optionally labeled. |
+| `.listener::<M>()` / `.emitter::<M>()` | A listener or an emitter, for messages. |
 | `.opens_resources()` | Building opens a file or socket, so tools won't build it just to inspect it. |
 | `.build_with(fn)` | The constructor. It receives a `BuildContext` and returns `Result<Box<dyn Block>, LoadError>`. |
 

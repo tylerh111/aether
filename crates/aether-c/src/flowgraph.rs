@@ -450,8 +450,8 @@ pub unsafe extern "C" fn aether_flowgraph_connections_json(
             .map(|c| {
                 serde_json::json!({
                     "kind": match c.kind {
-                        ConnectionKind::Data => "data",
-                        ConnectionKind::Message => "message",
+                        ConnectionKind::Direct => "data",
+                        ConnectionKind::Indirect => "message",
                     },
                     "src": name(c.src),
                     "src_port": c.src_port,

@@ -27,7 +27,7 @@ use std::any::TypeId;
 use std::fmt;
 use std::str::FromStr;
 
-use crate::message::{MessageInbox, MessageOutbox};
+use crate::indirect::{Emitter, Listener};
 use crate::port::{InputPort, OutputPort};
 
 /// An item type that can cross a language boundary.
@@ -148,28 +148,28 @@ impl ItemType {
         }
     }
 
-    /// A new message inbox for this type, holding at most `capacity`
+    /// A new listener for this type, holding at most `capacity`
     /// messages if given.
-    pub fn message_inbox(self, capacity: Option<usize>) -> MessageInbox {
+    pub fn listener(self, capacity: Option<usize>) -> Listener {
         match self {
-            ItemType::F32 => MessageInbox::with_capacity::<f32>(capacity),
-            ItemType::I32 => MessageInbox::with_capacity::<i32>(capacity),
-            ItemType::F64 => MessageInbox::with_capacity::<f64>(capacity),
-            ItemType::Bool => MessageInbox::with_capacity::<bool>(capacity),
-            ItemType::String => MessageInbox::with_capacity::<String>(capacity),
-            ItemType::Bytes => MessageInbox::with_capacity::<Vec<u8>>(capacity),
+            ItemType::F32 => Listener::with_capacity::<f32>(capacity),
+            ItemType::I32 => Listener::with_capacity::<i32>(capacity),
+            ItemType::F64 => Listener::with_capacity::<f64>(capacity),
+            ItemType::Bool => Listener::with_capacity::<bool>(capacity),
+            ItemType::String => Listener::with_capacity::<String>(capacity),
+            ItemType::Bytes => Listener::with_capacity::<Vec<u8>>(capacity),
         }
     }
 
-    /// A new message outbox for this type.
-    pub fn message_outbox(self) -> MessageOutbox {
+    /// A new emitter for this type.
+    pub fn emitter(self) -> Emitter {
         match self {
-            ItemType::F32 => MessageOutbox::new::<f32>(),
-            ItemType::I32 => MessageOutbox::new::<i32>(),
-            ItemType::F64 => MessageOutbox::new::<f64>(),
-            ItemType::Bool => MessageOutbox::new::<bool>(),
-            ItemType::String => MessageOutbox::new::<String>(),
-            ItemType::Bytes => MessageOutbox::new::<Vec<u8>>(),
+            ItemType::F32 => Emitter::new::<f32>(),
+            ItemType::I32 => Emitter::new::<i32>(),
+            ItemType::F64 => Emitter::new::<f64>(),
+            ItemType::Bool => Emitter::new::<bool>(),
+            ItemType::String => Emitter::new::<String>(),
+            ItemType::Bytes => Emitter::new::<Vec<u8>>(),
         }
     }
 }
@@ -251,34 +251,34 @@ pub fn push(port: &OutputPort, item: Item) -> Result<(), ItemTypeError> {
     Ok(())
 }
 
-/// Takes the oldest waiting message from `inbox`. `None` if it is empty
+/// Takes the oldest waiting message from `listener`. `None` if it is empty
 /// or its type isn't an [`ItemType`].
-pub fn recv(inbox: &MessageInbox) -> Option<Item> {
-    Some(match ItemType::from_type_id(inbox.type_id())? {
-        ItemType::F32 => Item::F32(inbox.try_recv()?),
-        ItemType::I32 => Item::I32(inbox.try_recv()?),
-        ItemType::F64 => Item::F64(inbox.try_recv()?),
-        ItemType::Bool => Item::Bool(inbox.try_recv()?),
-        ItemType::String => Item::String(inbox.try_recv()?),
-        ItemType::Bytes => Item::Bytes(inbox.try_recv()?),
+pub fn recv(listener: &Listener) -> Option<Item> {
+    Some(match ItemType::from_type_id(listener.type_id())? {
+        ItemType::F32 => Item::F32(listener.try_recv()?),
+        ItemType::I32 => Item::I32(listener.try_recv()?),
+        ItemType::F64 => Item::F64(listener.try_recv()?),
+        ItemType::Bool => Item::Bool(listener.try_recv()?),
+        ItemType::String => Item::String(listener.try_recv()?),
+        ItemType::Bytes => Item::Bytes(listener.try_recv()?),
     })
 }
 
-/// Sends `item` to every inbox connected to `outbox`.
-pub fn send(outbox: &MessageOutbox, item: Item) -> Result<(), ItemTypeError> {
-    if ItemType::from_type_id(outbox.type_id()) != Some(item.item_type()) {
+/// Sends `item` to every listener connected to `emitter`.
+pub fn send(emitter: &Emitter, item: Item) -> Result<(), ItemTypeError> {
+    if ItemType::from_type_id(emitter.type_id()) != Some(item.item_type()) {
         return Err(ItemTypeError {
-            port: type_name_of(outbox.type_id(), outbox.type_name()),
+            port: type_name_of(emitter.type_id(), emitter.type_name()),
             item: item.item_type().name(),
         });
     }
     match item {
-        Item::F32(v) => outbox.send(v),
-        Item::I32(v) => outbox.send(v),
-        Item::F64(v) => outbox.send(v),
-        Item::Bool(v) => outbox.send(v),
-        Item::String(v) => outbox.send(v),
-        Item::Bytes(v) => outbox.send(v),
+        Item::F32(v) => emitter.send(v),
+        Item::I32(v) => emitter.send(v),
+        Item::F64(v) => emitter.send(v),
+        Item::Bool(v) => emitter.send(v),
+        Item::String(v) => emitter.send(v),
+        Item::Bytes(v) => emitter.send(v),
     }
     Ok(())
 }
@@ -323,13 +323,13 @@ mod tests {
 
     #[test]
     fn messages_move_through_dynamic_boxes() {
-        let outbox = ItemType::Bytes.message_outbox();
-        let inbox = ItemType::Bytes.message_inbox(Some(1));
-        outbox.connect(&inbox);
-        send(&outbox, Item::Bytes(vec![1])).unwrap();
-        send(&outbox, Item::Bytes(vec![2])).unwrap(); // capacity 1 drops the oldest
-        assert_eq!(recv(&inbox), Some(Item::Bytes(vec![2])));
-        assert_eq!(recv(&inbox), None);
-        assert!(send(&outbox, Item::F32(1.0)).is_err());
+        let emitter = ItemType::Bytes.emitter();
+        let listener = ItemType::Bytes.listener(Some(1));
+        emitter.connect(&listener);
+        send(&emitter, Item::Bytes(vec![1])).unwrap();
+        send(&emitter, Item::Bytes(vec![2])).unwrap(); // capacity 1 drops the oldest
+        assert_eq!(recv(&listener), Some(Item::Bytes(vec![2])));
+        assert_eq!(recv(&listener), None);
+        assert!(send(&emitter, Item::F32(1.0)).is_err());
     }
 }

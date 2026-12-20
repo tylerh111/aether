@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use aether::control::ParamError;
 use aether::dynamic::{self, ItemType};
-use aether::message::{MessageInbox, MessageOutbox};
+use aether::indirect::{Emitter, Listener};
 use aether::variable::Value;
 use aether::{Block, BlockReport, InputPort, OutputPort, WorkStatus};
 
@@ -54,8 +54,8 @@ pub struct AetherBlockDef {
 pub struct AetherPorts {
     pub inputs: Vec<(InputPort, ItemType)>,
     pub outputs: Vec<(OutputPort, ItemType)>,
-    pub inboxes: Vec<(MessageInbox, ItemType)>,
-    pub outboxes: Vec<(MessageOutbox, ItemType)>,
+    pub inboxes: Vec<(Listener, ItemType)>,
+    pub outboxes: Vec<(Emitter, ItemType)>,
     /// Set by `aether_ports_set_error`.
     pub error: RefCell<Option<String>>,
 }
@@ -116,7 +116,7 @@ impl CBlock {
                     "def->message_inputs",
                 )?
                 .into_iter()
-                .map(|t| (t.message_inbox(capacity), t))
+                .map(|t| (t.listener(capacity), t))
                 .collect(),
                 outboxes: types(
                     def.message_outputs,
@@ -124,7 +124,7 @@ impl CBlock {
                     "def->message_outputs",
                 )?
                 .into_iter()
-                .map(|t| (t.message_outbox(), t))
+                .map(|t| (t.emitter(), t))
                 .collect(),
                 error: RefCell::new(None),
             }
@@ -209,19 +209,19 @@ impl Block for CBlock {
         &self.ports.outputs[idx].0
     }
 
-    fn num_message_inputs(&self) -> usize {
+    fn num_listeners(&self) -> usize {
         self.ports.inboxes.len()
     }
 
-    fn num_message_outputs(&self) -> usize {
+    fn num_emitters(&self) -> usize {
         self.ports.outboxes.len()
     }
 
-    fn message_input(&self, idx: usize) -> &MessageInbox {
+    fn listener(&self, idx: usize) -> &Listener {
         &self.ports.inboxes[idx].0
     }
 
-    fn message_output(&self, idx: usize) -> &MessageOutbox {
+    fn emitter(&self, idx: usize) -> &Emitter {
         &self.ports.outboxes[idx].0
     }
 

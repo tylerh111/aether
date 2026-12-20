@@ -2,26 +2,26 @@ use std::any::Any;
 
 use crate::block::{Block, WorkStatus};
 use crate::control::ParamError;
-use crate::message::MessageOutbox;
+use crate::indirect::Emitter;
 use crate::port::{InputPort, OutputPort};
 use crate::variable::Value;
 
 /// Passes every f32 sample through unchanged, and additionally sends a
-/// `String` message on its message output whenever a sample exceeds a
+/// `String` message on its emitter whenever a sample exceeds a
 /// configured threshold.
 ///
 /// Demonstrates a block that both processes data and sends messages —
 /// the two channels are independent: the data passthrough happens in
 /// [`Block::work`] as usual, while the alert is a message, delivered to
 /// whatever is connected via [`crate::Flowgraph::connect_message`] on
-/// its own schedule (see the [`crate::message`] module docs), not
-/// through the data output.
+/// its own schedule (see the [`crate::indirect`] module docs), not
+/// through the output.
 pub struct Threshold {
     name: String,
     threshold: f32,
     input: InputPort,
     output: OutputPort,
-    alerts: MessageOutbox,
+    alerts: Emitter,
 }
 
 impl Threshold {
@@ -34,7 +34,7 @@ impl Threshold {
             threshold,
             input: InputPort::new::<f32>(),
             output: OutputPort::new::<f32>(),
-            alerts: MessageOutbox::new::<String>(),
+            alerts: Emitter::new::<String>(),
         }
     }
 }
@@ -92,12 +92,12 @@ impl Block for Threshold {
         Ok(())
     }
 
-    fn num_message_outputs(&self) -> usize {
+    fn num_emitters(&self) -> usize {
         1
     }
 
-    fn message_output(&self, idx: usize) -> &MessageOutbox {
-        assert_eq!(idx, 0, "{}: only has message output port 0", self.name);
+    fn emitter(&self, idx: usize) -> &Emitter {
+        assert_eq!(idx, 0, "{}: only has emitter 0", self.name);
         &self.alerts
     }
 

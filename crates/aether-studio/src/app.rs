@@ -828,11 +828,11 @@ fn descriptor_tooltip(ui: &mut Ui, d: &catalog::BlockDescriptor) {
     if !d.outputs().is_empty() {
         ui.label(format!("out: {}", ports(d.outputs())));
     }
-    if !d.message_inputs().is_empty() {
-        ui.label(format!("messages in: {}", ports(d.message_inputs())));
+    if !d.listeners().is_empty() {
+        ui.label(format!("messages in: {}", ports(d.listeners())));
     }
-    if !d.message_outputs().is_empty() {
-        ui.label(format!("messages out: {}", ports(d.message_outputs())));
+    if !d.emitters().is_empty() {
+        ui.label(format!("messages out: {}", ports(d.emitters())));
     }
 }
 

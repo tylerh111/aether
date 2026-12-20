@@ -206,7 +206,7 @@ fn block_inspector(
                     }
                 });
             }
-            if !d.message_inputs().is_empty() {
+            if !d.listeners().is_empty() {
                 ui.add_space(8.0);
                 ui.strong("Settings");
                 message_buffer_editor(ui, doc, path, Some(id));

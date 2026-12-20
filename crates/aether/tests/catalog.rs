@@ -40,30 +40,20 @@ fn every_descriptor_matches_the_block_it_builds() {
         let outputs: Vec<_> = (0..block.num_outputs())
             .map(|i| block.output(i).type_name())
             .collect();
-        let msg_in: Vec<_> = (0..block.num_message_inputs())
-            .map(|i| block.message_input(i).type_name())
+        let msg_in: Vec<_> = (0..block.num_listeners())
+            .map(|i| block.listener(i).type_name())
             .collect();
-        let msg_out: Vec<_> = (0..block.num_message_outputs())
-            .map(|i| block.message_output(i).type_name())
+        let msg_out: Vec<_> = (0..block.num_emitters())
+            .map(|i| block.emitter(i).type_name())
             .collect();
         let names = |ports: &[catalog::PortDescriptor]| -> Vec<&str> {
             ports.iter().map(|p| p.type_name()).collect()
         };
 
-        assert_eq!(inputs, names(d.inputs()), "{}: data inputs", d.kind());
-        assert_eq!(outputs, names(d.outputs()), "{}: data outputs", d.kind());
-        assert_eq!(
-            msg_in,
-            names(d.message_inputs()),
-            "{}: message inputs",
-            d.kind()
-        );
-        assert_eq!(
-            msg_out,
-            names(d.message_outputs()),
-            "{}: message outputs",
-            d.kind()
-        );
+        assert_eq!(inputs, names(d.inputs()), "{}: inputs", d.kind());
+        assert_eq!(outputs, names(d.outputs()), "{}: outputs", d.kind());
+        assert_eq!(msg_in, names(d.listeners()), "{}: listeners", d.kind());
+        assert_eq!(msg_out, names(d.emitters()), "{}: emitters", d.kind());
         checked += 1;
     }
     assert!(checked >= 15, "only {checked} kinds were checked");

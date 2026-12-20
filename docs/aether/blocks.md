@@ -70,7 +70,7 @@ Emits a fixed list of i32 items, then finishes.
 |-------|------|----------|---------|------|-------------|
 | `items_i32` | i32_list | yes | (suggested `1, 2, 3`) |  | The items to emit, in order. |
 
-- Data outputs: `i32`
+- Outputs: `i32`
 
 ### `vector_source_f32`
 
@@ -80,7 +80,7 @@ Emits a fixed list of f32 items, then finishes.
 |-------|------|----------|---------|------|-------------|
 | `items_f32` | f32_list | yes | (suggested `1.0, 2.0, 3.0`) |  | The items to emit, in order. |
 
-- Data outputs: `f32`
+- Outputs: `f32`
 
 ### `signal_source`
 
@@ -93,7 +93,7 @@ Generates a sine tone of a fixed number of samples.
 | `amplitude` | f32 | yes | (suggested `1.0`) | yes | Peak amplitude. |
 | `num_samples` | usize | yes | (suggested `20`) |  | How many samples to emit before finishing. |
 
-- Data outputs: `f32`
+- Outputs: `f32`
 
 ### `tcp_line_source`
 
@@ -103,7 +103,7 @@ Connects to a TCP server and emits each line it sends as a String.
 |-------|------|----------|---------|------|-------------|
 | `address` | string | yes | (suggested `127.0.0.1:9000`) |  | host:port to connect to. |
 
-- Data outputs: `String`
+- Outputs: `String`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ### `csv_file_source_i32`
@@ -114,7 +114,7 @@ Reads items from a single-column CSV file.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `data.csv`) |  | The CSV file to read. |
 
-- Data outputs: `i32`
+- Outputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ### `binary_file_source_i32`
@@ -125,7 +125,7 @@ Reads items from a raw little-endian binary file.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `data.bin`) |  | The binary file to read. |
 
-- Data outputs: `i32`
+- Outputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ### `dat_file_source_i32`
@@ -136,7 +136,7 @@ Reads items from an Aether .dat file, checking its type header.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `data.dat`) |  | The .dat file to read. |
 
-- Data outputs: `i32`
+- Outputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ### `csv_file_source_f32`
@@ -147,7 +147,7 @@ Reads items from a single-column CSV file.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `data.csv`) |  | The CSV file to read. |
 
-- Data outputs: `f32`
+- Outputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ### `binary_file_source_f32`
@@ -158,7 +158,7 @@ Reads items from a raw little-endian binary file.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `data.bin`) |  | The binary file to read. |
 
-- Data outputs: `f32`
+- Outputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ### `dat_file_source_f32`
@@ -169,7 +169,7 @@ Reads items from an Aether .dat file, checking its type header.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `data.dat`) |  | The .dat file to read. |
 
-- Data outputs: `f32`
+- Outputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ## Transforms
@@ -182,8 +182,8 @@ Multiplies every sample by a gain.
 |-------|------|----------|---------|------|-------------|
 | `gain` | f32 | yes | (suggested `0.5`) | yes | The factor to multiply by. |
 
-- Data inputs: `f32`
-- Data outputs: `f32`
+- Inputs: `f32`
+- Outputs: `f32`
 
 ### `moving_average`
 
@@ -193,8 +193,8 @@ Averages each sample with the ones before it.
 |-------|------|----------|---------|------|-------------|
 | `window` | usize (≥ 1) | yes | (suggested `4`) | yes | How many samples to average over. |
 
-- Data inputs: `f32`
-- Data outputs: `f32`
+- Inputs: `f32`
+- Outputs: `f32`
 
 ### `add`
 
@@ -202,8 +202,8 @@ Adds the two inputs element-wise.
 
 No params.
 
-- Data inputs: `a: f32`, `b: f32`
-- Data outputs: `f32`
+- Inputs: `a: f32`, `b: f32`
+- Outputs: `f32`
 
 ### `subtract`
 
@@ -211,8 +211,8 @@ Subtracts input b from input a element-wise.
 
 No params.
 
-- Data inputs: `a: f32`, `b: f32`
-- Data outputs: `f32`
+- Inputs: `a: f32`, `b: f32`
+- Outputs: `f32`
 
 ### `multiply`
 
@@ -220,8 +220,8 @@ Multiplies the two inputs element-wise.
 
 No params.
 
-- Data inputs: `a: f32`, `b: f32`
-- Data outputs: `f32`
+- Inputs: `a: f32`, `b: f32`
+- Outputs: `f32`
 
 ### `divide`
 
@@ -229,8 +229,8 @@ Divides input a by input b element-wise.
 
 No params.
 
-- Data inputs: `a: f32`, `b: f32`
-- Data outputs: `f32`
+- Inputs: `a: f32`, `b: f32`
+- Outputs: `f32`
 
 ### `max`
 
@@ -238,8 +238,8 @@ Takes the larger of the two inputs element-wise.
 
 No params.
 
-- Data inputs: `a: f32`, `b: f32`
-- Data outputs: `f32`
+- Inputs: `a: f32`, `b: f32`
+- Outputs: `f32`
 
 ### `min`
 
@@ -247,8 +247,8 @@ Takes the smaller of the two inputs element-wise.
 
 No params.
 
-- Data inputs: `a: f32`, `b: f32`
-- Data outputs: `f32`
+- Inputs: `a: f32`, `b: f32`
+- Outputs: `f32`
 
 ### `threshold`
 
@@ -258,9 +258,9 @@ Passes samples through unchanged and sends an alert message for each one above t
 |-------|------|----------|---------|------|-------------|
 | `threshold` | f32 | yes | (suggested `0.5`) | yes | Samples above this value trigger an alert. |
 
-- Data inputs: `f32`
-- Data outputs: `f32`
-- Message outputs: `String`
+- Inputs: `f32`
+- Outputs: `f32`
+- Emitters: `String`
 
 ### `select_f32`
 
@@ -270,8 +270,8 @@ Passes one input through and drops the other. Finishes when every connected inpu
 |-------|------|----------|---------|------|-------------|
 | `active` | usize (≤ 1) | no | `0` | yes | The input to pass through: 0 for a, 1 for b. |
 
-- Data inputs: `a: f32`, `b: f32`
-- Data outputs: `f32`
+- Inputs: `a: f32`, `b: f32`
+- Outputs: `f32`
 
 ### `select_i32`
 
@@ -281,8 +281,8 @@ Passes one input through and drops the other. Finishes when every connected inpu
 |-------|------|----------|---------|------|-------------|
 | `active` | usize (≤ 1) | no | `0` | yes | The input to pass through: 0 for a, 1 for b. |
 
-- Data inputs: `a: i32`, `b: i32`
-- Data outputs: `i32`
+- Inputs: `a: i32`, `b: i32`
+- Outputs: `i32`
 
 ### `route_f32`
 
@@ -292,8 +292,8 @@ Sends its input to one of two outputs.
 |-------|------|----------|---------|------|-------------|
 | `active` | usize (≤ 1) | no | `0` | yes | The output to send to: 0 for a, 1 for b. |
 
-- Data inputs: `f32`
-- Data outputs: `a: f32`, `b: f32`
+- Inputs: `f32`
+- Outputs: `a: f32`, `b: f32`
 
 ### `route_i32`
 
@@ -303,8 +303,8 @@ Sends its input to one of two outputs.
 |-------|------|----------|---------|------|-------------|
 | `active` | usize (≤ 1) | no | `0` | yes | The output to send to: 0 for a, 1 for b. |
 
-- Data inputs: `i32`
-- Data outputs: `a: i32`, `b: i32`
+- Inputs: `i32`
+- Outputs: `a: i32`, `b: i32`
 
 ## Sinks
 
@@ -314,7 +314,7 @@ Collects every i32 item it receives in memory.
 
 No params.
 
-- Data inputs: `i32`
+- Inputs: `i32`
 
 ### `vector_sink_f32`
 
@@ -322,7 +322,7 @@ Collects every f32 item it receives in memory.
 
 No params.
 
-- Data inputs: `f32`
+- Inputs: `f32`
 
 ### `print_sink_i32`
 
@@ -330,7 +330,7 @@ Prints every item it receives.
 
 No params.
 
-- Data inputs: `i32`
+- Inputs: `i32`
 
 ### `print_sink_f32`
 
@@ -338,7 +338,7 @@ Prints every item it receives.
 
 No params.
 
-- Data inputs: `f32`
+- Inputs: `f32`
 
 ### `message_log`
 
@@ -346,7 +346,7 @@ Prints every message it receives.
 
 No params.
 
-- Message inputs: `String`
+- Listeners: `String`
 
 ### `setter`
 
@@ -357,7 +357,7 @@ Sets a live param or variable whenever a message arrives.
 | `target` | string | yes | (suggested `gain`) |  | What to change: block:param for a param of a block in the same scope, or the name of a live variable visible here. |
 | `value` | string | no | `` |  | The value to set on every message. Leave empty to use each message's text. |
 
-- Message inputs: `String`
+- Listeners: `String`
 
 ### `param_setter`
 
@@ -369,7 +369,7 @@ Sets a live param of another block whenever a message arrives. Same as setter wi
 | `param` | string | yes | (suggested `gain`) |  | The live param to change. |
 | `value` | string | no | `` |  | The value to set on every message. Leave empty to use each message's text. |
 
-- Message inputs: `String`
+- Listeners: `String`
 
 ### `variable_setter`
 
@@ -380,7 +380,7 @@ Sets a live variable, and every param following it, whenever a message arrives. 
 | `variable` | string | yes | (suggested `gain`) |  | The live variable to change, as named in this scope. |
 | `value` | string | no | `` |  | The value to set on every message. Leave empty to use each message's text. |
 
-- Message inputs: `String`
+- Listeners: `String`
 
 ### `csv_file_sink_i32`
 
@@ -390,7 +390,7 @@ Writes every item it receives to a single-column CSV file.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `out.csv`) |  | The CSV file to write. |
 
-- Data inputs: `i32`
+- Inputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ### `binary_file_sink_i32`
@@ -401,7 +401,7 @@ Writes every item it receives to a raw little-endian binary file.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `out.bin`) |  | The binary file to write. |
 
-- Data inputs: `i32`
+- Inputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ### `dat_file_sink_i32`
@@ -412,7 +412,7 @@ Writes every item it receives to an Aether .dat file with a type header.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `out.dat`) |  | The .dat file to write. |
 
-- Data inputs: `i32`
+- Inputs: `i32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ### `csv_file_sink_f32`
@@ -423,7 +423,7 @@ Writes every item it receives to a single-column CSV file.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `out.csv`) |  | The CSV file to write. |
 
-- Data inputs: `f32`
+- Inputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ### `binary_file_sink_f32`
@@ -434,7 +434,7 @@ Writes every item it receives to a raw little-endian binary file.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `out.bin`) |  | The binary file to write. |
 
-- Data inputs: `f32`
+- Inputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ### `dat_file_sink_f32`
@@ -445,7 +445,7 @@ Writes every item it receives to an Aether .dat file with a type header.
 |-------|------|----------|---------|------|-------------|
 | `path` | path | yes | (suggested `out.dat`) |  | The .dat file to write. |
 
-- Data inputs: `f32`
+- Inputs: `f32`
 - Opens a file or socket when the flowgraph is built, so a load fails if the resource is unavailable.
 
 ## Scope structure

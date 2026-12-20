@@ -42,11 +42,11 @@ pub(crate) use context::Control;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
-    /// No data inputs; produces data.
+    /// No inputs; produces data.
     Source,
-    /// Has data inputs and outputs.
+    /// Has inputs and outputs.
     Transform,
-    /// No data outputs; consumes data or messages.
+    /// No outputs; consumes data or messages.
     Sink,
 }
 
@@ -350,8 +350,8 @@ pub struct BlockDescriptor {
     params: Vec<ParamDescriptor>,
     inputs: Vec<PortDescriptor>,
     outputs: Vec<PortDescriptor>,
-    message_inputs: Vec<PortDescriptor>,
-    message_outputs: Vec<PortDescriptor>,
+    listeners: Vec<PortDescriptor>,
+    emitters: Vec<PortDescriptor>,
     /// Whether building the block touches the outside world (opens a
     /// file, connects a socket). Such kinds can't be built just to
     /// inspect them.
@@ -368,8 +368,8 @@ impl std::fmt::Debug for BlockDescriptor {
             .field("params", &self.params)
             .field("inputs", &self.inputs)
             .field("outputs", &self.outputs)
-            .field("message_inputs", &self.message_inputs)
-            .field("message_outputs", &self.message_outputs)
+            .field("listeners", &self.listeners)
+            .field("emitters", &self.emitters)
             .finish_non_exhaustive()
     }
 }
@@ -385,8 +385,8 @@ impl BlockDescriptor {
             params: Vec::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
-            message_inputs: Vec::new(),
-            message_outputs: Vec::new(),
+            listeners: Vec::new(),
+            emitters: Vec::new(),
             opens_resources: false,
             build: |ctx| {
                 Err(LoadError::BlockIo {
@@ -429,13 +429,13 @@ impl BlockDescriptor {
         self
     }
 
-    pub fn message_input<M: 'static>(mut self) -> Self {
-        self.message_inputs.push(PortDescriptor::of::<M>(None));
+    pub fn listener<M: 'static>(mut self) -> Self {
+        self.listeners.push(PortDescriptor::of::<M>(None));
         self
     }
 
-    pub fn message_output<M: 'static>(mut self) -> Self {
-        self.message_outputs.push(PortDescriptor::of::<M>(None));
+    pub fn emitter<M: 'static>(mut self) -> Self {
+        self.emitters.push(PortDescriptor::of::<M>(None));
         self
     }
 
@@ -481,12 +481,12 @@ impl BlockDescriptor {
         &self.outputs
     }
 
-    pub fn message_inputs(&self) -> &[PortDescriptor] {
-        &self.message_inputs
+    pub fn listeners(&self) -> &[PortDescriptor] {
+        &self.listeners
     }
 
-    pub fn message_outputs(&self) -> &[PortDescriptor] {
-        &self.message_outputs
+    pub fn emitters(&self) -> &[PortDescriptor] {
+        &self.emitters
     }
 
     pub fn is_opens_resources(&self) -> bool {

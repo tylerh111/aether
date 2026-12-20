@@ -126,7 +126,7 @@ impl<'a> BuildContext<'a> {
         self.full_id
     }
 
-    /// The inbox cap from `settings.message_buffer`, if one applies.
+    /// The listener cap from `settings.message_buffer`, if one applies.
     pub fn message_capacity(&self) -> Option<usize> {
         self.message_capacity
     }

@@ -127,8 +127,8 @@ fn node_ports_depth(doc: &Document, path: &[usize], block: &BlockSpec, depth: us
         NodeKind::Catalog(d) => NodePorts {
             inputs: ports(d.inputs()),
             outputs: ports(d.outputs()),
-            message_inputs: ports(d.message_inputs()),
-            message_outputs: ports(d.message_outputs()),
+            message_inputs: ports(d.listeners()),
+            message_outputs: ports(d.emitters()),
         },
         NodeKind::Entry => NodePorts {
             outputs: vec![boundary_port(doc, path, &block.id, true, depth)],

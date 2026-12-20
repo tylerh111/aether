@@ -1,5 +1,5 @@
 //! Integration tests for the message system
-//! ([`aether::message`], [`aether::Block::handle_messages`],
+//! ([`aether::indirect`], [`aether::Block::handle_messages`],
 //! [`aether::Flowgraph::connect_message`]), exercised entirely through
 //! the public API.
 
@@ -7,7 +7,7 @@ use std::any::Any;
 use std::fmt::Debug;
 
 use aether::blocks::{MessageLog, Threshold, VectorSink, VectorSource};
-use aether::message::MessageInbox;
+use aether::indirect::Listener;
 use aether::{Block, Flowgraph, InputPort, OutputPort, WorkStatus};
 
 /// Test-only message sink that captures every message it receives
@@ -16,7 +16,7 @@ use aether::{Block, Flowgraph, InputPort, OutputPort, WorkStatus};
 /// directly in `message_log_terminates_and_does_not_crash` below.
 struct MessageCapture<M: Clone + Debug + 'static> {
     name: String,
-    inbox: MessageInbox,
+    listener: Listener,
     captured: Vec<M>,
 }
 
@@ -24,7 +24,7 @@ impl<M: Clone + Debug + 'static> MessageCapture<M> {
     fn new(name: &str) -> Self {
         Self {
             name: name.to_string(),
-            inbox: MessageInbox::new::<M>(),
+            listener: Listener::new::<M>(),
             captured: Vec::new(),
         }
     }
@@ -32,7 +32,7 @@ impl<M: Clone + Debug + 'static> MessageCapture<M> {
     fn with_capacity(name: &str, capacity: usize) -> Self {
         Self {
             name: name.to_string(),
-            inbox: MessageInbox::with_capacity::<M>(Some(capacity)),
+            listener: Listener::with_capacity::<M>(Some(capacity)),
             captured: Vec::new(),
         }
     }
@@ -63,17 +63,17 @@ impl<M: Clone + Debug + 'static> Block for MessageCapture<M> {
         WorkStatus::Done
     }
 
-    fn num_message_inputs(&self) -> usize {
+    fn num_listeners(&self) -> usize {
         1
     }
 
-    fn message_input(&self, idx: usize) -> &MessageInbox {
-        assert_eq!(idx, 0, "{}: only has message input port 0", self.name);
-        &self.inbox
+    fn listener(&self, idx: usize) -> &Listener {
+        assert_eq!(idx, 0, "{}: only has listener 0", self.name);
+        &self.listener
     }
 
     fn handle_messages(&mut self) {
-        while let Some(message) = self.inbox.try_recv::<M>() {
+        while let Some(message) = self.listener.try_recv::<M>() {
             self.captured.push(message);
         }
     }
@@ -90,8 +90,8 @@ impl<M: Clone + Debug + 'static> Block for MessageCapture<M> {
 #[test]
 fn connect_message_rejects_type_mismatch() {
     let mut fg = Flowgraph::new();
-    let threshold = fg.add(Threshold::new("t", 1.0)); // message output: String
-    let capture = fg.add(MessageCapture::<i32>::new("wrong")); // message input: i32
+    let threshold = fg.add(Threshold::new("t", 1.0)); // emitter: String
+    let capture = fg.add(MessageCapture::<i32>::new("wrong")); // listener: i32
     let err = fg.connect_message(threshold, 0, capture, 0).unwrap_err();
     assert!(err.to_string().contains("message type mismatch"));
 }
@@ -170,7 +170,7 @@ fn no_alert_when_nothing_exceeds_the_threshold() {
 
 #[test]
 fn bounded_inbox_drops_the_oldest_message_once_full() {
-    // Two independent alert sources feeding the same capacity-1 inbox:
+    // Two independent alert sources feeding the same capacity-1 listener:
     // both sends land within the same Flowgraph::run round (during the
     // data pass), *before* the message pass drains anything, so the
     // second send evicts the first rather than queuing behind it.
@@ -192,7 +192,7 @@ fn bounded_inbox_drops_the_oldest_message_once_full() {
     assert_eq!(
         captured.len(),
         1,
-        "capacity-1 inbox should hold only one message, got {captured:?}"
+        "capacity-1 listener should hold only one message, got {captured:?}"
     );
     // Whichever of the two arrived second (threshold_b, added later in
     // insertion order and therefore processed after threshold_a within

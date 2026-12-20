@@ -1,6 +1,6 @@
 //! [`Ports`]: what a Python block's `work` and `handle_messages` receive.
 
-use aether::message::{MessageInbox, MessageOutbox};
+use aether::indirect::{Emitter, Listener};
 use aether::{InputPort, OutputPort};
 use pyo3::exceptions::PyIndexError;
 use pyo3::prelude::*;
@@ -16,8 +16,8 @@ use crate::types::{self, PortType};
 pub struct Ports {
     pub inputs: Vec<(InputPort, PortType)>,
     pub outputs: Vec<(OutputPort, PortType)>,
-    pub inboxes: Vec<(MessageInbox, PortType)>,
-    pub outboxes: Vec<(MessageOutbox, PortType)>,
+    pub inboxes: Vec<(Listener, PortType)>,
+    pub outboxes: Vec<(Emitter, PortType)>,
 }
 
 fn get<'a, T>(list: &'a [T], idx: usize, what: &str) -> PyResult<&'a T> {
