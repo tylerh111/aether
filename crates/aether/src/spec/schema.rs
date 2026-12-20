@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use std::collections::BTreeMap;
+
 use super::params::{Params, ScalarText};
 use crate::variable::Value;
 
@@ -188,6 +190,10 @@ pub struct ScopeSpec {
     pub id: String,
     #[serde(default, skip_serializing_if = "is_default")]
     pub settings: Settings,
+    /// Overrides of channels' planes and policies, by channel name (see
+    /// [`crate::channel`]). Only the root scope may have them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channels: BTreeMap<String, ChannelSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<VariableSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -284,7 +290,7 @@ pub struct MessageConnectionSpec {
 
 /// Routes emitters to listener `port` of `block` with `filters` (any of
 /// them); see [`crate::Flowgraph::listen`].
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct ListenSpec {
     pub block: String,
     /// The listener, by index or name. Defaults to the first.
@@ -333,7 +339,7 @@ pub struct ListenPolicies {
 
 /// A policy by name (`"lossless"`), or by kind with params
 /// (`{ "kind": "drop_oldest", "params": { "capacity": 16 } }`).
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum PolicySpec {
     Name(String),
@@ -342,6 +348,101 @@ pub enum PolicySpec {
         #[serde(default, skip_serializing_if = "Params::is_empty")]
         params: Params,
     },
+}
+
+impl<'de> Deserialize<'de> for PolicySpec {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        use serde_json::Value;
+        let Loose(value) = Loose::deserialize(d)?;
+        match value {
+            Value::String(name) => Ok(PolicySpec::Name(name)),
+            Value::Object(mut map) => {
+                let kind = match map.remove("kind") {
+                    Some(Value::String(kind)) => kind,
+                    _ => return Err(D::Error::custom("a policy map needs a 'kind'")),
+                };
+                let params = match map.remove("params") {
+                    None => Params::new(),
+                    Some(v) => serde_json::from_value(v).map_err(D::Error::custom)?,
+                };
+                if let Some(key) = map.keys().next() {
+                    return Err(D::Error::custom(format!(
+                        "a policy has 'kind' and 'params', not '{key}'"
+                    )));
+                }
+                Ok(PolicySpec::Kind { kind, params })
+            }
+            other => Err(D::Error::custom(format!(
+                "a policy is a name or a map, not {other}"
+            ))),
+        }
+    }
+}
+
+impl PolicySpec {
+    /// The policy's registered name and its params.
+    pub fn parts(&self) -> (&str, Params) {
+        match self {
+            PolicySpec::Name(name) => (name, Params::new()),
+            PolicySpec::Kind { kind, params } => (kind, params.clone()),
+        }
+    }
+}
+
+/// An override of one channel, under the root scope's `channels`: its
+/// plane, its policies, or both.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane: Option<String>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub policies: ChannelPolicies,
+}
+
+/// The policies a [`ChannelSpec`] overrides; see
+/// [`crate::channel::policy`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelPolicies {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<PolicySpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss: Option<PolicySpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<PolicySpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrouted: Option<PolicySpec>,
+}
+
+impl ChannelSpec {
+    /// The [`Override`](crate::channel::Override) it describes, with each
+    /// policy built from the registry. Fails on an unknown policy or bad
+    /// params.
+    pub fn to_override(&self) -> Result<crate::channel::Override, String> {
+        use crate::channel::policy;
+        let mut o = crate::channel::Override::new();
+        o.plane = self.plane.clone();
+        let p = &self.policies;
+        if let Some(spec) = &p.lifecycle {
+            let (kind, params) = spec.parts();
+            o.lifecycle = Some(policy::lifecycle(kind, &params)?);
+        }
+        if let Some(spec) = &p.loss {
+            let (kind, params) = spec.parts();
+            o.loss = Some(policy::loss(kind, &params)?);
+        }
+        if let Some(spec) = &p.execution {
+            let (kind, params) = spec.parts();
+            o.execution = Some(policy::execution(kind, &params)?);
+        }
+        if let Some(spec) = &p.unrouted {
+            let (kind, params) = spec.parts();
+            o.unrouted = Some(policy::unrouted(kind, &params)?);
+        }
+        Ok(o)
+    }
 }
 
 /// One filter: a named one (`"upstream"`), or one written out. See
@@ -361,6 +462,13 @@ impl<'de> Deserialize<'de> for FilterSpec {
 }
 
 impl FilterSpec {
+    /// The [`Filter`](crate::filter::Filter) it describes, with block and
+    /// scope ids taken as full paths. Fails on an unknown named filter or
+    /// type.
+    pub fn to_filter(&self) -> Result<crate::filter::Filter, String> {
+        super::instantiate::filter("", self)
+    }
+
     /// From a loosely read value (see [`Loose`]): text names a filter, a
     /// map writes one out. A single value where a list goes is a list of
     /// one, as XML writes it.

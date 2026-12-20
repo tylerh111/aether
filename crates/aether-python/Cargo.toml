@@ -17,3 +17,5 @@ crate-type = ["cdylib"]
 [dependencies]
 aether.workspace = true
 pyo3 = "0.30"
+serde.workspace = true
+serde_json.workspace = true

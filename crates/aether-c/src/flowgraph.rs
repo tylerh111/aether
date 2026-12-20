@@ -319,6 +319,80 @@ pub unsafe extern "C" fn aether_flowgraph_connect_message(
     })
 }
 
+/// Parses a JSON argument.
+unsafe fn json_arg<T: serde::de::DeserializeOwned>(ptr: *const c_char, what: &str) -> Result<T> {
+    let text = unsafe { str_arg(ptr, what) }?;
+    serde_json::from_str(text).map_err(|e| Error(format!("{what}: {e}")))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_flowgraph_listen(
+    fg: *mut AetherFlowgraph,
+    block: *const c_char,
+    port: usize,
+    filters_json: *const c_char,
+) -> c_int {
+    guard(-1, || {
+        let fg = unsafe { obj_mut(fg, "fg") }?;
+        let id = fg.id(unsafe { str_arg(block, "block") }?)?;
+        let value: serde_json::Value = unsafe { json_arg(filters_json, "filters_json") }?;
+        let value = match value {
+            serde_json::Value::Array(items) => items,
+            one => vec![one],
+        };
+        let filters = value
+            .into_iter()
+            .map(|v| {
+                let spec: aether::spec::FilterSpec =
+                    serde_json::from_value(v).map_err(|e| Error(format!("filters_json: {e}")))?;
+                spec.to_filter().map_err(Error)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        fg.inner.listen(id, port, filters)?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_flowgraph_unlisten(
+    fg: *mut AetherFlowgraph,
+    block: *const c_char,
+    port: usize,
+) -> c_int {
+    guard(-1, || {
+        let fg = unsafe { obj_mut(fg, "fg") }?;
+        let id = fg.id(unsafe { str_arg(block, "block") }?)?;
+        fg.inner.unlisten(id, port)?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_flowgraph_route_warnings(
+    fg: *const AetherFlowgraph,
+) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        let fg = unsafe { obj(fg, "fg") }?;
+        owned_string(fg.inner.route_warnings().join("\n"))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aether_flowgraph_override_channel(
+    fg: *mut AetherFlowgraph,
+    channel: *const c_char,
+    override_json: *const c_char,
+) -> c_int {
+    guard(-1, || {
+        let fg = unsafe { obj_mut(fg, "fg") }?;
+        let channel = unsafe { str_arg(channel, "channel") }?;
+        let spec: aether::spec::ChannelSpec = unsafe { json_arg(override_json, "override_json") }?;
+        let o = spec.to_override().map_err(Error)?;
+        fg.inner.override_channel(channel, o)?;
+        Ok(0)
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aether_flowgraph_run(fg: *mut AetherFlowgraph) -> c_int {
     guard(-1, || {

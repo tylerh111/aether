@@ -476,3 +476,105 @@ fn vector_sink_still_closes_with_its_source() {
     assert!(fg.is_done(dst));
     assert_eq!(fg.get::<VectorSink<i32>>(dst).unwrap().data(), &[1, 2]);
 }
+
+// --- Spec `channels` overrides ------------------------------------------
+
+const CHANNELS_JSON: &str = r#"{
+  "version": "0.0.0",
+  "name": "overrides",
+  "scope": {
+    "id": "global",
+    "channels": {
+      "messages": { "plane": "data", "policies": { "loss": { "kind": "drop_oldest", "params": { "capacity": 4 } } } },
+      "errors": { "policies": { "unrouted": "drop", "execution": { "kind": "on_arrival", "params": { "budget": 2 } } } }
+    },
+    "blocks": [{ "id": "log", "type": "message_log" }]
+  }
+}"#;
+
+fn check_overrides(fg: &Flowgraph) {
+    let messages = fg.channel("messages").unwrap();
+    assert_eq!(messages.plane_name(), "data");
+    assert_eq!(messages.loss_policy().name(), "drop_oldest");
+    let errors = fg.channel("errors").unwrap();
+    assert_eq!(errors.unrouted_policy().name(), "drop");
+    assert_eq!(errors.execution_policy().budget(), Some(2));
+    let aspects: Vec<(String, Vec<&str>)> = fg
+        .channel_overrides()
+        .iter()
+        .map(|(name, o)| (name.clone(), o.aspects()))
+        .collect();
+    assert_eq!(
+        aspects,
+        [
+            ("errors".to_string(), vec!["execution", "unrouted"]),
+            ("messages".to_string(), vec!["plane", "loss"]),
+        ]
+    );
+}
+
+#[test]
+fn specs_override_channels() {
+    let loaded = aether::spec::from_json(CHANNELS_JSON).unwrap();
+    check_overrides(&loaded.flowgraph);
+}
+
+#[test]
+fn channel_overrides_round_trip_through_every_format() {
+    use aether::spec::{self, SpecFormat};
+    let parsed = spec::parse(CHANNELS_JSON, SpecFormat::Json).unwrap();
+    for format in [SpecFormat::Json, SpecFormat::Toml, SpecFormat::Xml] {
+        let text = spec::serialize(&parsed, format).unwrap();
+        let again =
+            spec::parse(&text, format).unwrap_or_else(|e| panic!("{format:?}: {e}\n{text}"));
+        assert_eq!(again, parsed, "{format:?}:\n{text}");
+        check_overrides(&spec::build(again).unwrap().flowgraph);
+    }
+}
+
+#[test]
+fn bad_channel_overrides_fail_to_load() {
+    let load = |channels: &str, scopes: &str| {
+        aether::spec::from_json(&format!(
+            r#"{{ "version": "0.0.0", "name": "bad", "scope": {{ "id": "global",
+              "channels": {{ {channels} }}, "scopes": [{scopes}] }} }}"#
+        ))
+        .map(drop)
+        .unwrap_err()
+        .to_string()
+    };
+    assert_eq!(
+        load(r#""nope": { "plane": "data" }"#, ""),
+        "channel 'nope': no channel by that name"
+    );
+    assert_eq!(
+        load(r#""messages": { "plane": "moon" }"#, ""),
+        "channel 'messages': channel 'messages' is on plane 'moon', which isn't defined"
+    );
+    assert_eq!(
+        load(r#""messages": { "policies": { "loss": "leaky" } }"#, ""),
+        "channel 'messages': no loss policy named 'leaky'"
+    );
+    assert_eq!(
+        load(
+            r#""messages": { "policies": { "lifecycle": "all_closed" } }"#,
+            ""
+        ),
+        "channel 'messages': channel 'messages' is indirect, and listeners never close: its lifecycle must be 'none', not 'all_closed'"
+    );
+    assert_eq!(
+        load(
+            "",
+            r#"{ "id": "inner", "channels": { "errors": { "plane": "data" } } }"#
+        ),
+        "channel 'errors': scope 'inner' can't override channels; only the root scope can"
+    );
+    let parse = aether::spec::from_json(
+        r#"{ "version": "0.0.0", "name": "bad", "scope": { "id": "global",
+          "channels": { "messages": { "plain": "data" } } } }"#,
+    )
+    .map(drop)
+    .unwrap_err()
+    .to_string();
+    assert!(parse.contains("unknown field `plain`"), "{parse}");
+}

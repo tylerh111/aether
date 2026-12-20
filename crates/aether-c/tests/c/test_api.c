@@ -311,6 +311,19 @@ static int keep_handle(void *user, AetherPorts *ports) {
     return 0;
 }
 
+static AetherWorkStatus burst_one_work(void *user, AetherPorts *ports) {
+    (void)user;
+    for (int i = 1; i <= 4; i++) OK(aether_ports_send_i32(ports, 0, i));
+    return AETHER_WORK_DONE;
+}
+
+static int keep_one(void *user, AetherPorts *ports) {
+    int *seen = user;
+    int32_t i;
+    while (aether_ports_recv_i32(ports, 0, &i) == 1) *seen = *seen * 10 + i;
+    return 0;
+}
+
 static void test_message_buffer(void) {
     const AetherType types[] = {AETHER_I32, AETHER_F32, AETHER_F64, AETHER_BOOL, AETHER_BYTES};
     int seen = 0;
@@ -323,10 +336,41 @@ static void test_message_buffer(void) {
     OK(aether_flowgraph_add_block(fg, &burst));
     OK(aether_flowgraph_add_block(fg, &keep));
     for (size_t p = 0; p < 5; p++) OK(aether_flowgraph_connect_message(fg, "burst", p, "keep", p));
+    /* On the data plane, the whole burst arrives before keep reads it. */
+    OK(aether_flowgraph_override_channel(fg, "messages", "{\"plane\": \"data\"}"));
     OK(aether_flowgraph_run(fg));
-    /* Messages run on the control plane's thread, which may read some of
-       the burst before it ends; the last two, 3 and 4, always arrive. */
-    CHECK(seen % 100 == 34);
+    CHECK(seen == 34); /* only the last two messages, 3 and 4, were kept */
+    aether_flowgraph_free(fg);
+}
+
+static void test_listen(void) {
+    AetherFlowgraph *fg = aether_flowgraph_new();
+    const AetherType types[] = {AETHER_I32};
+    int seen = 0;
+    AetherBlockDef burst = {.name = "burst", .message_outputs = types,
+                            .num_message_outputs = 1, .work = burst_one_work};
+    AetherBlockDef keep = {.name = "keep", .message_inputs = types, .num_message_inputs = 1,
+                           .user_data = &seen, .work = done_work, .handle_messages = keep_one};
+    OK(aether_flowgraph_add_block(fg, &burst));
+    OK(aether_flowgraph_add_block(fg, &keep));
+    OK(aether_flowgraph_listen(fg, "keep", 0, "[{\"from\": [\"burst\"]}]"));
+    char *warnings = aether_flowgraph_route_warnings(fg);
+    CHECK(warnings && strcmp(warnings, "") == 0);
+    aether_string_free(warnings);
+    OK(aether_flowgraph_run(fg));
+    CHECK(seen == 1234);
+
+    CHECK(aether_flowgraph_listen(fg, "keep", 0, "\"nope\"") == -1);
+    CHECK(strstr(aether_last_error(), "no filter named 'nope'") != NULL);
+    CHECK(aether_flowgraph_listen(fg, "keep", 0, "{not json") == -1);
+    CHECK(aether_flowgraph_override_channel(fg, "messages", "{\"plane\": \"moon\"}") == -1);
+    CHECK(strstr(aether_last_error(), "plane 'moon'") != NULL);
+
+    OK(aether_flowgraph_unlisten(fg, "keep", 0));
+    OK(aether_flowgraph_listen(fg, "keep", 0, "{\"not\": \"everything\"}"));
+    warnings = aether_flowgraph_route_warnings(fg);
+    CHECK(warnings && strstr(warnings, "listener 'keep:listen0' hears nothing") != NULL);
+    aether_string_free(warnings);
     aether_flowgraph_free(fg);
 }
 
@@ -750,6 +794,7 @@ int main(int argc, char **argv) {
     test_all_types();
     test_messages();
     test_message_buffer();
+    test_listen();
     test_specs(argv[1]);
     test_live_changes();
     test_load_time_variables(argv[1]);

@@ -147,6 +147,7 @@ name = "aether-c"
 version = "0.0.0"
 dependencies = [
  "aether",
+ "serde",
  "serde_json",
 ]
 
@@ -166,6 +167,8 @@ version = "0.0.0"
 dependencies = [
  "aether",
  "pyo3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

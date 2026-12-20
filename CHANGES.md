@@ -112,6 +112,11 @@ had a tagged release yet, so everything sits under Unreleased.
 - `ErrorLog` (`error_log` in specs): keeps every error it hears and prints it to standard error unless `quiet`.
 - Catalog ports can name a channel (`PortDescriptor::on`, `BlockDescriptor::listener_on` / `emitter_on`), shown in the catalog JSON and the block reference.
 - Planes (`plane` module): every channel's functions run on its plane. The `data` plane runs on the thread that calls `run`; the `control` plane, which carries `messages` and `errors`, runs on a thread of its own and sleeps until something is sent. A block with functions on several planes is locked for each call. `plane::define` adds planes, each on its own thread; a channel's plane must be defined.
+- Spec `channels` (root scope only): override a channel's `plane` and `lifecycle` / `loss` / `execution` / `unrouted` policies by name, in JSON, TOML and XML (`ChannelSpec`, `ChannelPolicies`, `PolicySpec::parts`). `LoadError::Channel` reports an unknown channel, plane or policy, or an override outside the root scope.
+- `spec` exports `ListenSpec`, `FilterSpec`, `InlineFilterSpec`, `PolicySpec`, `PortSpec` and the rest of the routing schema; `FilterSpec::to_filter` builds a `Filter`.
+- The studio checks `channels` and `listen` entries, and warns on every override of a built-in channel ("overrides built-in channel 'errors': loss").
+- Python: `Flowgraph.listen`, `unlisten`, `route_warnings`, `override_channel` and `channel_overrides`.
+- C: `aether_flowgraph_listen`, `aether_flowgraph_unlisten`, `aether_flowgraph_route_warnings` and `aether_flowgraph_override_channel`, which take JSON as a spec writes it.
 ### Changed
 
 - New dependencies: `serde`, `serde_json`, `toml`, and `quick-xml`, used by the spec loader.
@@ -158,3 +163,4 @@ had a tagged release yet, so everything sits under Unreleased.
 - **Breaking:** `Block` requires `Send`, and so do the items of direct ports (`InputPort::new`, `OutputPort::new`, `push`, `pop`, `WireFormat`) and the closures of `Map` and the operators. Direct ports share their queues behind locks instead of `Rc<RefCell<_>>`.
 - **Breaking:** messages are handled on the control plane's own thread, so when one arrives relative to the data is no longer fixed. Override `messages` onto the `data` plane for the old deterministic rounds. A panic on any plane ends the run with that panic.
 - C blocks' `handle_messages` runs on the control plane's thread; the header says a block's callbacks may come from any thread, one at a time. Python block `Ports` can cross threads.
+- The studio's internal `Channel` enum (data or message wires) is now `Flow` (`Direct` / `Indirect`), and `Wire::channel` is `Wire::flow`.

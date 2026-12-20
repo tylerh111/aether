@@ -692,6 +692,25 @@ class LiveControl(unittest.TestCase):
         self.assertEqual(len(fg.report(out).series), 10)
         self.assertEqual(fg.param("gain", "gain"), 0.0)
 
+        # On the data plane, messages arrive in the same rounds as data:
+        # muted from the sample after the peak.
+        fg = aether.Flowgraph()
+        fg.override_channel("messages", plane="data")
+        self.assertEqual(fg.channel_overrides, [("messages", ["plane"])])
+        tone(fg, n=10)
+        fg.add("threshold", "watch", threshold=0.9)
+        fg.add("scale", "gain", gain=1.0)
+        fg.add("param_setter", "mute", block="gain", param="gain", value="0")
+        out = fg.add(Collect("out"))
+        fg.connect("tone", "watch")
+        fg.connect("watch", "gain")
+        fg.connect("gain", out)
+        fg.connect_message("watch", "mute")
+        fg.run()
+        series = fg.report(out).series
+        self.assertTrue(all(x > 0 for x in series[1:5]), series)
+        self.assertEqual(series[5:], [0.0] * 5)
+
         fg = aether.Flowgraph()
         fg.add(IterSource("a", [1.0]))
         fg.add(IterSource("b", [2.0]))
@@ -827,3 +846,63 @@ class Stubs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Routing(unittest.TestCase):
+    def graph(self):
+        fg = aether.Flowgraph()
+        fg.add(IterSource("src", [0.5, 2.0, 3.0]))
+        fg.add("threshold", "watch", threshold=1.0)
+        fg.add("threshold", "quiet", threshold=2.5)
+        fg.connect("src", "watch")
+        fg.connect("src", "quiet")
+        return fg
+
+    def count(self, fg, name):
+        return fg.report(name).summary.split(",")[0]
+
+    def test_listen_with_filters(self):
+        fg = self.graph()
+        fg.add("message_log", "all")
+        fg.add("message_log", "some")
+        fg.add("message_log", "none")
+        fg.listen("all", "everything")
+        fg.listen("some", [{"from": ["watch"]}], port=0)
+        fg.listen("none", {"not": "everything"})
+        self.assertEqual(len(fg.message_connections), 3)
+        self.assertEqual(fg.route_warnings(), [
+            "listener 'none:listen0' hears nothing: its filters match no emitter "
+            "of alloc::string::String on channel 'messages'"
+        ])
+        fg.run()
+        self.assertEqual(self.count(fg, "all"), "3 messages")
+        self.assertEqual(self.count(fg, "some"), "2 messages")
+        fg.unlisten("all")
+        self.assertEqual(len(fg.message_connections), 1)
+
+    def test_bad_filters_and_overrides(self):
+        fg = self.graph()
+        fg.add("message_log", "log")
+        with self.assertRaisesRegex(ValueError, "no filter named 'nope'"):
+            fg.listen("log", "nope")
+        with self.assertRaisesRegex(ValueError, "unknown field `form`"):
+            fg.listen("log", {"form": ["watch"]})
+        with self.assertRaisesRegex(ValueError, "no loss policy named 'leaky'"):
+            fg.override_channel("messages", loss="leaky")
+        with self.assertRaisesRegex(ValueError, "no channel named 'nope'"):
+            fg.override_channel("nope", plane="data")
+        fg.override_channel(
+            "errors", loss={"kind": "drop_oldest", "params": {"capacity": 4}}, unrouted="drop"
+        )
+        self.assertEqual(fg.channel_overrides, [("errors", ["loss", "unrouted"])])
+
+    def test_errors_reach_an_error_log(self):
+        fg = aether.Flowgraph()
+        fg.add("error_log", "errors", quiet=True)
+        fg.listen("errors", "flowgraph")
+        # A queued change that fails when the run applies it.
+        fg.handle().remove("ghost")
+        fg.run()
+        summary = fg.report("errors").summary
+        self.assertTrue(summary.startswith("1 error, last: flowgraph: "), summary)
+        self.assertIn("ghost", summary)

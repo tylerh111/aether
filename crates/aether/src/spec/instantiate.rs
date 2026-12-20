@@ -17,7 +17,7 @@ use super::error::LoadError;
 use super::loaded::LoadedFlowgraph;
 use super::registry::build_block;
 use super::schema::{
-    BlockSpec, Condition, FilterSpec, FlowgraphSpec, ListenSpec, PolicySpec, PortSpec, ScopeSpec,
+    BlockSpec, Condition, FilterSpec, FlowgraphSpec, ListenSpec, PortSpec, ScopeSpec,
 };
 use crate::filter::{Filter, PortRef};
 
@@ -116,6 +116,7 @@ pub(super) fn build(
         external: options.variables.iter().cloned().collect(),
         used_external: HashSet::new(),
     };
+    apply_channels(&spec.scope, &mut out.fg)?;
     let mut env: Vec<Frame> = Vec::new();
     let mut stack: Vec<*const ScopeSpec> = Vec::new();
 
@@ -721,6 +722,39 @@ fn resolve_as_dest(
     Err(LoadError::UnknownBlockId(namespaced(namespace, block_id)))
 }
 
+/// Applies the root scope's `channels` overrides, after checking that no
+/// scope inside it has any.
+fn apply_channels(root: &ScopeSpec, fg: &mut Flowgraph) -> Result<(), LoadError> {
+    fn nested(scope: &ScopeSpec) -> Option<(&str, &str)> {
+        scope.scopes.iter().find_map(|inner| {
+            inner
+                .channels
+                .keys()
+                .next()
+                .map(|channel| (inner.id.as_str(), channel.as_str()))
+                .or_else(|| nested(inner))
+        })
+    }
+    if let Some((scope, channel)) = nested(root) {
+        return Err(LoadError::Channel {
+            channel: channel.to_string(),
+            message: format!("scope '{scope}' can't override channels; only the root scope can"),
+        });
+    }
+    for (name, spec) in &root.channels {
+        let error = |message: String| LoadError::Channel {
+            channel: name.clone(),
+            message,
+        };
+        let o = spec.to_override().map_err(error)?;
+        fg.override_channel(name, o).map_err(|e| match e {
+            crate::channel::ChannelError::Unknown(_) => error("no channel by that name".into()),
+            e => error(e.to_string()),
+        })?;
+    }
+    Ok(())
+}
+
 /// Applies one `listen` entry to listener `dst`.
 fn apply_listen(
     namespace: &str,
@@ -741,10 +775,7 @@ fn apply_listen(
         .map(|f| filter(namespace, f))
         .collect::<Result<Vec<_>, _>>()?;
     if let Some(loss) = &listen.policies.loss {
-        let (kind, params) = match loss {
-            PolicySpec::Name(name) => (name.as_str(), super::Params::new()),
-            PolicySpec::Kind { kind, params } => (kind.as_str(), params.clone()),
-        };
+        let (kind, params) = loss.parts();
         let loss = crate::channel::policy::loss(kind, &params)?;
         fg.set_listener_loss(dst, port.clone(), Some(loss))
             .map_err(|e| e.to_string())?;
@@ -757,7 +788,7 @@ fn apply_listen(
 
 /// The filter a spec writes, with block and scope ids taken as paths in
 /// scope `namespace`.
-fn filter(namespace: &str, spec: &FilterSpec) -> Result<Filter, String> {
+pub(super) fn filter(namespace: &str, spec: &FilterSpec) -> Result<Filter, String> {
     let inline = match spec {
         FilterSpec::Name(name) => return crate::filter::named(name, &super::Params::new()),
         FilterSpec::Inline(inline) => inline,

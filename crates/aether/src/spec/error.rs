@@ -103,6 +103,9 @@ pub enum LoadError {
     BlockIo { id: String, message: String },
     /// A `listen` entry is invalid: an unknown filter, policy or port.
     Listen { id: String, message: String },
+    /// A `channels` entry is invalid: an unknown channel, plane or
+    /// policy, or one outside the root scope.
+    Channel { channel: String, message: String },
 }
 
 impl fmt::Display for LoadError {
@@ -170,6 +173,9 @@ impl fmt::Display for LoadError {
             LoadError::BlockIo { id, message } => write!(f, "block '{id}' failed: {message}"),
             LoadError::Listen { id, message } => {
                 write!(f, "'{id}' listen entry: {message}")
+            }
+            LoadError::Channel { channel, message } => {
+                write!(f, "channel '{channel}': {message}")
             }
             LoadError::Condition { id, message } => {
                 write!(f, "'{id}' has an invalid enabled condition: {message}")

@@ -181,8 +181,9 @@ pub use error::LoadError;
 pub use loaded::LoadedFlowgraph;
 pub use params::{ParamValue, Params, VARIABLE_OVERRIDES};
 pub use schema::{
-    BlockSpec, Condition, ConnectionSpec, FlowSpec, FlowgraphSpec, MessageConnectionSpec,
-    ScopeSpec, Settings, VariableOverrideSpec, VariableSpec,
+    BlockSpec, ChannelPolicies, ChannelSpec, Condition, ConnectionSpec, Count, FilterSpec,
+    FlowSpec, FlowgraphSpec, InlineFilterSpec, ListenPolicies, ListenSpec, MessageConnectionSpec,
+    PolicySpec, PortSpec, ScopeSpec, Settings, VariableOverrideSpec, VariableSpec,
 };
 
 /// This build of Aether's own crate version; a spec's `version` field

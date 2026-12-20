@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use aether_studio::canvas::{self, CanvasEvent, CanvasState, Selection};
-use aether_studio::document::{Channel, Document};
+use aether_studio::document::{Document, Flow};
 use eframe::egui::{Pos2, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -85,7 +85,7 @@ fn dragging_from_an_output_to_an_input_connects_them() {
     drag(&mut h, screen(OUT_X, PORT_Y), screen(300.0, PORT_Y));
     let wires = h.state().doc.wires(&[]);
     assert_eq!(wires.len(), 1, "events: {:?}", h.state().events);
-    assert_eq!(wires[0].channel, Channel::Data);
+    assert_eq!(wires[0].flow, Flow::Direct);
     assert_eq!(wires[0].from.block, "vector_source_f32");
     assert_eq!(wires[0].to.block, "vector_sink_f32");
     assert!(matches!(h.state().selection, Selection::Wire(_)));

@@ -5,7 +5,7 @@
 use aether::catalog::{self, PortDescriptor, short_type_name};
 use aether::spec::{self, BlockSpec};
 
-use crate::document::{Channel, Document, Wire};
+use crate::document::{Document, Flow, Wire};
 
 /// One port on a node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,12 +104,12 @@ pub struct NodePorts {
 }
 
 impl NodePorts {
-    pub fn side(&self, channel: Channel, output: bool) -> &[Port] {
-        match (channel, output) {
-            (Channel::Data, false) => &self.inputs,
-            (Channel::Data, true) => &self.outputs,
-            (Channel::Message, false) => &self.message_inputs,
-            (Channel::Message, true) => &self.message_outputs,
+    pub fn side(&self, flow: Flow, output: bool) -> &[Port] {
+        match (flow, output) {
+            (Flow::Direct, false) => &self.inputs,
+            (Flow::Direct, true) => &self.outputs,
+            (Flow::Indirect, false) => &self.message_inputs,
+            (Flow::Indirect, true) => &self.message_outputs,
         }
     }
 }
@@ -219,9 +219,9 @@ fn used_ports(doc: &Document, path: &[usize], id: &str) -> NodePorts {
         }
     };
     for wire in doc.wires(path) {
-        let (ins, outs) = match wire.channel {
-            Channel::Data => (&mut ports.inputs, &mut ports.outputs),
-            Channel::Message => (&mut ports.message_inputs, &mut ports.message_outputs),
+        let (ins, outs) = match wire.flow {
+            Flow::Direct => (&mut ports.inputs, &mut ports.outputs),
+            Flow::Indirect => (&mut ports.message_inputs, &mut ports.message_outputs),
         };
         if wire.from.block == id {
             grow(outs, wire.from.port);
@@ -246,11 +246,11 @@ pub fn check_wire(doc: &Document, path: &[usize], wire: &Wire) -> Result<(), Str
     }
     let (from_ports, to_ports) = (node_ports(doc, path, from), node_ports(doc, path, to));
     let out = from_ports
-        .side(wire.channel, true)
+        .side(wire.flow, true)
         .get(wire.from.port)
         .ok_or_else(|| format!("'{}' has no output {}", from.id, wire.from.port))?;
     let inp = to_ports
-        .side(wire.channel, false)
+        .side(wire.flow, false)
         .get(wire.to.port)
         .ok_or_else(|| format!("'{}' has no input {}", to.id, wire.to.port))?;
     if !out.compatible(inp) {
@@ -262,7 +262,7 @@ pub fn check_wire(doc: &Document, path: &[usize], wire: &Wire) -> Result<(), Str
             inp.short_type()
         ));
     }
-    if wire.channel == Channel::Message {
+    if wire.flow == Flow::Indirect {
         for b in [from, to] {
             if !matches!(NodeKind::resolve(doc, path, b), NodeKind::Catalog(_)) {
                 return Err(format!(
@@ -274,7 +274,7 @@ pub fn check_wire(doc: &Document, path: &[usize], wire: &Wire) -> Result<(), Str
     }
     let boundary_taken = |id: &str, as_source: bool| {
         doc.wires(path).iter().any(|w| {
-            w.channel == Channel::Data
+            w.flow == Flow::Direct
                 && if as_source {
                     w.from.block == id
                 } else {

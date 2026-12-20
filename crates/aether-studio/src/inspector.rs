@@ -13,7 +13,7 @@ use eframe::egui::{self, Color32, Id, RichText, TextEdit, Ui, vec2};
 
 use crate::canvas::{Selection, paint_sparkline};
 use crate::check::{Problem, Severity, problems_for};
-use crate::document::{Channel, Document, ScopePath};
+use crate::document::{Document, Flow, ScopePath};
 use crate::ports::{NodeKind, node_ports};
 
 const ERROR: Color32 = Color32::from_rgb(230, 90, 90);
@@ -80,9 +80,9 @@ pub fn show(
                 block_inspector(ui, doc, path, &id, selection, problems, reports, status);
             }
             Selection::Wire(wire) => {
-                ui.heading(match wire.channel {
-                    Channel::Data => "Connection",
-                    Channel::Message => "Message connection",
+                ui.heading(match wire.flow {
+                    Flow::Direct => "Connection",
+                    Flow::Indirect => "Message connection",
                 });
                 ui.label(format!(
                     "from {} output {}",

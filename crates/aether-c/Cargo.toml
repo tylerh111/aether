@@ -15,4 +15,5 @@ crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 aether.workspace = true
+serde.workspace = true
 serde_json.workspace = true

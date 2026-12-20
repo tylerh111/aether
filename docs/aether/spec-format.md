@@ -72,6 +72,7 @@ A scope holds the following fields. Every list is optional.
 | `connections` | Data connections between them. |
 | `message_connections` | Message connections between them. |
 | `listen` | Listeners and the filters that choose what they hear. |
+| `channels` | Overrides of channels' planes and policies (root scope only). |
 | `scopes` | Child scope **definitions**, which are instantiated with `scope_ref`. |
 | `flows` | Reserved for future use. Loaded and ignored. |
 
@@ -235,6 +236,38 @@ Every field a map gives must admit an emitter for the map to admit it.
 
 See [Flows, channels and policies](flows.md#routing-indirect-flow-spec-authors)
 for how filters choose streams.
+
+## Channels
+
+The root scope's `channels` section overrides [channels](flows.md) for
+this flowgraph, by name. Each entry sets a `plane`, `policies`, or both.
+A policy is a registered name, or a map with its `kind` and `params`.
+Only the root scope may have `channels`, and only channels that exist
+can be overridden; spec authors can't define new ones.
+
+| Policy | Built-in choices |
+|--------|------------------|
+| `lifecycle` | `all_closed`, `any_closed`, `none` (indirect channels must keep `none`) |
+| `loss` | `lossless`, `drop_oldest`, `drop_newest` (both with a `capacity`) |
+| `execution` | `every_round`, `on_arrival` (with an optional `budget`) |
+| `unrouted` | `drop`, `log` |
+
+```json
+"channels": {
+  "messages": { "plane": "data" },
+  "errors": {
+    "policies": {
+      "loss": { "kind": "drop_oldest", "params": { "capacity": 64 } },
+      "unrouted": "drop"
+    }
+  }
+}
+```
+
+In TOML, `[scope.channels.messages]` with `plane = "data"`; in XML,
+`<channels><messages><plane>data</plane></messages></channels>`.
+`"messages": { "plane": "data" }` delivers messages in the same rounds
+as data, one deterministic sequence instead of a thread of their own.
 
 ## Variables
 

@@ -4,7 +4,7 @@
 use aether::catalog;
 use aether::spec::{self, ParamValue};
 use aether_studio::check::{self, Severity};
-use aether_studio::document::{Channel, Document, Endpoint, Wire};
+use aether_studio::document::{Document, Endpoint, Flow, Wire};
 use aether_studio::layout::Layout;
 use aether_studio::ports::{NodeKind, node_ports};
 
@@ -25,7 +25,7 @@ fn examples() -> Vec<std::path::PathBuf> {
 
 fn wire(from: &str, fp: usize, to: &str, tp: usize) -> Wire {
     Wire {
-        channel: Channel::Data,
+        flow: Flow::Direct,
         from: Endpoint::new(from, fp),
         to: Endpoint::new(to, tp),
     }
@@ -150,7 +150,7 @@ fn connections_are_type_checked() {
     let t = doc.add_block(&[], "threshold", [0.0, 0.0]);
     let log = doc.add_block(&[], "message_log", [0.0, 0.0]);
     let msg = Wire {
-        channel: Channel::Message,
+        flow: Flow::Indirect,
         from: Endpoint::new(&t, 0),
         to: Endpoint::new(&log, 0),
     };
@@ -747,5 +747,75 @@ fn variable_access_is_checked() {
         problems(&doc, Severity::Warning)
             .iter()
             .any(|m| m.contains("only has an effect on a live variable"))
+    );
+}
+
+#[test]
+fn checker_warns_about_overriding_built_in_channels() {
+    use aether::spec::{ChannelSpec, FilterSpec, ListenSpec, PolicySpec};
+    let mut doc = Document::new();
+    let problems = |doc: &Document| -> Vec<(Severity, String)> {
+        check::check(doc)
+            .into_iter()
+            .map(|p| (p.severity, p.message))
+            .collect()
+    };
+    let mut errors = ChannelSpec::default();
+    errors.policies.loss = Some(PolicySpec::Name("lossless".into()));
+    errors.policies.unrouted = Some(PolicySpec::Name("drop".into()));
+    doc.spec
+        .scope
+        .channels
+        .insert("errors".into(), errors.clone());
+    assert_eq!(
+        problems(&doc),
+        [(
+            Severity::Warning,
+            "overrides built-in channel 'errors': loss, unrouted".to_string()
+        )]
+    );
+
+    // A bad plane or an unknown channel is an error.
+    doc.spec.scope.channels.clear();
+    let bad = ChannelSpec {
+        plane: Some("moon".into()),
+        ..Default::default()
+    };
+    doc.spec.scope.channels.insert("messages".into(), bad);
+    doc.spec
+        .scope
+        .channels
+        .insert("nope".into(), ChannelSpec::default());
+    let found = problems(&doc);
+    assert!(
+        found.contains(&(
+            Severity::Error,
+            "channel 'messages': channel 'messages' is on plane 'moon', which isn't defined"
+                .to_string()
+        )),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&(
+            Severity::Error,
+            "channel 'nope': no channel named 'nope'".to_string()
+        )),
+        "{found:?}"
+    );
+
+    // Listen entries name a block and valid filters.
+    doc.spec.scope.channels.clear();
+    let log = doc.add_block(&[], "message_log", [0.0, 0.0]);
+    doc.spec.scope.listen.push(ListenSpec {
+        block: log.clone(),
+        filters: vec![FilterSpec::Name("nowhere".into())],
+        ..Default::default()
+    });
+    assert_eq!(
+        problems(&doc),
+        [(
+            Severity::Error,
+            "listen: no filter named 'nowhere'".to_string()
+        )]
     );
 }

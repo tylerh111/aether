@@ -109,6 +109,9 @@ class _BlockLike(Protocol):
     def work(self, ports: Ports, /) -> WorkStatus: ...
 
 _BlockRef = str | _BlockLike
+_FilterDict = dict[str, Any]
+_Filters = str | _FilterDict | Sequence[str | _FilterDict]
+_Policy = str | dict[str, Any]
 """A block given by name, or the Python block object itself."""
 
 @final
@@ -252,6 +255,36 @@ class Flowgraph:
         self, src: _BlockRef, dst: _BlockRef, *, src_port: int = 0, dst_port: int = 0
     ) -> None:
         """Connect message output ``src_port`` of ``src`` to message input ``dst_port`` of ``dst``."""
+    def listen(
+        self, block: _BlockRef, filters: _Filters, *, port: int | str | None = None
+    ) -> None:
+        """Make listener ``port`` of ``block`` hear every emitter any of ``filters`` admits.
+
+        A filter is a name (``"everything"``, ``"upstream"``, ``"flowgraph"``) or a
+        dict written as in a spec's ``listen`` entries (``{"from": ["watch"]}``).
+        """
+    def unlisten(self, block: _BlockRef, *, port: int | str | None = None) -> None:
+        """Take away everything listener ``port`` of ``block`` was made to hear."""
+    def route_warnings(self) -> list[str]:
+        """Listeners whose filters admit no emitter."""
+    def override_channel(
+        self,
+        channel: str,
+        *,
+        plane: str | None = None,
+        lifecycle: _Policy | None = None,
+        loss: _Policy | None = None,
+        execution: _Policy | None = None,
+        unrouted: _Policy | None = None,
+    ) -> None:
+        """Override channel ``channel``'s plane or policies for this flowgraph.
+
+        A policy is a name (``"drop_oldest"``) or ``{"kind": ..., "params": {...}}``.
+        ``plane="data"`` delivers that channel's messages in the same rounds as data.
+        """
+    @property
+    def channel_overrides(self) -> list[tuple[str, list[str]]]:
+        """Each overridden channel and what it overrides, such as ``("messages", ["plane"])``."""
     def replace(
         self,
         block: _BlockRef,

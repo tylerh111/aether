@@ -12,7 +12,7 @@ use eframe::egui::{
 };
 
 use crate::check::{Problem, Severity};
-use crate::document::{Channel, Document, Endpoint, ScopePath, Wire};
+use crate::document::{Document, Endpoint, Flow, ScopePath, Wire};
 use crate::ports::{NodeKind, NodePorts, Port, node_ports};
 
 /// What is selected on the canvas.
@@ -47,7 +47,7 @@ impl Default for CanvasState {
 
 #[derive(Debug, Clone)]
 struct PendingWire {
-    channel: Channel,
+    flow: Flow,
     /// Whether the drag started on an output (so it ends on an input).
     from_output: bool,
     endpoint: Endpoint,
@@ -162,10 +162,10 @@ impl NodeView<'_> {
     }
 
     /// Port centre in canvas units.
-    fn port_pos(&self, channel: Channel, output: bool, index: usize) -> Pos2 {
-        let row = match channel {
-            Channel::Data => index,
-            Channel::Message => self.data_rows() + index,
+    fn port_pos(&self, flow: Flow, output: bool, index: usize) -> Pos2 {
+        let row = match flow {
+            Flow::Direct => index,
+            Flow::Indirect => self.data_rows() + index,
         };
         let x = if output { NODE_WIDTH } else { 0.0 };
         self.pos + vec2(x, HEADER + PAD + (row as f32 + 0.5) * ROW)
@@ -325,21 +325,21 @@ pub fn show(
         ) else {
             continue;
         };
-        let p0 = to_screen(views[a].port_pos(wire.channel, true, wire.from.port));
-        let p3 = to_screen(views[b].port_pos(wire.channel, false, wire.to.port));
+        let p0 = to_screen(views[a].port_pos(wire.flow, true, wire.from.port));
+        let p3 = to_screen(views[b].port_pos(wire.flow, false, wire.to.port));
         let selected = *selection == Selection::Wire(wire.clone());
-        let color = match wire.channel {
-            Channel::Data => views[a]
+        let color = match wire.flow {
+            Flow::Direct => views[a]
                 .ports
                 .outputs
                 .get(wire.from.port)
                 .map_or(Color32::GRAY, type_color),
-            Channel::Message => MESSAGE_COLOR,
+            Flow::Indirect => MESSAGE_COLOR,
         };
         let width = if selected { 4.0 } else { 2.0 } * zoom.max(0.6);
         let stroke = Stroke::new(width, if selected { Color32::WHITE } else { color });
         let points = bezier_points(p0, p3, zoom);
-        if wire.channel == Channel::Message {
+        if wire.flow == Flow::Indirect {
             let samples = bezier_samples(points, 24);
             painter.extend(Shape::dashed_line(&samples, stroke, 6.0 * zoom, 4.0 * zoom));
         } else {
@@ -462,10 +462,10 @@ pub fn show(
         .iter()
         .filter(|v| doc.block(path, &v.block.id).is_some())
     {
-        for channel in [Channel::Data, Channel::Message] {
+        for flow in [Flow::Direct, Flow::Indirect] {
             for output in [false, true] {
-                for (i, port) in view.ports.side(channel, output).iter().enumerate() {
-                    let center = to_screen(view.port_pos(channel, output, i));
+                for (i, port) in view.ports.side(flow, output).iter().enumerate() {
+                    let center = to_screen(view.port_pos(flow, output, i));
                     let r = PORT_RADIUS * zoom.max(0.7);
                     let hit = Rect::from_center_size(center, Vec2::splat(r * 3.0));
                     let resp = ui.interact(
@@ -474,7 +474,7 @@ pub fn show(
                             "port",
                             path,
                             &view.block.id,
-                            channel == Channel::Data,
+                            flow == Flow::Direct,
                             output,
                             i,
                         )),
@@ -485,7 +485,7 @@ pub fn show(
                     // Highlight what a pending wire could connect to.
                     let mut ring = None;
                     if let Some(p) = &state.pending {
-                        if p.channel == channel && p.from_output != output {
+                        if p.flow == flow && p.from_output != output {
                             let ok = if p.from_output {
                                 p.port.compatible(port)
                             } else {
@@ -506,19 +506,19 @@ pub fn show(
                     } else if resp.hovered() {
                         ring = Some(Color32::WHITE);
                     }
-                    paint_port(&painter, center, r, channel, port, ring);
+                    paint_port(&painter, center, r, flow, port, ring);
 
                     if resp.drag_started() {
                         state.pending = Some(PendingWire {
-                            channel,
+                            flow,
                             from_output: output,
                             endpoint,
                             port: port.clone(),
                         });
                     }
-                    let kind = match channel {
-                        Channel::Data => "data",
-                        Channel::Message => "message",
+                    let kind = match flow {
+                        Flow::Direct => "data",
+                        Flow::Indirect => "message",
                     };
                     let dir = if output { "output" } else { "input" };
                     let label = port
@@ -535,13 +535,13 @@ pub fn show(
     // --- Pending wire -------------------------------------------------
     if let Some(p) = state.pending.clone() {
         if let (Some(&vi), Some(ptr)) = (view_index.get(p.endpoint.block.as_str()), pointer) {
-            let start = to_screen(views[vi].port_pos(p.channel, p.from_output, p.endpoint.port));
+            let start = to_screen(views[vi].port_pos(p.flow, p.from_output, p.endpoint.port));
             let (a, b) = if p.from_output {
                 (start, ptr)
             } else {
                 (ptr, start)
             };
-            let color = if p.channel == Channel::Message {
+            let color = if p.flow == Flow::Indirect {
                 MESSAGE_COLOR
             } else {
                 type_color(&p.port)
@@ -562,7 +562,7 @@ pub fn show(
                     (target, p.endpoint)
                 };
                 let wire = Wire {
-                    channel: p.channel,
+                    flow: p.flow,
                     from,
                     to,
                 };
@@ -713,21 +713,21 @@ fn paint_port(
     painter: &egui::Painter,
     center: Pos2,
     r: f32,
-    channel: Channel,
+    flow: Flow,
     port: &Port,
     ring: Option<Color32>,
 ) {
-    let fill = match channel {
-        Channel::Data => type_color(port),
-        Channel::Message => MESSAGE_COLOR,
+    let fill = match flow {
+        Flow::Direct => type_color(port),
+        Flow::Indirect => MESSAGE_COLOR,
     };
     let stroke = Stroke::new(1.5, ring.unwrap_or(Color32::from_gray(30)));
-    match channel {
-        Channel::Data => {
+    match flow {
+        Flow::Direct => {
             painter.circle_filled(center, r, fill);
             painter.circle_stroke(center, r, stroke);
         }
-        Channel::Message => {
+        Flow::Indirect => {
             let pts = vec![
                 center + vec2(0.0, -r * 1.2),
                 center + vec2(r * 1.2, 0.0),
@@ -816,23 +816,23 @@ fn paint_node(
 
     let at = |y: f32| rect.min.y + y * zoom;
     // Port labels.
-    for (channel, ports_in, ports_out) in [
-        (Channel::Data, &view.ports.inputs, &view.ports.outputs),
+    for (flow, ports_in, ports_out) in [
+        (Flow::Direct, &view.ports.inputs, &view.ports.outputs),
         (
-            Channel::Message,
+            Flow::Indirect,
             &view.ports.message_inputs,
             &view.ports.message_outputs,
         ),
     ] {
         for (output, list) in [(false, ports_in), (true, ports_out)] {
             for (i, port) in list.iter().enumerate() {
-                let c = view.port_pos(channel, output, i);
+                let c = view.port_pos(flow, output, i);
                 let y = rect.min.y + (c.y - view.pos.y) * zoom;
                 let label = match &port.label {
                     Some(l) => format!("{l}: {}", port.short_type()),
                     None => port.short_type(),
                 };
-                let label = if channel == Channel::Message {
+                let label = if flow == Flow::Indirect {
                     format!("msg {label}")
                 } else {
                     label

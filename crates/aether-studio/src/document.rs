@@ -37,17 +37,18 @@ impl Endpoint {
     }
 }
 
-/// Data ports or message ports: two separate connection spaces.
+/// Direct flow (data ports) or indirect flow (message ports): two
+/// separate connection spaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Channel {
-    Data,
-    Message,
+pub enum Flow {
+    Direct,
+    Indirect,
 }
 
-/// A connection in either channel.
+/// A connection in either flow.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Wire {
-    pub channel: Channel,
+    pub flow: Flow,
     pub from: Endpoint,
     pub to: Endpoint,
 }
@@ -590,12 +591,12 @@ impl Document {
     pub fn wires(&self, path: &[usize]) -> Vec<Wire> {
         let scope = self.scope(path);
         let data = scope.connections.iter().map(|c| Wire {
-            channel: Channel::Data,
+            flow: Flow::Direct,
             from: Endpoint::new(&c.from_block, c.from_port),
             to: Endpoint::new(&c.to_block, c.to_port),
         });
         let msgs = scope.message_connections.iter().map(|c| Wire {
-            channel: Channel::Message,
+            flow: Flow::Indirect,
             from: Endpoint::new(&c.from_block, c.from_port),
             to: Endpoint::new(&c.to_block, c.to_port),
         });
@@ -608,15 +609,15 @@ impl Document {
         crate::ports::check_wire(self, path, &wire)?;
         self.checkpoint();
         let scope = self.scope_mut(path);
-        match wire.channel {
-            Channel::Data => scope.connections.push(ConnectionSpec {
+        match wire.flow {
+            Flow::Direct => scope.connections.push(ConnectionSpec {
                 from_block: wire.from.block,
                 from_port: wire.from.port,
                 to_block: wire.to.block,
                 to_port: wire.to.port,
                 enabled: None,
             }),
-            Channel::Message => scope.message_connections.push(MessageConnectionSpec {
+            Flow::Indirect => scope.message_connections.push(MessageConnectionSpec {
                 from_block: wire.from.block,
                 from_port: wire.from.port,
                 to_block: wire.to.block,
@@ -636,11 +637,11 @@ impl Document {
                 && tb == wire.to.block
                 && tp == wire.to.port
         };
-        match wire.channel {
-            Channel::Data => scope
+        match wire.flow {
+            Flow::Direct => scope
                 .connections
                 .retain(|c| !matches(&c.from_block, c.from_port, &c.to_block, c.to_port)),
-            Channel::Message => scope
+            Flow::Indirect => scope
                 .message_connections
                 .retain(|c| !matches(&c.from_block, c.from_port, &c.to_block, c.to_port)),
         }
@@ -810,6 +811,7 @@ fn empty_scope(id: &str) -> ScopeSpec {
     ScopeSpec {
         id: id.to_string(),
         settings: Settings::default(),
+        channels: Default::default(),
         variables: Vec::new(),
         blocks: Vec::new(),
         connections: Vec::new(),

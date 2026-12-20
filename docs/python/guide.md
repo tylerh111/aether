@@ -245,6 +245,38 @@ fg.run()
 assert counter.count > 0
 ```
 
+`connect_message` joins one message output to one message input.
+`listen` instead lets a message input hear every message output its
+filters admit, as blocks come and go. A filter is a name or a dict
+written as in a spec's [`listen` entries](../aether/spec-format.md#listening):
+
+```python
+import aether
+
+fg = aether.Flowgraph()
+fg.add("signal_source", "tone", frequency_hz=5.0, sample_rate_hz=100.0, amplitude=1.0, num_samples=20)
+fg.add("threshold", "watch", threshold=0.9)
+fg.add("message_log", "log")
+fg.connect("tone", "watch")
+
+fg.listen("log", {"from": ["watch"]})     # one block's messages
+fg.listen("log", ["upstream", "everything"], port=0)  # a list: any of them
+assert fg.route_warnings() == []          # every listener hears something
+fg.unlisten("log")                        # hear nothing again
+fg.listen("log", "everything")
+fg.run()
+```
+
+`handle_messages` runs on the control plane's thread, so when messages
+arrive relative to the data varies from run to run. For one
+deterministic sequence of rounds, put messages on the data plane:
+`fg.override_channel("messages", plane="data")`. `override_channel`
+also takes `lifecycle`, `loss`, `execution`, and `unrouted` policies,
+each a name or `{"kind": ..., "params": {...}}`, and
+`fg.channel_overrides` lists what is overridden. Errors go to the
+`errors` channel: `fg.add("error_log", "errors")` and
+`fg.listen("errors", "everything")` collect them.
+
 ## Spec files
 
 `Flowgraph.from_spec_file(path)` and `Flowgraph.from_spec(text, format)` build a flowgraph from a [spec file](../aether/spec-format.md).

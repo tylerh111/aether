@@ -113,6 +113,42 @@ fn aether_err(e: impl std::fmt::Display) -> PyErr {
     AetherError::new_err(e.to_string())
 }
 
+/// Reads `value` (dicts, lists, strings, numbers) the way a JSON spec
+/// would hold it, by way of Python's `json` module.
+fn from_python<T: serde::de::DeserializeOwned>(value: &Bound<'_, PyAny>) -> PyResult<T> {
+    let text: String = value
+        .py()
+        .import("json")?
+        .call_method1("dumps", (value,))?
+        .extract()?;
+    serde_json::from_str(&text).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// A port given as an index or a name.
+fn port_ref(port: &Bound<'_, PyAny>) -> PyResult<aether::filter::PortRef> {
+    if let Ok(i) = port.extract::<usize>() {
+        return Ok(aether::filter::PortRef::Index(i));
+    }
+    port.extract::<String>()
+        .map(aether::filter::PortRef::Name)
+        .map_err(|_| PyTypeError::new_err("a port is an index or a name"))
+}
+
+/// The filters of a `listen` call: one name, one dict, or a list of
+/// them, as a spec's `filters` holds them.
+fn filters(value: &Bound<'_, PyAny>) -> PyResult<Vec<aether::filter::Filter>> {
+    let specs: Vec<aether::spec::FilterSpec> =
+        if value.is_instance_of::<PyString>() || value.is_instance_of::<PyDict>() {
+            vec![from_python(value)?]
+        } else {
+            from_python(value)?
+        };
+    specs
+        .iter()
+        .map(|f| f.to_filter().map_err(PyValueError::new_err))
+        .collect()
+}
+
 /// The text form of a param value, as a spec file would hold it.
 fn param_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     if let Ok(b) = value.cast::<PyBool>() {
@@ -893,6 +929,89 @@ impl Flowgraph {
         self.inner
             .connect_message(s, src_port, d, dst_port)
             .map_err(aether_err)
+    }
+
+    /// Makes listener `port` of `block` hear every emitter that any of
+    /// `filters` admits: a filter's name (`"everything"`, `"upstream"`),
+    /// a dict written as in a spec's `listen` entries, or a list of them.
+    #[pyo3(signature = (block, filters, *, port = None))]
+    fn listen(
+        &mut self,
+        block: &Bound<'_, PyAny>,
+        filters: &Bound<'_, PyAny>,
+        port: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let (_, id) = self.id_of(block)?;
+        let port = match port {
+            Some(p) => port_ref(p)?,
+            None => aether::filter::PortRef::Index(0),
+        };
+        let filters = self::filters(filters)?;
+        self.inner.listen(id, port, filters).map_err(aether_err)
+    }
+
+    /// Takes away everything listener `port` of `block` was made to hear,
+    /// message connections included.
+    #[pyo3(signature = (block, *, port = None))]
+    fn unlisten(
+        &mut self,
+        block: &Bound<'_, PyAny>,
+        port: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let (_, id) = self.id_of(block)?;
+        let port = match port {
+            Some(p) => port_ref(p)?,
+            None => aether::filter::PortRef::Index(0),
+        };
+        self.inner.unlisten(id, port).map_err(aether_err)
+    }
+
+    /// Listeners whose filters admit no emitter, which is usually a typo.
+    fn route_warnings(&self) -> Vec<String> {
+        self.inner.route_warnings()
+    }
+
+    /// Overrides channel `channel`'s plane or policies for this
+    /// flowgraph. Each policy is a name (`"drop_oldest"`), or a dict
+    /// `{"kind": ..., "params": {...}}`, as in a spec's `channels`.
+    #[pyo3(signature = (channel, *, plane = None, lifecycle = None, loss = None, execution = None, unrouted = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn override_channel(
+        &mut self,
+        channel: &str,
+        plane: Option<String>,
+        lifecycle: Option<&Bound<'_, PyAny>>,
+        loss: Option<&Bound<'_, PyAny>>,
+        execution: Option<&Bound<'_, PyAny>>,
+        unrouted: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let policy = |p: Option<&Bound<'_, PyAny>>| -> PyResult<Option<aether::spec::PolicySpec>> {
+            p.map(from_python).transpose()
+        };
+        let spec = aether::spec::ChannelSpec {
+            plane,
+            policies: aether::spec::ChannelPolicies {
+                lifecycle: policy(lifecycle)?,
+                loss: policy(loss)?,
+                execution: policy(execution)?,
+                unrouted: policy(unrouted)?,
+            },
+        };
+        let o = spec.to_override().map_err(PyValueError::new_err)?;
+        self.inner
+            .override_channel(channel, o)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// Every channel this flowgraph overrides, with what it overrides,
+    /// in the order first overridden: `[("messages", ["plane"])]`.
+    #[getter]
+    fn channel_overrides(&self) -> Vec<(String, Vec<String>)> {
+        self.inner
+            .channel_overrides()
+            .into_iter()
+            .map(|(name, o)| (name, o.aspects().into_iter().map(str::to_string).collect()))
+            .collect()
     }
 
     /// Runs every block until the flowgraph settles. If a Python block

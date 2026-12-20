@@ -12,7 +12,7 @@ use aether::control::{BlockRef, Target, Writer, Writers};
 use aether::spec::{self, BlockSpec, Condition, ParamValue, VariableSpec};
 use aether::variable::{Access, DataType, Value};
 
-use crate::document::{Channel, Document, ScopePath};
+use crate::document::{Document, Flow, ScopePath};
 use crate::ports::{NodeKind, node_ports};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -339,9 +339,9 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
 
     // Connections.
     for wire in doc.wires(path) {
-        let label = match wire.channel {
-            Channel::Data => "connection",
-            Channel::Message => "message connection",
+        let label = match wire.flow {
+            Flow::Direct => "connection",
+            Flow::Indirect => "message connection",
         };
         let (Some(from), Some(to)) = (
             doc.block(path, &wire.from.block),
@@ -358,8 +358,8 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
             continue;
         };
         let (fp, tp) = (node_ports(doc, path, from), node_ports(doc, path, to));
-        let out_port = fp.side(wire.channel, true).get(wire.from.port);
-        let in_port = tp.side(wire.channel, false).get(wire.to.port);
+        let out_port = fp.side(wire.flow, true).get(wire.from.port);
+        let in_port = tp.side(wire.flow, false).get(wire.to.port);
         match (out_port, in_port) {
             (None, _) => push(
                 Error,
@@ -384,7 +384,7 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
             ),
             _ => {}
         }
-        if wire.channel == Channel::Message {
+        if wire.flow == Flow::Indirect {
             for b in [from, to] {
                 if !matches!(NodeKind::resolve(doc, path, b), NodeKind::Catalog(_)) {
                     push(
@@ -393,6 +393,53 @@ fn check_scope(doc: &Document, path: &[usize], out: &mut Vec<Problem>) {
                         "message connections only join concrete blocks".to_string(),
                     );
                 }
+            }
+        }
+    }
+
+    // Channel overrides: root scope only; overriding a built-in channel
+    // changes behavior the guides describe, so it's worth a warning.
+    for (name, spec) in &scope.channels {
+        if !path.is_empty() {
+            push(
+                Error,
+                None,
+                format!("channel '{name}': only the root scope can override channels"),
+            );
+            continue;
+        }
+        let o = match spec.to_override() {
+            Ok(o) => o,
+            Err(e) => {
+                push(Error, None, format!("channel '{name}': {e}"));
+                continue;
+            }
+        };
+        let aspects = o.aspects().join(", ");
+        if let Err(e) = aether::Flowgraph::new().override_channel(name, o) {
+            push(Error, None, format!("channel '{name}': {e}"));
+        } else if aether::channel::is_builtin(name) && !aspects.is_empty() {
+            push(
+                Warning,
+                None,
+                format!("overrides built-in channel '{name}': {aspects}"),
+            );
+        }
+    }
+
+    // What listeners hear.
+    for listen in &scope.listen {
+        if !scope.blocks.iter().any(|b| b.id == listen.block) {
+            push(
+                Error,
+                None,
+                format!("listen entry for unknown block '{}'", listen.block),
+            );
+            continue;
+        }
+        for filter in &listen.filters {
+            if let Err(e) = filter.to_filter() {
+                push(Error, Some(&listen.block), format!("listen: {e}"));
             }
         }
     }

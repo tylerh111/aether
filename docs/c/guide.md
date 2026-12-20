@@ -189,6 +189,21 @@ static int alerts_handle(void *user, AetherPorts *ports) {
 }
 ```
 
+`aether_flowgraph_connect_message` joins one message output to one
+message input. `aether_flowgraph_listen(fg, "keep", 0, filters_json)`
+instead lets a message input hear every message output its filters
+admit. `filters_json` is JSON, as in a spec's
+[`listen` entries](../aether/spec-format.md#listening): `"\"upstream\""`,
+`"{\"from\": [\"watch\"]}"`, or an array of them.
+`aether_flowgraph_unlisten` takes them away, and
+`aether_flowgraph_route_warnings` lists inputs that hear nothing.
+
+For one deterministic sequence of rounds, put messages on the data
+plane: `aether_flowgraph_override_channel(fg, "messages",
+"{\"plane\": \"data\"}")`. The JSON is a spec's
+[`channels` entry](../aether/spec-format.md#channels), so policies can
+be overridden too.
+
 ### Failing and cleaning up
 
 To fail a block, call `aether_ports_set_error(ports, "why")` and return `AETHER_WORK_ERROR`, or `-1` from `handle_messages`.

@@ -180,7 +180,13 @@ blocks get a red (error) or yellow (warning) border. The checks include:
   since the loader only finds out when the setter fires);
 - invalid variables (including values outside their `at_least`,
   `at_most`, or `one_of` limits, and bad `writers`) and a spec `version`
-  that doesn't match this build.
+  that doesn't match this build;
+- `channels` overrides: an unknown channel, plane or policy, or one
+  outside the root scope, is an error; overriding a channel the core
+  defines (`data`, `messages`, `errors`) is a warning, such as
+  "overrides built-in channel 'errors': loss", since it changes
+  behavior the guides describe;
+- `listen` entries for an unknown block or with an unknown filter.
 
 Disabled blocks aren't warned about for unconnected inputs.
 

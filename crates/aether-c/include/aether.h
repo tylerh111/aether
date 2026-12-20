@@ -219,6 +219,29 @@ int aether_flowgraph_connect(AetherFlowgraph *fg, const char *src, size_t src_po
 int aether_flowgraph_connect_message(AetherFlowgraph *fg, const char *src, size_t src_port,
                                      const char *dst, size_t dst_port);
 
+/** Makes message input `port` of `block` hear every message output that one
+ *  of the filters admits. filters_json is JSON, as in a spec's listen
+ *  entries: a filter's name ("everything", "upstream", "flowgraph"), an
+ *  object ({"from": ["watch"]}), or an array of them. */
+int aether_flowgraph_listen(AetherFlowgraph *fg, const char *block, size_t port,
+                            const char *filters_json);
+
+/** Takes away everything message input `port` of `block` was made to hear,
+ *  message connections included. */
+int aether_flowgraph_unlisten(AetherFlowgraph *fg, const char *block, size_t port);
+
+/** One line per message input whose filters admit nothing, or "" if none.
+ *  Free with aether_string_free. NULL on error. */
+char *aether_flowgraph_route_warnings(const AetherFlowgraph *fg);
+
+/** Overrides channel `channel`'s plane or policies for this flowgraph.
+ *  override_json is JSON, as in a spec's channels section:
+ *  {"plane": "data", "policies": {"loss": {"kind": "drop_oldest",
+ *  "params": {"capacity": 8}}}}. Putting "messages" on plane "data"
+ *  delivers messages in the same rounds as data, on one thread. */
+int aether_flowgraph_override_channel(AetherFlowgraph *fg, const char *channel,
+                                      const char *override_json);
+
 /** Disconnects data output src_port of src from input dst_port of dst. The
  *  input doesn't close: with no upstream left, it waits for a new one. */
 int aether_flowgraph_disconnect(AetherFlowgraph *fg, const char *src, size_t src_port,

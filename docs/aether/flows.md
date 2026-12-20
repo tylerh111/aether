@@ -71,8 +71,23 @@ fg.run();
 assert_eq!(fg.get::<VectorSink<f32>>(dst).unwrap().data(), &[1.0, 2.0, 3.0]);
 ```
 
+A spec overrides channels in its root scope's `channels` section, by
+channel name, with a `plane`, `policies`, or both (see
+[Spec files](spec-format.md#channels)):
+
+```json
+"channels": {
+  "messages": { "plane": "data" },
+  "errors": { "policies": { "loss": { "kind": "drop_oldest", "params": { "capacity": 64 } } } }
+}
+```
+
+Python has `fg.override_channel("messages", plane="data")`, and C
+`aether_flowgraph_override_channel(fg, "messages", "{\"plane\": \"data\"}")`.
+
 Overriding a channel the core defines changes behavior the other guides
-describe, so tools such as the studio warn about it.
+describe, so the studio warns about it: "overrides built-in channel
+'errors': loss".
 
 ## Defining a channel (extension authors)
 
