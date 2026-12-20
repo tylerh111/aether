@@ -16,7 +16,10 @@ use super::LoadOptions;
 use super::error::LoadError;
 use super::loaded::LoadedFlowgraph;
 use super::registry::build_block;
-use super::schema::{BlockSpec, Condition, FlowgraphSpec, ScopeSpec};
+use super::schema::{
+    BlockSpec, Condition, FilterSpec, FlowgraphSpec, ListenSpec, PolicySpec, PortSpec, ScopeSpec,
+};
+use crate::filter::{Filter, PortRef};
 
 /// Where a scope instance's virtual entry/exit ports resolved to, in
 /// declaration order: `entries[i]` is the concrete `(block, port)` that
@@ -478,6 +481,23 @@ fn instantiate_body<'a>(
             .connect_message(src, conn.from_port, dst, conn.to_port)?;
     }
 
+    for listen in &scope.listen {
+        let id = namespaced(namespace, &listen.block);
+        if disabled.contains(listen.block.as_str()) {
+            continue;
+        }
+        if let Some(c) = &listen.enabled
+            && !enabled(c, &id, env)?
+        {
+            continue;
+        }
+        let dst = *ids
+            .get(&listen.block)
+            .ok_or_else(|| LoadError::UnknownBlockId(id.clone()))?;
+        apply_listen(namespace, listen, dst, &mut out.fg)
+            .map_err(|message| LoadError::Listen { id, message })?;
+    }
+
     // Wire up this level's own connections, splicing entry/exit
     // boundary blocks into the concrete endpoint they lead to rather
     // than materializing them.
@@ -699,4 +719,105 @@ fn resolve_as_dest(
         });
     }
     Err(LoadError::UnknownBlockId(namespaced(namespace, block_id)))
+}
+
+/// Applies one `listen` entry to listener `dst`.
+fn apply_listen(
+    namespace: &str,
+    listen: &ListenSpec,
+    dst: BlockId,
+    fg: &mut Flowgraph,
+) -> Result<(), String> {
+    let port = match &listen.port {
+        PortSpec::Index(i) => PortRef::Index(*i),
+        PortSpec::Name(n) => match n.trim().parse::<usize>() {
+            Ok(i) => PortRef::Index(i),
+            Err(_) => PortRef::Name(n.clone()),
+        },
+    };
+    let filters = listen
+        .filters
+        .iter()
+        .map(|f| filter(namespace, f))
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(loss) = &listen.policies.loss {
+        let (kind, params) = match loss {
+            PolicySpec::Name(name) => (name.as_str(), super::Params::new()),
+            PolicySpec::Kind { kind, params } => (kind.as_str(), params.clone()),
+        };
+        let loss = crate::channel::policy::loss(kind, &params)?;
+        fg.set_listener_loss(dst, port.clone(), Some(loss))
+            .map_err(|e| e.to_string())?;
+    }
+    if filters.is_empty() {
+        return Ok(());
+    }
+    fg.listen(dst, port, filters).map_err(|e| e.to_string())
+}
+
+/// The filter a spec writes, with block and scope ids taken as paths in
+/// scope `namespace`.
+fn filter(namespace: &str, spec: &FilterSpec) -> Result<Filter, String> {
+    let inline = match spec {
+        FilterSpec::Name(name) => return crate::filter::named(name, &super::Params::new()),
+        FilterSpec::Inline(inline) => inline,
+    };
+    let mut parts = Vec::new();
+    if let Some(name) = &inline.use_ {
+        parts.push(crate::filter::named(name, &inline.params)?);
+    } else if !inline.params.is_empty() {
+        return Err("'params' only goes with 'use'".to_string());
+    }
+    if !inline.from.is_empty() {
+        parts.push(Filter::from(
+            inline.from.iter().map(|b| namespaced(namespace, b)),
+        ));
+    }
+    if !inline.ports.is_empty() {
+        parts.push(Filter::ports(inline.ports.iter().cloned()));
+    }
+    if !inline.types.is_empty() {
+        let types = inline
+            .types
+            .iter()
+            .map(|t| {
+                crate::dynamic::ItemType::from_str(t)
+                    .map(crate::dynamic::ItemType::type_key)
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        parts.push(Filter::Types(types));
+    }
+    if let Some(scope) = &inline.scope {
+        parts.push(Filter::scope(namespaced(namespace, scope)));
+    }
+    if let Some(depth) = inline.upstream {
+        parts.push(Filter::Upstream(depth.0));
+    }
+    if let Some(depth) = inline.downstream {
+        parts.push(Filter::Downstream(depth.0));
+    }
+    if !inline.any.is_empty() {
+        let any = inline
+            .any
+            .iter()
+            .map(|f| filter(namespace, f))
+            .collect::<Result<Vec<_>, _>>()?;
+        parts.push(Filter::Any(any));
+    }
+    if !inline.all.is_empty() {
+        let all = inline
+            .all
+            .iter()
+            .map(|f| filter(namespace, f))
+            .collect::<Result<Vec<_>, _>>()?;
+        parts.push(Filter::All(all));
+    }
+    if let Some(not) = &inline.not {
+        parts.push(filter(namespace, not)?.not());
+    }
+    Ok(match parts.len() {
+        1 => parts.remove(0),
+        _ => Filter::All(parts),
+    })
 }

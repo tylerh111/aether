@@ -191,7 +191,7 @@ struct Counter<T> {
 }
 
 #[aether_derive::block]
-impl<T: Clone + 'static> Block for Counter<T> {
+impl<T: Clone + Send + Sync + 'static> Block for Counter<T> {
     fn name(&self) -> &str {
         "counter"
     }

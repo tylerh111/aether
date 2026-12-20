@@ -511,6 +511,7 @@ impl Document {
         scope
             .message_connections
             .retain(|c| c.from_block != id && c.to_block != id);
+        scope.listen.retain(|l| l.block != id);
         let key = self.scope_key(path);
         self.layout.remove(&key, id);
     }
@@ -557,6 +558,9 @@ impl Document {
         for c in &mut scope.message_connections {
             rename_in(&mut c.from_block, old, new);
             rename_in(&mut c.to_block, old, new);
+        }
+        for l in &mut scope.listen {
+            rename_in(&mut l.block, old, new);
         }
         // Setters that change the block.
         for b in &mut scope.blocks {
@@ -722,6 +726,9 @@ impl Document {
             for c in &mut scope.message_connections {
                 rename_in_condition(&mut c.enabled, &old_ref, &new_ref);
             }
+            for l in &mut scope.listen {
+                rename_in_condition(&mut l.enabled, &old_ref, &new_ref);
+            }
         }
         Ok(())
     }
@@ -807,6 +814,7 @@ fn empty_scope(id: &str) -> ScopeSpec {
         blocks: Vec::new(),
         connections: Vec::new(),
         message_connections: Vec::new(),
+        listen: Vec::new(),
         flows: Vec::new(),
         scopes: Vec::new(),
     }

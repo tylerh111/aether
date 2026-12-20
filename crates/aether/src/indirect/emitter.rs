@@ -1,39 +1,45 @@
 use std::any::TypeId;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::channel;
 
-use super::listener::Listener;
-use super::queue::AnyQueue;
+use super::envelope::{Envelope, Source};
+use super::listener::{self, Listener};
 
-type SubscriberQueue = Rc<RefCell<dyn AnyQueue>>;
+/// Decides, per message, whether a stream delivers it: the part of a
+/// listener's filters that looks at the payload.
+pub(crate) type PayloadCheck = Arc<dyn Fn(&Envelope) -> bool + Send + Sync>;
 
-/// One emitter on a block: sending a message delivers a clone of
-/// it to every currently-connected [`Listener`].
+/// One stream out of an emitter.
+struct Route {
+    inbox: listener::Shared,
+    source: Option<Source>,
+    check: Option<PayloadCheck>,
+}
+
+/// One emitter on a block: sending a message delivers it to every
+/// listener that hears this emitter.
 ///
-/// Created once, at block construction, with [`Emitter::new`].
-/// [`crate::Flowgraph::connect_message`] fans it out to additional
-/// listeners. An emitter with no connections silently discards whatever is
-/// sent to it. Deliberately
-/// separate from [`crate::port::OutputPort`]: messages are a distinct
-/// channel from the direct flow (see the [`crate::indirect`] module docs).
+/// Created once, at block construction, and never replaced. An emitter
+/// no listener hears discards what it sends.
 #[derive(Clone)]
 pub struct Emitter {
-    subscribers: Rc<RefCell<Vec<SubscriberQueue>>>,
+    routes: Arc<Mutex<Vec<Route>>>,
     type_id: TypeId,
     type_name: &'static str,
     channel: &'static str,
+    name: Option<&'static str>,
 }
 
 impl Emitter {
-    /// Creates a new, disconnected emitter for messages of type `M`.
+    /// A new emitter for messages of type `M`.
     pub fn new<M: 'static>() -> Self {
         Emitter {
-            subscribers: Rc::new(RefCell::new(Vec::new())),
+            routes: Arc::new(Mutex::new(Vec::new())),
             type_id: TypeId::of::<M>(),
             type_name: std::any::type_name::<M>(),
             channel: channel::MESSAGES,
+            name: None,
         }
     }
 
@@ -44,14 +50,24 @@ impl Emitter {
         self
     }
 
+    /// Names the port, so specs and filters can find it by name. An
+    /// unnamed emitter is called `emit0`, `emit1`, ... by its index.
+    pub fn named(mut self, name: &'static str) -> Self {
+        self.name = Some(name);
+        self
+    }
+
     /// The channel the port is on.
     pub fn channel(&self) -> &'static str {
         self.channel
     }
 
-    /// The [`TypeId`] of the messages this emitter sends, used by
-    /// [`crate::Flowgraph::connect_message`] to reject mismatched
-    /// connections.
+    /// The name the block gave the port, if any.
+    pub fn port_name(&self) -> Option<&'static str> {
+        self.name
+    }
+
+    /// The [`TypeId`] of the messages this emitter sends.
     pub fn type_id(&self) -> TypeId {
         self.type_id
     }
@@ -62,42 +78,65 @@ impl Emitter {
         self.type_name
     }
 
-    /// How many listeners this emitter currently fans out to.
+    /// How many listeners hear this emitter.
     pub fn fan_out(&self) -> usize {
-        self.subscribers.borrow().len()
+        self.lock().len()
     }
 
-    /// Sends a clone of `message` to every connected listener. `M` must
-    /// match the type this emitter was created with, or this panics.
-    pub fn send<M: Clone + 'static>(&self, message: M) {
-        for subscriber in self.subscribers.borrow().iter() {
-            let mut guard = subscriber.borrow_mut();
-            let queue = guard
-                .as_any_mut()
-                .downcast_mut::<super::queue::Queue<M>>()
-                .expect("aether: message type mismatch (should have been caught at connect time)");
-            queue.push(message.clone());
+    fn lock(&self) -> MutexGuard<'_, Vec<Route>> {
+        self.routes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sends `message` to every listener that hears this emitter. `M`
+    /// must be the emitter's type, or this panics.
+    pub fn send<M: Send + Sync + 'static>(&self, message: M) {
+        assert!(
+            TypeId::of::<M>() == self.type_id,
+            "aether: emitter sends {}, not {}",
+            self.type_name,
+            std::any::type_name::<M>()
+        );
+        self.send_envelope(Envelope::new(message));
+    }
+
+    /// Sends a message already in an envelope; its type must be the
+    /// emitter's.
+    pub(crate) fn send_envelope(&self, mut envelope: Envelope) {
+        let routes = self.lock();
+        for route in routes.iter() {
+            envelope.source = route.source;
+            if route.check.as_ref().is_some_and(|check| !check(&envelope)) {
+                continue;
+            }
+            listener::lock(&route.inbox).push(envelope.clone());
         }
     }
 
-    /// Registers `listener` as a new destination of this emitter, so that
-    /// future sends reach it too. Called by
-    /// [`crate::Flowgraph::connect_message`]; not meant to be called
-    /// directly.
-    pub(crate) fn connect(&self, listener: &Listener) {
-        self.subscribers.borrow_mut().push(listener.queue.clone());
+    /// Starts delivering to `listener`, as stream `source`, delivering
+    /// only what `check` admits if given.
+    pub(crate) fn connect(
+        &self,
+        listener: &Listener,
+        source: Option<Source>,
+        check: Option<PayloadCheck>,
+    ) {
+        self.lock().push(Route {
+            inbox: listener.inbox.clone(),
+            source,
+            check,
+        });
     }
 
     /// Stops delivering to `listener`. Returns whether it was connected.
     pub(crate) fn disconnect(&self, listener: &Listener) -> bool {
-        let mut subscribers = self.subscribers.borrow_mut();
-        let Some(at) = subscribers
+        let mut routes = self.lock();
+        let Some(at) = routes
             .iter()
-            .position(|s| std::ptr::addr_eq(Rc::as_ptr(s), Rc::as_ptr(&listener.queue)))
+            .position(|r| Arc::ptr_eq(&r.inbox, &listener.inbox))
         else {
             return false;
         };
-        subscribers.remove(at);
+        routes.remove(at);
         true
     }
 }

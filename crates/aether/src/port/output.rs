@@ -22,6 +22,7 @@ pub struct OutputPort {
     type_id: TypeId,
     type_name: &'static str,
     channel: &'static str,
+    name: Option<&'static str>,
 }
 
 impl OutputPort {
@@ -34,7 +35,20 @@ impl OutputPort {
             type_id: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
             channel: channel::DATA,
+            name: None,
         }
+    }
+
+    /// Names the port, so specs can find it by name. An unnamed port is
+    /// called `out0`, `out1`, ... by its index.
+    pub fn named(mut self, name: &'static str) -> Self {
+        self.name = Some(name);
+        self
+    }
+
+    /// The name the block gave the port, if any.
+    pub fn port_name(&self) -> Option<&'static str> {
+        self.name
     }
 
     /// Puts the port on direct-flow channel `channel` instead of

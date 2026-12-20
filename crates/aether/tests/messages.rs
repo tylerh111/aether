@@ -14,13 +14,13 @@ use aether::{Block, Flowgraph, InputPort, OutputPort, WorkStatus};
 /// instead of printing it, so tests can assert on exactly what arrived.
 /// The [`aether::blocks::MessageLog`] this mirrors is exercised
 /// directly in `message_log_terminates_and_does_not_crash` below.
-struct MessageCapture<M: Clone + Debug + 'static> {
+struct MessageCapture<M: Clone + Debug + Send + Sync + 'static> {
     name: String,
     listener: Listener,
     captured: Vec<M>,
 }
 
-impl<M: Clone + Debug + 'static> MessageCapture<M> {
+impl<M: Clone + Debug + Send + Sync + 'static> MessageCapture<M> {
     fn new(name: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -38,7 +38,7 @@ impl<M: Clone + Debug + 'static> MessageCapture<M> {
     }
 }
 
-impl<M: Clone + Debug + 'static> Block for MessageCapture<M> {
+impl<M: Clone + Debug + Send + Sync + 'static> Block for MessageCapture<M> {
     fn name(&self) -> &str {
         &self.name
     }

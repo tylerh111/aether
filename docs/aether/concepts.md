@@ -167,6 +167,10 @@ parameter changes, and status.
   a listener. Emitters and listeners are numbered separately from
   direct ports.
   Message types are checked the same way data types are.
+- `Flowgraph::listen(dst, port, filters)` makes a listener hear every
+  emitter its filters admit (from these blocks, of this type, upstream,
+  and so on), as blocks come and go. See
+  [Flows, channels and policies](flows.md#routing-indirect-flow-spec-authors).
 - Messages are delivered in their own pass (`handle_messages`), never in
   the middle of `work()`.
 - A listener is unbounded by default. `Listener::with_capacity(Some(n))`,

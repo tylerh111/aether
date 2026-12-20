@@ -143,7 +143,10 @@ Some notes:
   long before that.
 - **Messages:** declare `Listener` / `Emitter` fields,
   override `num_listeners` / `listener` (or `num_emitters` / `emitter`),
-  and read listeners in `handle_messages`. A message-only block returns
+  and read listeners in `handle_messages`. Messages must be
+  `Clone + Send + Sync`. `Listener::any()` accepts every type: read it
+  with `try_recv_envelope` and check what each `Envelope` holds.
+  `.named("alerts")` gives a port a name that filters can use. A message-only block returns
   `Done` from its first `work()` call. `Threshold` (sends) and
   `MessageLog` (receives) are complete examples in
   `crates/aether/src/blocks/`.

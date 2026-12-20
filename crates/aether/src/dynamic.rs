@@ -111,6 +111,19 @@ impl ItemType {
         }
     }
 
+    /// The Rust type, as a [`crate::filter::TypeKey`].
+    pub fn type_key(self) -> crate::filter::TypeKey {
+        macro_rules! key {
+            ($variant:ident, $ty:ty) => {
+                if self == ItemType::$variant {
+                    return crate::filter::TypeKey::of::<$ty>();
+                }
+            };
+        }
+        for_each_type!(key);
+        unreachable!("every item type is listed")
+    }
+
     /// The item type whose Rust type has this [`TypeId`], if any.
     pub fn from_type_id(id: TypeId) -> Option<ItemType> {
         macro_rules! check {
@@ -325,7 +338,7 @@ mod tests {
     fn messages_move_through_dynamic_boxes() {
         let emitter = ItemType::Bytes.emitter();
         let listener = ItemType::Bytes.listener(Some(1));
-        emitter.connect(&listener);
+        emitter.connect(&listener, None, None);
         send(&emitter, Item::Bytes(vec![1])).unwrap();
         send(&emitter, Item::Bytes(vec![2])).unwrap(); // capacity 1 drops the oldest
         assert_eq!(recv(&listener), Some(Item::Bytes(vec![2])));

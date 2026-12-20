@@ -204,6 +204,10 @@ pub struct ScopeSpec {
     /// instance can be wired together this way today.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub message_connections: Vec<MessageConnectionSpec>,
+    /// What listeners hear: filters routing emitters to each listener
+    /// (see [`crate::filter`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listen: Vec<ListenSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flows: Vec<FlowSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -276,4 +280,260 @@ pub struct MessageConnectionSpec {
     /// from a left-out block is left out whatever this says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<Condition>,
+}
+
+/// Routes emitters to listener `port` of `block` with `filters` (any of
+/// them); see [`crate::Flowgraph::listen`].
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct ListenSpec {
+    pub block: String,
+    /// The listener, by index or name. Defaults to the first.
+    #[serde(default)]
+    pub port: PortSpec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<FilterSpec>,
+    /// Policies for this listener alone, winning over its channel's.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub policies: ListenPolicies,
+    /// Leave the entry out when this is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<Condition>,
+}
+
+/// A port, by index or name.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum PortSpec {
+    Index(usize),
+    Name(String),
+}
+
+impl<'de> Deserialize<'de> for PortSpec {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let ScalarText(text) = ScalarText::deserialize(d)?;
+        Ok(match text.trim().parse::<usize>() {
+            Ok(i) => PortSpec::Index(i),
+            Err(_) => PortSpec::Name(text),
+        })
+    }
+}
+
+impl Default for PortSpec {
+    fn default() -> Self {
+        PortSpec::Index(0)
+    }
+}
+
+/// A listener's own policies.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct ListenPolicies {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss: Option<PolicySpec>,
+}
+
+/// A policy by name (`"lossless"`), or by kind with params
+/// (`{ "kind": "drop_oldest", "params": { "capacity": 16 } }`).
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum PolicySpec {
+    Name(String),
+    Kind {
+        kind: String,
+        #[serde(default, skip_serializing_if = "Params::is_empty")]
+        params: Params,
+    },
+}
+
+/// One filter: a named one (`"upstream"`), or one written out. See
+/// [`crate::filter`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum FilterSpec {
+    Name(String),
+    Inline(Box<InlineFilterSpec>),
+}
+
+impl<'de> Deserialize<'de> for FilterSpec {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let Loose(value) = Loose::deserialize(d)?;
+        FilterSpec::from_value(value).map_err(serde::de::Error::custom)
+    }
+}
+
+impl FilterSpec {
+    /// From a loosely read value (see [`Loose`]): text names a filter, a
+    /// map writes one out. A single value where a list goes is a list of
+    /// one, as XML writes it.
+    fn from_value(value: serde_json::Value) -> Result<Self, String> {
+        use serde_json::Value;
+        let mut map = match value {
+            Value::String(name) => return Ok(FilterSpec::Name(name)),
+            Value::Object(map) => map,
+            other => return Err(format!("a filter is a name or a map, not {other}")),
+        };
+        for list in ["from", "ports", "types", "any", "all"] {
+            if let Some(v) = map.get_mut(list)
+                && !v.is_array()
+            {
+                *v = Value::Array(vec![v.take()]);
+            }
+        }
+        let nested = |v: Option<Value>| -> Result<Vec<FilterSpec>, String> {
+            match v {
+                None => Ok(Vec::new()),
+                Some(Value::Array(items)) => {
+                    items.into_iter().map(FilterSpec::from_value).collect()
+                }
+                Some(other) => Ok(vec![FilterSpec::from_value(other)?]),
+            }
+        };
+        let any = nested(map.remove("any"))?;
+        let all = nested(map.remove("all"))?;
+        let not = match map.remove("not") {
+            None => None,
+            Some(v) => Some(Box::new(FilterSpec::from_value(v)?)),
+        };
+        let mut inline: InlineFilterSpec =
+            serde_json::from_value(Value::Object(map)).map_err(|e| e.to_string())?;
+        inline.any = any;
+        inline.all = all;
+        inline.not = not;
+        Ok(FilterSpec::Inline(Box::new(inline)))
+    }
+}
+
+/// Any value the three formats can hold, as JSON: XML's `$text` maps
+/// unwrapped to their text, and repeated keys gathered into a list.
+struct Loose(serde_json::Value);
+
+impl<'de> Deserialize<'de> for Loose {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{MapAccess, SeqAccess, Visitor};
+        use serde_json::Value;
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Loose;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a value")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Loose, E> {
+                Ok(Loose(Value::Bool(v)))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Loose, E> {
+                Ok(Loose(Value::String(v.to_string())))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Loose, E> {
+                Ok(Loose(Value::String(v.to_string())))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Loose, E> {
+                Ok(Loose(Value::String(format!("{v:?}"))))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Loose, E> {
+                Ok(Loose(Value::String(v.to_string())))
+            }
+            fn visit_unit<E>(self) -> Result<Loose, E> {
+                Ok(Loose(Value::String(String::new())))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Loose, A::Error> {
+                let mut items = Vec::new();
+                while let Some(Loose(v)) = seq.next_element()? {
+                    items.push(v);
+                }
+                Ok(Loose(Value::Array(items)))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Loose, A::Error> {
+                let mut object = serde_json::Map::new();
+                let mut text = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    let Loose(v) = map.next_value()?;
+                    if key == "$text" || key == "$value" {
+                        text = Some(v);
+                        continue;
+                    }
+                    match object.get_mut(&key) {
+                        Some(Value::Array(items)) => items.push(v),
+                        Some(existing) => {
+                            let first = existing.take();
+                            *existing = Value::Array(vec![first, v]);
+                        }
+                        None => {
+                            object.insert(key, v);
+                        }
+                    }
+                }
+                match text {
+                    Some(text) if object.is_empty() => Ok(Loose(text)),
+                    _ => Ok(Loose(Value::Object(object))),
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// A filter written out. Every field given must admit an emitter for
+/// the filter to; `use` names a registered filter, with `params`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InlineFilterSpec {
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    pub use_: Option<String>,
+    #[serde(default, skip_serializing_if = "Params::is_empty")]
+    pub params: Params,
+    /// Blocks, by id in this scope (or dotted path inside it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<String>,
+    /// Emitter names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<String>,
+    /// Message types: `f32`, `i32`, `f64`, `bool`, `string`, `bytes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
+    /// A scope, by id in this scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Blocks at most this many direct-flow connections upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<Count>,
+    /// Blocks at most this many direct-flow connections downstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downstream: Option<Count>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub any: Vec<FilterSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub all: Vec<FilterSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not: Option<Box<FilterSpec>>,
+}
+
+impl InlineFilterSpec {
+    /// The field names a written-out filter may have.
+    pub const FIELDS: [&'static str; 11] = [
+        "use",
+        "params",
+        "from",
+        "ports",
+        "types",
+        "scope",
+        "upstream",
+        "downstream",
+        "any",
+        "all",
+        "not",
+    ];
+}
+
+/// A whole number, written as a number or as text (XML has only text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Count(pub usize);
+
+impl<'de> Deserialize<'de> for Count {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let ScalarText(text) = ScalarText::deserialize(d)?;
+        text.trim()
+            .parse()
+            .map(Count)
+            .map_err(|_| serde::de::Error::custom(format!("'{text}' isn't a whole number")))
+    }
 }

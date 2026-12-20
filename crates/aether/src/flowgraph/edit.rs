@@ -40,6 +40,7 @@ use crate::Block;
 use crate::catalog;
 use crate::channel::ChannelError;
 use crate::control::{BlockRef, Shared};
+use crate::filter::{Filter, PortRef};
 use crate::spec::Params;
 
 #[cfg(doc)]
@@ -152,11 +153,28 @@ pub(crate) enum Recipe {
 
 /// One change in an edit.
 pub(crate) enum Op {
-    Add { id: BlockId, recipe: Recipe },
-    Replace { block: BlockRef, recipe: Recipe },
-    Remove { block: BlockRef },
+    Add {
+        id: BlockId,
+        recipe: Recipe,
+    },
+    Replace {
+        block: BlockRef,
+        recipe: Recipe,
+    },
+    Remove {
+        block: BlockRef,
+    },
     Connect(Link),
     Disconnect(Link),
+    Listen {
+        dst: BlockRef,
+        port: PortRef,
+        filter: Filter,
+    },
+    Unlisten {
+        dst: BlockRef,
+        port: PortRef,
+    },
 }
 
 /// A connection as an edit names it: blocks by id or name.
@@ -385,6 +403,38 @@ impl Edit {
         )
     }
 
+    /// Makes listener `port` of `dst` also hear the emitters `filters`
+    /// admit (any of them); see [`Flowgraph::listen`].
+    pub fn listen(
+        &mut self,
+        dst: impl Into<BlockRef>,
+        port: impl Into<PortRef>,
+        filters: impl IntoIterator<Item = Filter>,
+    ) -> &mut Self {
+        let mut filters: Vec<Filter> = filters.into_iter().collect();
+        let filter = if filters.len() == 1 {
+            filters.remove(0)
+        } else {
+            Filter::Any(filters)
+        };
+        self.ops.push(Op::Listen {
+            dst: dst.into(),
+            port: port.into(),
+            filter,
+        });
+        self
+    }
+
+    /// Takes away everything listener `port` of `dst` was made to hear,
+    /// [`Edit::connect_message`] included; see [`Flowgraph::unlisten`].
+    pub fn unlisten(&mut self, dst: impl Into<BlockRef>, port: impl Into<PortRef>) -> &mut Self {
+        self.ops.push(Op::Unlisten {
+            dst: dst.into(),
+            port: port.into(),
+        });
+        self
+    }
+
     fn link(
         &mut self,
         kind: ConnectionKind,
@@ -439,56 +489,117 @@ fn find_kind(kind: &str) -> Result<&'static catalog::BlockDescriptor, EditError>
     catalog::find(kind).ok_or_else(|| EditError::UnknownKind(kind.to_string()))
 }
 
-/// A block's ports, by item type, for checking an edit before it's
-/// applied.
+/// What an edit needs to know of one port.
+#[derive(Clone)]
+pub(crate) struct PortInfo {
+    pub(crate) type_id: TypeId,
+    pub(crate) type_name: &'static str,
+    pub(crate) channel: &'static str,
+    pub(crate) name: String,
+    /// An untyped listener, which hears any type.
+    pub(crate) untyped: bool,
+}
+
+/// A port's name: the one its block gave it, or `prefix` and its index.
+pub(crate) fn port_name(given: Option<&str>, prefix: &str, index: usize) -> String {
+    given.map_or_else(|| format!("{prefix}{index}"), str::to_string)
+}
+
+/// A block's ports, for checking an edit before it's applied.
 #[derive(Clone)]
 pub(crate) struct Ports {
-    pub(crate) inputs: Vec<(TypeId, &'static str)>,
-    pub(crate) outputs: Vec<(TypeId, &'static str)>,
-    pub(crate) listeners: Vec<(TypeId, &'static str)>,
-    pub(crate) emitters: Vec<(TypeId, &'static str)>,
+    pub(crate) inputs: Vec<PortInfo>,
+    pub(crate) outputs: Vec<PortInfo>,
+    pub(crate) listeners: Vec<PortInfo>,
+    pub(crate) emitters: Vec<PortInfo>,
 }
 
 impl Ports {
     pub(crate) fn of(block: &dyn Block) -> Self {
+        let info = |type_id, type_name, channel, name: Option<&str>, prefix, i| PortInfo {
+            type_id,
+            type_name,
+            channel,
+            name: port_name(name, prefix, i),
+            untyped: false,
+        };
         Ports {
             inputs: (0..block.num_inputs())
-                .map(|i| (block.input(i).type_id(), block.input(i).type_name()))
+                .map(|i| {
+                    let p = block.input(i);
+                    info(
+                        p.type_id(),
+                        p.type_name(),
+                        p.channel(),
+                        p.port_name(),
+                        "in",
+                        i,
+                    )
+                })
                 .collect(),
             outputs: (0..block.num_outputs())
-                .map(|i| (block.output(i).type_id(), block.output(i).type_name()))
+                .map(|i| {
+                    let p = block.output(i);
+                    info(
+                        p.type_id(),
+                        p.type_name(),
+                        p.channel(),
+                        p.port_name(),
+                        "out",
+                        i,
+                    )
+                })
                 .collect(),
             listeners: (0..block.num_listeners())
                 .map(|i| {
                     let p = block.listener(i);
-                    (p.type_id(), p.type_name())
+                    PortInfo {
+                        untyped: p.is_untyped(),
+                        ..info(
+                            p.type_id(),
+                            p.type_name(),
+                            p.channel(),
+                            p.port_name(),
+                            "listen",
+                            i,
+                        )
+                    }
                 })
                 .collect(),
             emitters: (0..block.num_emitters())
                 .map(|i| {
                     let p = block.emitter(i);
-                    (p.type_id(), p.type_name())
+                    info(
+                        p.type_id(),
+                        p.type_name(),
+                        p.channel(),
+                        p.port_name(),
+                        "emit",
+                        i,
+                    )
                 })
                 .collect(),
         }
     }
 
-    /// The type of output (`out`) or input port `port` of a connection
-    /// of `kind`, or a description of the missing port.
+    /// Output (`out`) or input port `port` of a connection of `kind`, or
+    /// a description of the missing port.
     pub(crate) fn port(
         &self,
         kind: ConnectionKind,
         out: bool,
-        port: usize,
-    ) -> Result<(TypeId, &'static str), String> {
+        port: &PortRef,
+    ) -> Result<(usize, &PortInfo), String> {
         let (list, what) = match (kind, out) {
             (ConnectionKind::Direct, true) => (&self.outputs, "output"),
             (ConnectionKind::Direct, false) => (&self.inputs, "input"),
             (ConnectionKind::Indirect, true) => (&self.emitters, "emitter"),
             (ConnectionKind::Indirect, false) => (&self.listeners, "listener"),
         };
-        list.get(port)
-            .copied()
-            .ok_or_else(|| format!("{what} {port}"))
+        let found = match port {
+            PortRef::Index(i) => list.get(*i).map(|p| (*i, p)),
+            PortRef::Name(n) => list.iter().enumerate().find(|(_, p)| p.name == *n),
+        };
+        found.ok_or_else(|| format!("{what} {port}"))
     }
 }

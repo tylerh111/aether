@@ -97,6 +97,62 @@ A flowgraph refuses a block whose port is on a channel that isn't
 defined, or on a channel of the other flow: an edit fails with
 `EditError::Channel`, and `Flowgraph::add` panics.
 
+## Routing indirect flow (spec authors)
+
+A wire names both ends. A listener instead names what it wants to hear,
+with **filters**, and hears every emitter they admit: one stream per
+emitter. The streams follow the graph: a block added later that the
+filters admit is heard at once, and one removed stops being heard.
+
+An emitter is heard only if it's on the listener's channel and sends a
+type the listener accepts. A typed listener (`Listener::new::<M>()`)
+accepts `M`. An untyped one (`Listener::any()`) accepts every type, and
+its block reads each message as an `Envelope` and asks what it holds.
+
+| Filter | Admits emitters… |
+|--------|------------------|
+| `Filter::everything()` | of every block |
+| `Filter::from(["watch"])` | of these blocks |
+| `Filter::ports(["alerts"])` | with these port names (`emit0` for an unnamed one) |
+| `Filter::emitter("watch", 0)` | this one port |
+| `Filter::of_type::<i32>()` | sending this type |
+| `Filter::scope("stage")` | of blocks inside this scope |
+| `Filter::Upstream(n)` | of blocks with a data path of at most `n` wires into the listener's block. `UPSTREAM` is `Upstream(1)`. |
+| `Filter::Downstream(n)` | of blocks the listener's block feeds within `n` wires |
+| `Filter::SameScope` | of blocks in the listener's block's scope |
+| `Filter::payload(test)` | whose messages pass `test`, checked per message as it's sent |
+
+`a.and(b)`, `a.or(b)` and `a.not()` combine them. A list of filters
+admits what **any** of them admits, so each filter adds streams.
+
+```rust
+use aether::blocks::{MessageLog, Threshold, VectorSource};
+use aether::filter::{Filter, UPSTREAM};
+use aether::Flowgraph;
+
+let mut fg = Flowgraph::new();
+let src = fg.add(VectorSource::new("src", vec![0.5_f32, 2.0]));
+let watch = fg.add(Threshold::new("watch", 1.0));
+let log = fg.add(MessageLog::new("log"));
+fg.connect(src, 0, watch, 0).unwrap();
+// `log` hears `watch`, and any block wired straight into it.
+fg.listen(log, 0, [Filter::from(["watch"]), UPSTREAM]).unwrap();
+assert_eq!(fg.streams().len(), 1);
+assert!(fg.route_warnings().is_empty());
+fg.run();
+```
+
+`connect_message(src, port, dst, port)` is the same as listening with
+`Filter::emitter(src, port)`, and `unlisten` takes all of a listener's
+filters away. `route_warnings()` names each listener whose filters
+admit nothing, which is usually a typo.
+
+Filters given by name, such as `"upstream"`, come from a table that
+extension authors add to with `filter::register`. The core's are
+`everything`, `upstream` and `downstream` (with a `depth` param, 1 if
+left out), and `same_scope`. [Spec files](spec-format.md#listening)
+use the same filters, by name or written out.
+
 ## A function per channel (extension authors)
 
 The scheduler calls one of a block's functions per channel: `handlers`

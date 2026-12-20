@@ -101,6 +101,8 @@ pub enum LoadError {
     /// A block that does its own I/O at construction time (e.g.
     /// `tcp_line_source` connecting) failed to do so.
     BlockIo { id: String, message: String },
+    /// A `listen` entry is invalid: an unknown filter, policy or port.
+    Listen { id: String, message: String },
 }
 
 impl fmt::Display for LoadError {
@@ -166,6 +168,9 @@ impl fmt::Display for LoadError {
             ),
             LoadError::Scope { context, message } => write!(f, "'{context}': {message}"),
             LoadError::BlockIo { id, message } => write!(f, "block '{id}' failed: {message}"),
+            LoadError::Listen { id, message } => {
+                write!(f, "'{id}' listen entry: {message}")
+            }
             LoadError::Condition { id, message } => {
                 write!(f, "'{id}' has an invalid enabled condition: {message}")
             }

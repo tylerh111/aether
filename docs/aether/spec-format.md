@@ -71,6 +71,7 @@ A scope holds the following fields. Every list is optional.
 | `blocks` | The blocks in this scope. |
 | `connections` | Data connections between them. |
 | `message_connections` | Message connections between them. |
+| `listen` | Listeners and the filters that choose what they hear. |
 | `scopes` | Child scope **definitions**, which are instantiated with `scope_ref`. |
 | `flows` | Reserved for future use. Loaded and ignored. |
 
@@ -160,9 +161,11 @@ The ports' item types must match, or loading fails with a
 ## Message connections
 
 Message connections have the same shape as direct connections, but they
-live in `message_connections` and address message ports, which are
-numbered separately. They connect blocks within one scope instance and
-don't pass through `entry`/`exit` boundaries.
+live in `message_connections` and address emitters and listeners, which
+are numbered separately. They connect blocks within one scope instance and
+don't pass through `entry`/`exit` boundaries. Each one makes the listener
+hear exactly that emitter; [`listen`](#listening) entries choose emitters
+by filter instead.
 
 `settings.message_buffer` caps how many waiting messages each listener in
 the scope holds. Once a listener is full, the oldest message is dropped.
@@ -194,6 +197,44 @@ overrides the scope's value.
   }
 }
 ```
+
+## Listening
+
+A `listen` entry lets a listener hear every emitter its `filters` admit,
+instead of one emitter at a time. Each entry names the listening `block`
+and its `port` (an index or a name, `0` if left out). A filter is either
+the name of a registered filter or a map. The list admits what any of
+its filters admits.
+
+| Filter field | Admits emitters… |
+|--------------|------------------|
+| `use` (with `params`) | that the registered filter of that name admits: `everything`, `upstream`, `downstream` (`depth`, default 1), `same_scope`, or one an extension adds |
+| `from` | of these blocks (ids or dotted paths in this scope) |
+| `ports` | with these port names |
+| `types` | sending these types (`f32`, `i32`, `string`, …) |
+| `scope` | of blocks inside this scope instance |
+| `upstream` / `downstream` | within this many wires of the listener's block, against or along the data flow |
+| `any` / `all` / `not` | combine other filters |
+
+Every field a map gives must admit an emitter for the map to admit it.
+`policies.loss` overrides the listener's loss policy (`lossless`,
+`drop_oldest` or `drop_newest`, the last two with a `capacity` param).
+`enabled` works as it does on connections.
+
+```json
+"listen": [
+  { "block": "log", "filters": ["upstream", { "from": ["stage.watch"], "types": ["f32"] }] },
+  {
+    "block": "audit",
+    "port": "listen0",
+    "filters": ["everything"],
+    "policies": { "loss": { "kind": "drop_oldest", "params": { "capacity": 64 } } }
+  }
+]
+```
+
+See [Flows, channels and policies](flows.md#routing-indirect-flow-spec-authors)
+for how filters choose streams.
 
 ## Variables
 

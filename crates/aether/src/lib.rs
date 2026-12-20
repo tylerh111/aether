@@ -63,6 +63,7 @@ pub mod catalog;
 pub mod channel;
 pub mod control;
 pub mod dynamic;
+pub mod filter;
 pub mod flowgraph;
 pub mod indirect;
 pub mod io;

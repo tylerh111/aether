@@ -1870,6 +1870,27 @@ impl Handle {
         self.apply(edit);
     }
 
+    /// Queues making listener `port` of `dst` also hear what `filters`
+    /// admit; see [`Flowgraph::listen`](crate::Flowgraph::listen).
+    pub fn listen(
+        &self,
+        dst: impl Into<BlockRef>,
+        port: impl Into<crate::filter::PortRef>,
+        filters: impl IntoIterator<Item = crate::filter::Filter>,
+    ) {
+        let mut edit = self.edit();
+        edit.listen(dst, port, filters);
+        self.apply(edit);
+    }
+
+    /// Queues taking away what listener `port` of `dst` was made to
+    /// hear; see [`Flowgraph::unlisten`](crate::Flowgraph::unlisten).
+    pub fn unlisten(&self, dst: impl Into<BlockRef>, port: impl Into<crate::filter::PortRef>) {
+        let mut edit = self.edit();
+        edit.unlisten(dst, port);
+        self.apply(edit);
+    }
+
     /// Runs `hook` each time `block` finishes: when its `work` returns
     /// [`WorkStatus::Done`](crate::WorkStatus::Done). Like the hooks of
     /// [`Handle::subscribe`], it runs between rounds on the thread running

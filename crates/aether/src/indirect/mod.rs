@@ -29,8 +29,10 @@
 //! [`crate::blocks::transform::Threshold`] (an emitter) for examples.
 
 mod emitter;
+mod envelope;
 mod listener;
-mod queue;
 
 pub use emitter::Emitter;
+pub(crate) use emitter::PayloadCheck;
+pub use envelope::{Envelope, Source};
 pub use listener::Listener;

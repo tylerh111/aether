@@ -14,8 +14,12 @@ use crate::spec::{LoadError, Params};
 use crate::variable::{SharedReader, Value, ValueType};
 
 use super::block_id::BlockId;
-use super::edit::{Connection, ConnectionKind, Edit, EditError, Link, Op, Ports, Recipe};
+use super::edit::{
+    Connection, ConnectionKind, Edit, EditError, Link, Op, PortInfo, Ports, Recipe, port_name,
+};
 use super::error::ConnectError;
+use crate::filter::{Candidate, Filter, PortRef};
+use crate::indirect::{PayloadCheck, Source};
 
 /// How long [`Flowgraph::run_until_stopped`] sleeps when nothing has
 /// work, unless a change or a stop wakes it sooner. Blocks that poll
@@ -67,11 +71,45 @@ struct Fresh {
 
 /// One change of an edit, checked and ready to apply.
 enum Step {
-    Add { id: BlockId, fresh: Fresh },
-    Replace { id: BlockId, fresh: Fresh },
-    Remove { id: BlockId },
+    Add {
+        id: BlockId,
+        fresh: Fresh,
+    },
+    Replace {
+        id: BlockId,
+        fresh: Fresh,
+    },
+    Remove {
+        id: BlockId,
+    },
     Connect(Connection),
     Disconnect(Connection),
+    Listen(Listen),
+    /// Takes away listener `port` of `dst`'s subscriptions: only the one
+    /// `connect_message` made for `exact`, if given, or else all.
+    Unlisten {
+        dst: BlockId,
+        port: usize,
+        exact: Option<(BlockId, usize)>,
+    },
+}
+
+/// What a listener was made to hear: a filter, from
+/// [`Flowgraph::listen`], or one emitter, from
+/// [`Flowgraph::connect_message`].
+#[derive(Clone)]
+struct Listen {
+    dst: BlockId,
+    port: usize,
+    filter: Filter,
+    /// The emitter, for a subscription `connect_message` made.
+    exact: Option<(BlockId, usize)>,
+}
+
+impl Listen {
+    fn is(&self, dst: BlockId, port: usize, exact: Option<(BlockId, usize)>) -> bool {
+        self.dst == dst && self.port == port && (exact.is_none() || self.exact == exact)
+    }
 }
 
 /// The flowgraph as an edit leaves it, for checking each change of the
@@ -81,6 +119,7 @@ struct Shadow {
     /// (`None`) so far.
     ports: HashMap<BlockId, Option<Ports>>,
     connections: Vec<Connection>,
+    listens: Vec<Listen>,
 }
 
 /// A directed graph of [`Block`]s connected through typed ports.
@@ -105,7 +144,13 @@ pub struct Flowgraph {
     /// Indexed by [`BlockId`]; `None` for a removed block (or one an edit
     /// has reserved but not added yet).
     slots: Vec<Option<Slot>>,
+    /// Direct flow: the wires.
     connections: Vec<Connection>,
+    /// Indirect flow: what each listener was made to hear.
+    listens: Vec<Listen>,
+    /// Indirect flow: the streams those make, worked out by
+    /// [`Flowgraph::reroute`].
+    streams: Vec<Connection>,
     channels: channel::Table,
     control: Arc<Shared>,
 }
@@ -132,6 +177,8 @@ impl Flowgraph {
         Self {
             slots: Vec::new(),
             connections: Vec::new(),
+            listens: Vec::new(),
+            streams: Vec::new(),
             channels: channel::Table::default(),
             control: Arc::new(Shared::default()),
         }
@@ -200,6 +247,7 @@ impl Flowgraph {
             self.slots.resize_with(id.0 + 1, || None);
         }
         self.slots[id.0] = Some(Slot { block, handlers });
+        self.reroute();
     }
 
     /// Checks `block`'s channels (see [`Flowgraph::check_channels`]),
@@ -684,9 +732,125 @@ impl Flowgraph {
         self.execute(ops, reserved, Vec::new()).map(drop)
     }
 
-    /// Every connection, data and message, in the order they were made.
-    pub fn connections(&self) -> &[Connection] {
-        &self.connections
+    /// Every connection: the direct-flow wires, in the order they were
+    /// made, then the indirect-flow streams (see
+    /// [`Flowgraph::streams`]).
+    pub fn connections(&self) -> Vec<Connection> {
+        self.connections
+            .iter()
+            .chain(&self.streams)
+            .copied()
+            .collect()
+    }
+
+    /// The indirect-flow streams: each emitter a listener hears, as the
+    /// listeners' filters and [`Flowgraph::connect_message`] say. Worked
+    /// out again after every change to the graph.
+    pub fn streams(&self) -> &[Connection] {
+        &self.streams
+    }
+
+    /// Makes listener `port` of `dst` also hear every emitter on its
+    /// channel, of a type it accepts, that any of `filters` admits. Each
+    /// such emitter becomes a stream to it, now and as blocks come and go.
+    /// See [`crate::filter`].
+    ///
+    /// ```
+    /// use aether::blocks::{MessageLog, Threshold, VectorSource};
+    /// use aether::filter::Filter;
+    /// use aether::Flowgraph;
+    ///
+    /// let mut fg = Flowgraph::new();
+    /// let src = fg.add(VectorSource::new("src", vec![0.5_f32, 2.0]));
+    /// let watch = fg.add(Threshold::new("watch", 1.0));
+    /// let log = fg.add(MessageLog::new("log"));
+    /// fg.connect(src, 0, watch, 0).unwrap();
+    /// fg.listen(log, 0, [Filter::from(["watch"])]).unwrap();
+    /// assert_eq!(fg.streams().len(), 1); // watch's alerts reach log
+    /// fg.run();
+    /// ```
+    pub fn listen(
+        &mut self,
+        dst: impl Into<BlockRef>,
+        port: impl Into<PortRef>,
+        filters: impl IntoIterator<Item = Filter>,
+    ) -> Result<(), EditError> {
+        let mut edit = self.edit();
+        edit.listen(dst, port, filters);
+        self.apply(edit)
+    }
+
+    /// Takes away everything listener `port` of `dst` was made to hear,
+    /// [`Flowgraph::connect_message`] included. Messages already waiting
+    /// stay.
+    pub fn unlisten(
+        &mut self,
+        dst: impl Into<BlockRef>,
+        port: impl Into<PortRef>,
+    ) -> Result<(), EditError> {
+        let mut edit = self.edit();
+        edit.unlisten(dst, port);
+        self.apply(edit)
+    }
+
+    /// Every listener's filters: `(block, listener, filter)`, in the
+    /// order they were given. A connection made with
+    /// [`Flowgraph::connect_message`] is a [`Filter::Emitter`].
+    pub fn listens(&self) -> Vec<(BlockId, usize, Filter)> {
+        self.listens
+            .iter()
+            .map(|l| (l.dst, l.port, l.filter.clone()))
+            .collect()
+    }
+
+    /// Listeners whose filters match no emitter, as messages such as
+    /// `"listener 'log:listen0' hears nothing: its filters match no emitter"`.
+    /// Not an error: a later block may match.
+    pub fn route_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let mut seen = Vec::new();
+        for l in &self.listens {
+            if seen.contains(&(l.dst, l.port)) {
+                continue;
+            }
+            seen.push((l.dst, l.port));
+            if self
+                .streams
+                .iter()
+                .any(|s| s.dst == l.dst && s.dst_port == l.port)
+            {
+                continue;
+            }
+            let Some(slot) = self.slot(l.dst) else {
+                continue;
+            };
+            let listener = slot.block.listener(l.port);
+            warnings.push(format!(
+                "listener '{}:{}' hears nothing: its filters match no emitter of {} on channel '{}'",
+                self.label(l.dst),
+                port_name(listener.port_name(), "listen", l.port),
+                listener.type_name(),
+                listener.channel(),
+            ));
+        }
+        warnings
+    }
+
+    /// Gives listener `port` of `block` a loss policy of its own, which
+    /// wins over its channel's; `None` takes it away. See
+    /// [`crate::channel::Loss`].
+    pub fn set_listener_loss(
+        &mut self,
+        block: impl Into<BlockRef>,
+        port: impl Into<PortRef>,
+        loss: Option<Arc<dyn channel::Loss>>,
+    ) -> Result<(), EditError> {
+        let shadow = self.shadow();
+        let id = self.resolve(&shadow, &block.into())?;
+        let (port, _) =
+            self.find_port(&shadow, id, ConnectionKind::Indirect, false, &port.into())?;
+        self.block_ref(id).listener(port).set_loss(loss);
+        Ok(())
     }
 
     /// Whether `id` is a block in this flowgraph (not one removed).
@@ -758,10 +922,7 @@ impl Flowgraph {
         given: Vec<Box<dyn Block>>,
     ) -> Result<Vec<Step>, EditError> {
         let mut given = given.into_iter();
-        let mut shadow = Shadow {
-            ports: HashMap::new(),
-            connections: self.connections.clone(),
-        };
+        let mut shadow = self.shadow();
         let mut steps = Vec::with_capacity(ops.len());
         for op in ops {
             let step = match op {
@@ -792,13 +953,89 @@ impl Flowgraph {
                                 message: format!("{}: {e}", self.describe(&c)),
                             })?;
                     }
+                    let listening: Vec<Listen> = shadow
+                        .listens
+                        .iter()
+                        .filter(|l| l.dst == id || l.exact.is_some_and(|(src, _)| src == id))
+                        .cloned()
+                        .collect();
+                    for l in listening {
+                        let check = match l.exact {
+                            Some((src, src_port)) => {
+                                let c = Connection {
+                                    kind: ConnectionKind::Indirect,
+                                    src,
+                                    src_port,
+                                    dst: l.dst,
+                                    dst_port: l.port,
+                                };
+                                self.check_ports(&shadow, &c)
+                                    .map_err(|e| format!("{}: {e}", self.describe(&c)))
+                            }
+                            None => {
+                                self.find_port(
+                                    &shadow,
+                                    id,
+                                    ConnectionKind::Indirect,
+                                    false,
+                                    &PortRef::Index(l.port),
+                                )
+                                .map(drop)
+                                .map_err(|e| format!("it has filters for listener {}: {e}", l.port))
+                            }
+                        };
+                        check.map_err(|message| EditError::Incompatible {
+                            block: self.label(id),
+                            message,
+                        })?;
+                    }
                     Step::Replace { id, fresh }
                 }
                 Op::Remove { block } => {
                     let id = self.resolve(&shadow, &block)?;
                     shadow.connections.retain(|c| !c.touches(id));
+                    shadow
+                        .listens
+                        .retain(|l| l.dst != id && l.exact.is_none_or(|(src, _)| src != id));
                     shadow.ports.insert(id, None);
                     Step::Remove { id }
+                }
+                Op::Connect(link) if link.kind == ConnectionKind::Indirect => {
+                    let c = self.resolve_link(&shadow, &link)?;
+                    self.check_ports(&shadow, &c)?;
+                    let exact = Some((c.src, c.src_port));
+                    if shadow
+                        .listens
+                        .iter()
+                        .any(|l| l.is(c.dst, c.dst_port, exact))
+                    {
+                        return Err(EditError::AlreadyConnected(self.describe(&c)));
+                    }
+                    let listen = Listen {
+                        dst: c.dst,
+                        port: c.dst_port,
+                        filter: Filter::emitter(c.src, c.src_port),
+                        exact,
+                    };
+                    shadow.listens.push(listen.clone());
+                    Step::Listen(listen)
+                }
+                Op::Disconnect(link) if link.kind == ConnectionKind::Indirect => {
+                    let c = self.resolve_link(&shadow, &link)?;
+                    let exact = Some((c.src, c.src_port));
+                    let Some(at) = shadow
+                        .listens
+                        .iter()
+                        .position(|l| l.is(c.dst, c.dst_port, exact))
+                    else {
+                        return Err(EditError::NotConnected(self.describe(&c)));
+                    };
+                    shadow.listens.remove(at);
+                    Step::Unlisten {
+                        dst: c.dst,
+                        port: c.dst_port,
+                        exact,
+                    }
                 }
                 Op::Connect(link) => {
                     let c = self.resolve_link(&shadow, &link)?;
@@ -816,6 +1053,30 @@ impl Flowgraph {
                     };
                     shadow.connections.remove(at);
                     Step::Disconnect(c)
+                }
+                Op::Listen { dst, port, filter } => {
+                    let dst = self.resolve(&shadow, &dst)?;
+                    let (port, _) =
+                        self.find_port(&shadow, dst, ConnectionKind::Indirect, false, &port)?;
+                    let listen = Listen {
+                        dst,
+                        port,
+                        filter,
+                        exact: None,
+                    };
+                    shadow.listens.push(listen.clone());
+                    Step::Listen(listen)
+                }
+                Op::Unlisten { dst, port } => {
+                    let dst = self.resolve(&shadow, &dst)?;
+                    let (port, _) =
+                        self.find_port(&shadow, dst, ConnectionKind::Indirect, false, &port)?;
+                    shadow.listens.retain(|l| !l.is(dst, port, None));
+                    Step::Unlisten {
+                        dst,
+                        port,
+                        exact: None,
+                    }
                 }
             };
             steps.push(step);
@@ -921,19 +1182,47 @@ impl Flowgraph {
         }
     }
 
-    /// Checks that both ends of `c` exist and carry the same type.
+    /// The graph as it is, for checking an edit against.
+    fn shadow(&self) -> Shadow {
+        Shadow {
+            ports: HashMap::new(),
+            connections: self.connections.clone(),
+            listens: self.listens.clone(),
+        }
+    }
+
+    /// A port of block `id`, as the edit so far leaves it.
+    fn find_port(
+        &self,
+        shadow: &Shadow,
+        id: BlockId,
+        kind: ConnectionKind,
+        out: bool,
+        port: &PortRef,
+    ) -> Result<(usize, PortInfo), EditError> {
+        self.ports(shadow, id)
+            .port(kind, out, port)
+            .map(|(i, info)| (i, info.clone()))
+            .map_err(|port| EditError::NoPort {
+                block: self.label(id),
+                port,
+            })
+    }
+
+    /// Checks that both ends of `c` exist, are on the same channel, and
+    /// carry the same type (an untyped listener hears any).
     fn check_ports(&self, shadow: &Shadow, c: &Connection) -> Result<(), EditError> {
-        let end = |id: BlockId, out: bool, port: usize| {
-            self.ports(shadow, id)
-                .port(c.kind, out, port)
-                .map_err(|port| EditError::NoPort {
-                    block: self.label(id),
-                    port,
-                })
-        };
-        let src = end(c.src, true, c.src_port)?;
-        let dst = end(c.dst, false, c.dst_port)?;
-        if src.0 == dst.0 {
+        let (_, src) = self.find_port(shadow, c.src, c.kind, true, &PortRef::Index(c.src_port))?;
+        let (_, dst) = self.find_port(shadow, c.dst, c.kind, false, &PortRef::Index(c.dst_port))?;
+        if src.channel != dst.channel {
+            return Err(EditError::Channel(ChannelError::Invalid(format!(
+                "{} joins channel '{}' to channel '{}'",
+                self.describe(c),
+                src.channel,
+                dst.channel
+            ))));
+        }
+        if src.type_id == dst.type_id || dst.untyped {
             return Ok(());
         }
         let what = match c.kind {
@@ -944,10 +1233,10 @@ impl Flowgraph {
             "{what} connecting {}:{} ({}) -> {}:{} ({})",
             self.label(c.src),
             c.src_port,
-            src.1,
+            src.type_name,
             self.label(c.dst),
             c.dst_port,
-            dst.1,
+            dst.type_name,
         )))
     }
 
@@ -969,6 +1258,7 @@ impl Flowgraph {
     /// Applies checked changes, returning the blocks removed or
     /// replaced.
     fn perform(&mut self, steps: Vec<Step>) -> Vec<Box<dyn Block>> {
+        self.unroute();
         let mut old = Vec::new();
         for step in steps {
             match step {
@@ -978,6 +1268,8 @@ impl Flowgraph {
                 }
                 Step::Remove { id } => {
                     self.unlink_all(id);
+                    self.listens
+                        .retain(|l| l.dst != id && l.exact.is_none_or(|(src, _)| src != id));
                     let slot = self.slots[id.0].take().expect("checked by the edit");
                     self.control.state().remove_block(id);
                     old.push(slot.block);
@@ -1009,9 +1301,142 @@ impl Flowgraph {
                 }
                 Step::Connect(c) => self.link(c),
                 Step::Disconnect(c) => self.unlink(c),
+                Step::Listen(listen) => self.listens.push(listen),
+                Step::Unlisten { dst, port, exact } => match exact {
+                    Some(_) => {
+                        if let Some(at) = self.listens.iter().position(|l| l.is(dst, port, exact)) {
+                            self.listens.remove(at);
+                        }
+                    }
+                    None => self.listens.retain(|l| !l.is(dst, port, None)),
+                },
             }
         }
+        self.reroute();
         old
+    }
+
+    /// Disconnects every indirect-flow stream.
+    fn unroute(&mut self) {
+        for c in std::mem::take(&mut self.streams) {
+            let (Some(src), Some(dst)) = (self.slot(c.src), self.slot(c.dst)) else {
+                continue;
+            };
+            src.block
+                .emitter(c.src_port)
+                .disconnect(dst.block.listener(c.dst_port));
+        }
+    }
+
+    /// Works out the indirect-flow streams from what the listeners were
+    /// made to hear, and connects them. The old streams must be
+    /// disconnected first ([`Flowgraph::unroute`]).
+    fn reroute(&mut self) {
+        self.unroute();
+        let labels: HashMap<BlockId, String> =
+            self.block_ids().map(|id| (id, self.label(id))).collect();
+        // Per stream, `None` if it delivers everything, or the payload
+        // tests deciding what it delivers.
+        let mut found: Vec<(Connection, Option<Vec<Filter>>)> = Vec::new();
+        for l in &self.listens {
+            let Some(dst) = self.slot(l.dst) else {
+                continue;
+            };
+            if l.port >= dst.block.num_listeners() {
+                continue;
+            }
+            let listener = dst.block.listener(l.port);
+            let upstream = self.distances(l.dst, true);
+            let downstream = self.distances(l.dst, false);
+            for (i, slot) in self.slots.iter().enumerate() {
+                let Some(slot) = slot else { continue };
+                let src = BlockId(i);
+                for e in 0..slot.block.num_emitters() {
+                    let emitter = slot.block.emitter(e);
+                    if emitter.channel() != listener.channel()
+                        || !listener.accepts(emitter.type_id())
+                    {
+                        continue;
+                    }
+                    let port_name = port_name(emitter.port_name(), "emit", e);
+                    let candidate = Candidate {
+                        block: src,
+                        label: &labels[&src],
+                        port: e,
+                        port_name: &port_name,
+                        type_id: emitter.type_id(),
+                        listener_label: &labels[&l.dst],
+                        upstream: &upstream,
+                        downstream: &downstream,
+                    };
+                    let residual = match l.filter.admits(&candidate) {
+                        Some(false) => continue,
+                        Some(true) => None,
+                        None => Some(l.filter.residual(&candidate)),
+                    };
+                    let c = Connection {
+                        kind: ConnectionKind::Indirect,
+                        src,
+                        src_port: e,
+                        dst: l.dst,
+                        dst_port: l.port,
+                    };
+                    match found.iter_mut().find(|(k, _)| *k == c) {
+                        None => found.push((c, residual.map(|r| vec![r]))),
+                        Some((_, tests)) => match (tests.as_mut(), residual) {
+                            (Some(list), Some(r)) => list.push(r),
+                            _ => *tests = None,
+                        },
+                    }
+                }
+            }
+        }
+        for (c, tests) in found {
+            let check: Option<PayloadCheck> = tests.map(|tests| {
+                let filter = Filter::Any(tests);
+                Arc::new(move |envelope: &crate::indirect::Envelope| {
+                    filter.admits_payload(envelope)
+                }) as PayloadCheck
+            });
+            let src = self.block_ref(c.src);
+            let dst = self.block_ref(c.dst);
+            src.emitter(c.src_port).connect(
+                dst.listener(c.dst_port),
+                Some(Source {
+                    block: c.src,
+                    port: c.src_port,
+                }),
+                check,
+            );
+            self.streams.push(c);
+        }
+    }
+
+    /// How many direct-flow connections away from `id` each block
+    /// upstream (or downstream) of it is.
+    fn distances(&self, id: BlockId, upstream: bool) -> HashMap<BlockId, usize> {
+        let mut distances = HashMap::new();
+        let mut frontier = vec![id];
+        let mut depth = 0;
+        while !frontier.is_empty() {
+            depth += 1;
+            let mut next = Vec::new();
+            for at in frontier {
+                for c in &self.connections {
+                    let (from, to) = if upstream {
+                        (c.dst, c.src)
+                    } else {
+                        (c.src, c.dst)
+                    };
+                    if from == at && to != id && !distances.contains_key(&to) {
+                        distances.insert(to, depth);
+                        next.push(to);
+                    }
+                }
+            }
+            frontier = next;
+        }
+        distances
     }
 
     /// Disconnects everything to and from `id`, returning what was
@@ -1033,10 +1458,7 @@ impl Flowgraph {
         let was_closed = self.input_closed(&c);
         let src = self.block_ref(c.src);
         let dst = self.block_ref(c.dst);
-        match c.kind {
-            ConnectionKind::Direct => src.output(c.src_port).connect(dst.input(c.dst_port)),
-            ConnectionKind::Indirect => src.emitter(c.src_port).connect(dst.listener(c.dst_port)),
-        }
+        src.output(c.src_port).connect(dst.input(c.dst_port));
         self.connections.push(c);
         self.reopened(&c, was_closed);
     }
@@ -1045,14 +1467,7 @@ impl Flowgraph {
         let was_closed = self.input_closed(&c);
         let src = self.block_ref(c.src);
         let dst = self.block_ref(c.dst);
-        match c.kind {
-            ConnectionKind::Direct => {
-                src.output(c.src_port).disconnect(dst.input(c.dst_port));
-            }
-            ConnectionKind::Indirect => {
-                src.emitter(c.src_port).disconnect(dst.listener(c.dst_port));
-            }
-        }
+        src.output(c.src_port).disconnect(dst.input(c.dst_port));
         if let Some(at) = self.connections.iter().position(|x| *x == c) {
             self.connections.remove(at);
         }
